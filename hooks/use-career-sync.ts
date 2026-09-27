@@ -60,6 +60,15 @@ export function useCareerSync<T>(send: Sender<T>) {
 
   const retry = useCallback(() => void flush(), [flush]);
 
+  /** Cancels a debounced save that has not been sent yet. */
+  const cancel = useCallback((key: string) => {
+    const pending = timers.current.get(key);
+    if (!pending) return;
+    window.clearTimeout(pending.timer);
+    timers.current.delete(key);
+    if (!timers.current.size && !queue.current.length && !running.current) setState("saved");
+  }, []);
+
   /** Drops everything not yet saved, e.g. after the whole workspace was cleared. */
   const reset = useCallback(() => {
     timers.current.forEach(({ timer }) => window.clearTimeout(timer));
@@ -77,5 +86,5 @@ export function useCareerSync<T>(send: Sender<T>) {
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
 
-  return { state, error, save, saveDebounced, retry, reset };
+  return { state, error, save, saveDebounced, retry, reset, cancel };
 }

@@ -1,5 +1,28 @@
 # Codex handoff: Career Studio
 
+## Database update (latest)
+
+Career data now lives in Supabase, not `localStorage`. Read the Database section
+of README.md first. Key files:
+
+| File | Responsibility |
+| --- | --- |
+| `supabase/migrations/20260927210000_career_data.sql` | Tables, RLS policies, `save_career_records`, `clear_career_data` |
+| `lib/career/types.ts` | Domain types (`CareerData`, records, `CareerChanges`) |
+| `lib/career/rows.ts` | Row → app mapping, zod validation of changes, RPC payload |
+| `lib/career/changes.ts` | Builds change batches (records, experience skills, deletions) |
+| `lib/career/applications.ts` | Application model, row mapping, validation |
+| `lib/career/server.ts` | Server-side loading for `app/page.tsx` |
+| `app/actions/career.ts`, `app/actions/applications.ts` | Server Actions for all writes |
+| `hooks/use-career-sync.ts` | Ordered save queue, debounce, retry, unsaved-changes warning |
+| `components/career-workspace.tsx` | UI; still large, still worth splitting |
+
+Record IDs are UUIDs generated in the browser (`lib/career/ids.ts`). Every
+record has `notes` (CV text about that item) and `source_import_id`. Draft
+freshness uses fingerprints stored on the application. The JSON download is an
+export only; restore is postponed. Item 3 and 5 below are resolved; item 1 (PDF
+lines), 2 (print selection), and 6 (AI generation) were addressed earlier.
+
 ## Current development status
 
 The source now includes Kiro's structured AI extraction, tailored CV editor,

@@ -2,6 +2,26 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { careerDataFromRows } from "./rows";
 import type { CareerData } from "./types";
+import { APPLICATION_COLUMNS, applicationFromRow, summaryFromRow, type Application, type ApplicationSummary } from "./applications";
+
+// Lists the user's applications (newest first) and loads the most recent one,
+// so the document studio reopens where the user left off.
+export async function loadApplications(
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<{ summaries: ApplicationSummary[]; latest: Application | null }> {
+  const list = await supabase
+    .from("applications")
+    .select("id, job_title, company, updated_at")
+    .eq("user_id", userId)
+    .order("updated_at", { ascending: false })
+    .limit(200);
+  if (list.error) throw new Error(`Applications could not be loaded (${list.error.code ?? "unknown"}).`);
+  const summaries = (list.data ?? []).flatMap((row) => summaryFromRow(row) ?? []);
+  if (!summaries.length) return { summaries, latest: null };
+  const latest = await supabase.from("applications").select(APPLICATION_COLUMNS).eq("id", summaries[0].id).maybeSingle();
+  return { summaries, latest: applicationFromRow(latest.data) };
+}
 
 type Seed = { name: string; email: string };
 

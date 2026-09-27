@@ -73,12 +73,16 @@ credentials are intentionally not included in the source archive.
   AI, rule-based import and template letters are used.
 - Choose document colors and a single-column or profile-sidebar structure.
 - Print a CV, a letter, or both, using the browser's **Save as PDF** option.
-- Save the career profile in browser storage and export/restore a JSON backup.
+- Save everything to Supabase, per account: profile, experiences (with their
+  skills), education, skills, certificates, hobbies/interests/habits, the text
+  of each imported CV, and every job application (offer, vision, tailored CV,
+  letter, match report). Download the profile as JSON from Settings.
 
 ## Current limits
 
-This prototype now includes Supabase Google authentication. It does not yet have
-career-data database persistence, cloud file storage, or OCR. A shared AI
+This prototype includes Supabase Google authentication and database storage.
+It does not yet have cloud file storage (original CV files are not kept), OCR,
+backup restore, or full account deletion. A shared AI
 controller supports configurable providers and models; real-provider validation
 requires credentials. Without AI, CV extraction falls back to rules for
 headings and dates, and letters to an editable template. The job match report
@@ -86,14 +90,35 @@ requires AI. Imported results, generated wording, and match reports need review.
 uses server environment variables; an admin configuration screen and usage quotas
 are not implemented yet.
 
-Career data is stored in `localStorage` on the current browser and origin,
-separated by authenticated user ID. Existing unscoped prototype data is preserved
-but is not automatically assigned to an account; restore a JSON backup to import it.
-Clearing site data removes it. A different browser or URL has a different
-workspace. To move your existing profile into this local copy, export its JSON
-backup in **Settings & privacy**, then restore that backup in the local app.
-Letter drafts and document settings are currently held in memory and are not
-included in the career-profile backup.
+## Database
+
+Career data lives in the Supabase project's Postgres database. The schema is
+in `supabase/migrations/`; every table has Row Level Security so a user can
+only read and change their own rows, and anonymous access is revoked. The app
+uses only the publishable key and the signed-in user's session; no service-role
+key is needed. Browser `localStorage` is no longer used.
+
+Apply the schema with the pinned Supabase CLI (no Docker needed):
+
+```sh
+pnpm db:login      # opens the browser to authorize the CLI
+pnpm db:link       # links project qkdefxsbthsqqoqkwoln; asks for the database password
+pnpm db:push:dry   # shows the migrations that would run
+pnpm db:push       # applies them
+```
+
+| Table | Content |
+| --- | --- |
+| `career_profiles` | One row per user: contact details and summary |
+| `experiences`, `education`, `skills`, `credentials`, `hobbies` | Granular records; each has `notes` (CV text about that item) and `source_import_id` (the CV it came from) |
+| `experience_skills` | Skills used in each experience |
+| `cv_imports` | Raw text of each imported CV and any text not attached to a record |
+| `applications` | Job target, vision fields, tailored CV, letter, match report |
+
+Multi-record changes (CV import, experience with new skills, deletions) go
+through `save_career_records(jsonb)` in one transaction; `clear_career_data()`
+empties an account. Both run with the caller's rights, so RLS still applies.
+Server Actions in `app/actions/` validate every change with zod first.
 
 Read [CODEX_HANDOFF.md](./CODEX_HANDOFF.md) for the source map, known edge cases,
 and suggested next development steps.
@@ -107,7 +132,7 @@ and suggested next development steps.
 | Styling | Tailwind CSS 4 and application CSS |
 | PDF text extraction | PDF.js (`pdfjs-dist`) |
 | DOCX text extraction | Mammoth |
-| Persistence | Browser `localStorage` and JSON backups |
+| Persistence | Supabase Postgres with Row Level Security; JSON export |
 | Document export | Print styles and the browser print dialog |
 
 The lockfile records the exact dependency versions used for this handoff.

@@ -938,6 +938,7 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
 }
 
 .form-field input,
+.form-field select,
 .form-field textarea,
 .select-field [data-slot="select-trigger"] {
   width: 100%;
@@ -3568,3 +3569,37 @@ html[data-ui-theme="green"] .app-sidebar .nav-item { color: #c7ded4; }
 html[data-ui-theme="green"] .app-sidebar .nav-item:is(.active, :hover) { color: #fff; }
 html[data-ui-theme="green"] .app-sidebar :is(.sidebar-caption, .storage-note span, .account-card span:not(.account-initials), .brand-lockup div:last-of-type span) { color: #a9c9bb; }
 html[data-ui-theme="green"] .app-sidebar :is(.account-card strong, .storage-note strong) { color: #edf8f2; }
+
+/* Database-backed workspace: save state, notes, applications */
+.save-indicator.save-error { color: #b3261e; }
+html[data-ui-theme="dark"] .save-indicator.save-error { color: #ff8a80; }
+.save-indicator .text-button { margin-left: 4px; }
+.record-notes { margin-top: 10px; }
+.record-notes p { margin: 3px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.skill-notes { display: block; max-width: 100%; overflow: hidden; color: var(--muted-foreground); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+.application-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: flex-end;
+  margin-bottom: 20px;
+  padding: 14px 16px;
+}
+.application-picker { display: grid; flex: 1 1 280px; gap: 5px; min-width: 0; }
+.application-picker select {
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  background: var(--card);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+.application-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.application-hint { flex-basis: 100%; color: var(--muted-foreground); font-size: 11px; }
+@media (max-width: 470px) {
+  .application-actions, .application-actions .button { width: 100%; }
+  .application-actions .button { flex: 1 1 0; }
+}

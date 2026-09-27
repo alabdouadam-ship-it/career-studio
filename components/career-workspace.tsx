@@ -82,7 +82,9 @@ import {
   type Profile,
   type Skill,
 } from "@/lib/career/types";
-import { newId } from "@/lib/career/ids";
+import { fingerprint, newId } from "@/lib/career/ids";
+import { CV_STRUCTURES, CV_THEMES, emptyApplication, hasApplicationContent, type Application, type ApplicationSummary } from "@/lib/career/applications";
+import { deleteApplication, loadApplication, saveApplication } from "@/app/actions/applications";
 import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertInList } from "@/lib/career/changes";
 import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
 import { useCareerSync } from "@/hooks/use-career-sync";
@@ -684,14 +686,29 @@ function makeLetter(
     .join("\n");
 }
 
-export default function CareerWorkspace({ account, initialData }: { account: AccountIdentity; initialData: CareerData }) {
+// Application saves and deletions share one queue so they reach the database in order.
+type ApplicationOperation = { kind: "save"; app: Application } | { kind: "delete"; id: string };
+function sendApplicationOperation(operation: ApplicationOperation) {
+  return operation.kind === "save" ? saveApplication(operation.app) : deleteApplication(operation.id);
+}
+
+export default function CareerWorkspace({
+  account,
+  initialData,
+  initialApplications,
+  initialApplication,
+}: {
+  account: AccountIdentity;
+  initialData: CareerData;
+  initialApplications: ApplicationSummary[];
+  initialApplication: Application;
+}) {
   const { t, locale } = usePreferences();
   const [view, setView] = useState<ViewKey>("overview");
   // Loaded on the server from Supabase; every change is saved back through Server Actions.
   const [workspace, setWorkspace] = useState<CareerData>(initialData);
   const sync = useCareerSync<CareerChanges>(saveCareerChanges);
-  const saveStatus =
-    sync.state === "saving" ? "Saving…" : sync.state === "error" ? sync.error : "All changes saved";
+
   const [activeForm, setActiveForm] = useState<{
     section: RecordSection;
     item: Record<string, unknown> | null;
@@ -708,29 +725,43 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
   const [importing, setImporting] = useState(false);
   const [importStage, setImportStage] = useState<"" | "reading" | "sorting">("");
   const [importError, setImportError] = useState("");
-  const [jobTitle, setJobTitle] = useState("");
-  const [company, setCompany] = useState("");
-  const [jobOffer, setJobOffer] = useState("");
-  const [cvInstructions, setCvInstructions] = useState("");
-  const [letterInstructions, setLetterInstructions] = useState("");
-  const [includeCv, setIncludeCv] = useState(true);
-  const [includeLetter, setIncludeLetter] = useState(true);
+  // The open job application; every field below is saved with it.
+  const [applicationId, setApplicationId] = useState(initialApplication.id);
+  const [applications, setApplications] = useState(initialApplications);
+  const [jobTitle, setJobTitle] = useState(initialApplication.jobTitle);
+  const [company, setCompany] = useState(initialApplication.company);
+  const [jobOffer, setJobOffer] = useState(initialApplication.jobOffer);
+  const [cvInstructions, setCvInstructions] = useState(initialApplication.cvInstructions);
+  const [letterInstructions, setLetterInstructions] = useState(initialApplication.letterInstructions);
+  const [includeCv, setIncludeCv] = useState(initialApplication.includeCv);
+  const [includeLetter, setIncludeLetter] = useState(initialApplication.includeLetter);
   // Imported facts are filed into sections, so the raw text is off by default to avoid repetition.
-  const [includeImportedText, setIncludeImportedText] = useState(false);
-  const [theme, setTheme] = useState("cobalt");
-  const [structure, setStructure] = useState("single");
-  const [generated, setGenerated] = useState(false);
-  const [letterDraft, setLetterDraft] = useState("");
-  const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(null);
+  const [includeImportedText, setIncludeImportedText] = useState(initialApplication.includeImportedText);
+  const [theme, setTheme] = useState<string>(initialApplication.cvTheme);
+  const [structure, setStructure] = useState<string>(initialApplication.cvStructure);
+  const [generated, setGenerated] = useState(initialApplication.letterGenerated);
+  const [letterDraft, setLetterDraft] = useState(initialApplication.letterText);
+  const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(initialApplication.tailoredCv);
   const [generating, setGenerating] = useState<GeneratedDoc[]>([]);
   const [generationNotices, setGenerationNotices] = useState<string[]>([]);
   const [outputTab, setOutputTab] = useState<OutputTab>("cv");
-  const [jobMatch, setJobMatch] = useState<JobMatch | null>(null);
-  const [jobMatchSnapshot, setJobMatchSnapshot] = useState("");
+  const [jobMatch, setJobMatch] = useState<JobMatch | null>(initialApplication.matchReport);
+  const [jobMatchSnapshot, setJobMatchSnapshot] = useState(initialApplication.matchKey);
   const [analyzingMatch, setAnalyzingMatch] = useState(false);
   const [jobMatchError, setJobMatchError] = useState("");
-  const [cvSnapshot, setCvSnapshot] = useState("");
-  const [letterSnapshot, setLetterSnapshot] = useState("");
+  const [cvSnapshot, setCvSnapshot] = useState(initialApplication.tailoredCvKey);
+  const [letterSnapshot, setLetterSnapshot] = useState(initialApplication.letterKey);
+  const applicationSync = useCareerSync<ApplicationOperation>(sendApplicationOperation);
+  const saveApplicationDebounced = applicationSync.saveDebounced;
+  // One save indicator for career records and applications.
+  const syncError = sync.state === "error" ? sync.error : applicationSync.state === "error" ? applicationSync.error : "";
+  const syncState = syncError ? "error" : sync.state === "saving" || applicationSync.state === "saving" ? "saving" : "saved";
+  const saveStatus = syncState === "saving" ? "Saving…" : syncState === "error" ? syncError : "All changes saved";
+  const retrySync = () => {
+    sync.retry();
+    applicationSync.retry();
+  };
+  const [switchingApplication, setSwitchingApplication] = useState(false);
   const [printMode, setPrintMode] = useState<PrintMode>("both");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
@@ -751,13 +782,109 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
   }, [workspace.importedFileName]);
 
   // Inputs each generated document depends on; a change marks that draft outdated.
-  const cvKey = JSON.stringify({ locale, facts: careerFacts(workspace), jobTitle, company, jobOffer, cvInstructions });
-  const letterKey = JSON.stringify({ locale, facts: careerFacts(workspace), jobTitle, company, jobOffer, letterInstructions });
+  // Stored with the application as short fingerprints.
+  const factsJson = JSON.stringify(careerFacts(workspace));
+  const cvKey = fingerprint(JSON.stringify({ locale, factsJson, jobTitle, company, jobOffer, cvInstructions }));
+  const letterKey = fingerprint(JSON.stringify({ locale, factsJson, jobTitle, company, jobOffer, letterInstructions }));
   const isCvOutdated = tailoredCv !== null && cvSnapshot !== cvKey;
   const isLetterOutdated = generated && Boolean(letterDraft) && letterSnapshot !== letterKey;
   // The match report depends on the profile facts and the job only.
-  const matchKey = JSON.stringify({ locale, facts: careerFacts(workspace), jobTitle, company, jobOffer });
+  const matchKey = fingerprint(JSON.stringify({ locale, factsJson, jobTitle, company, jobOffer }));
   const isMatchOutdated = jobMatch !== null && jobMatchSnapshot !== matchKey;
+
+  // The open application, saved automatically (debounced) once it has content.
+  const currentApplication: Application = {
+    id: applicationId, jobTitle, company, jobOffer, cvInstructions, letterInstructions,
+    includeCv, includeLetter, includeImportedText,
+    cvTheme: CV_THEMES.find((value) => value === theme) ?? "cobalt",
+    cvStructure: CV_STRUCTURES.find((value) => value === structure) ?? "single",
+    tailoredCv, tailoredCvKey: cvSnapshot,
+    letterText: letterDraft, letterGenerated: generated, letterKey: letterSnapshot,
+    matchReport: jobMatch, matchKey: jobMatchSnapshot,
+  };
+  const applicationJson = JSON.stringify(currentApplication);
+  const lastApplicationJson = useRef(applicationJson);
+  // Set when an application is opened, so loading it does not count as an edit.
+  const skipApplicationSave = useRef<string | null>(null);
+  useEffect(() => {
+    if (skipApplicationSave.current === applicationId) {
+      skipApplicationSave.current = null;
+      lastApplicationJson.current = applicationJson;
+      return;
+    }
+    if (applicationJson === lastApplicationJson.current) return;
+    const app = JSON.parse(applicationJson) as Application;
+    if (!hasApplicationContent(app)) return;
+    lastApplicationJson.current = applicationJson;
+    saveApplicationDebounced("application:" + app.id, { kind: "save", app }, 1000);
+  }, [applicationId, applicationJson, saveApplicationDebounced]);
+
+  const applicationList: ApplicationSummary[] = hasApplicationContent(currentApplication)
+    ? [{ id: applicationId, jobTitle, company, updatedAt: "" }, ...applications.filter((item) => item.id !== applicationId)]
+    : applications.filter((item) => item.id !== applicationId);
+
+  function showApplication(app: Application) {
+    skipApplicationSave.current = app.id;
+    setApplicationId(app.id);
+    setJobTitle(app.jobTitle);
+    setCompany(app.company);
+    setJobOffer(app.jobOffer);
+    setCvInstructions(app.cvInstructions);
+    setLetterInstructions(app.letterInstructions);
+    setIncludeCv(app.includeCv);
+    setIncludeLetter(app.includeLetter);
+    setIncludeImportedText(app.includeImportedText);
+    setTheme(app.cvTheme);
+    setStructure(app.cvStructure);
+    setTailoredCv(app.tailoredCv);
+    setCvSnapshot(app.tailoredCvKey);
+    setLetterDraft(app.letterText);
+    setGenerated(app.letterGenerated);
+    setLetterSnapshot(app.letterKey);
+    setJobMatch(app.matchReport);
+    setJobMatchSnapshot(app.matchKey);
+    setGenerationNotices([]);
+    setJobMatchError("");
+    setOutputTab("cv");
+  }
+
+  // Keeps the application being left in the list before another one is shown.
+  function rememberCurrentApplication() {
+    if (!hasApplicationContent(currentApplication)) return;
+    setApplications((list) => [
+      { id: applicationId, jobTitle, company, updatedAt: new Date().toISOString() },
+      ...list.filter((item) => item.id !== applicationId),
+    ]);
+  }
+
+  async function openApplication(id: string) {
+    if (id === applicationId || switchingApplication || generating.length || analyzingMatch) return;
+    setSwitchingApplication(true);
+    const app = await loadApplication(id).catch(() => null);
+    setSwitchingApplication(false);
+    if (!app) {
+      window.alert(t("This application could not be opened."));
+      return;
+    }
+    rememberCurrentApplication();
+    showApplication(app);
+  }
+
+  function startNewApplication() {
+    if (generating.length || analyzingMatch) return;
+    rememberCurrentApplication();
+    showApplication(emptyApplication(newId()));
+  }
+
+  function removeCurrentApplication() {
+    if (!window.confirm(t("Delete this application, its documents, and its match report?"))) return;
+    const id = applicationId;
+    applicationSync.cancel("application:" + id);
+    // Deleting an application that was never stored is a harmless no-op.
+    applicationSync.save({ kind: "delete", id });
+    setApplications((list) => list.filter((item) => item.id !== id));
+    showApplication(emptyApplication(newId()));
+  }
 
   // AI compares the profile with the offer by meaning, not shared words, and
   // returns a fit score, strengths, gaps, and an application recommendation.
@@ -1098,6 +1225,9 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
       return;
     }
     setWorkspace(EMPTY_DATA);
+    applicationSync.reset();
+    setApplications([]);
+    showApplication(emptyApplication(newId()));
   }
 
   function fieldValue(name: string) {
@@ -1216,11 +1346,11 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
               </div>
             </div>
             <div className="topbar-actions">
-              <div className={"save-indicator" + (sync.state === "error" ? " save-error" : "")} aria-live="polite">
-                {sync.state === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
+              <div className={"save-indicator" + (syncState === "error" ? " save-error" : "")} aria-live="polite">
+                {syncState === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
                 <span>{t(saveStatus)}</span>
-                {sync.state === "error" && (
-                  <button className="text-button" onClick={sync.retry} type="button">{t("Retry")}</button>
+                {syncState === "error" && (
+                  <button className="text-button" onClick={retrySync} type="button">{t("Retry")}</button>
                 )}
               </div>
               <button
@@ -1458,7 +1588,17 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
             )}
 
             {view === "create" && (
+              <>
+              <ApplicationBar
+                applications={applicationList}
+                currentId={applicationId}
+                busy={switchingApplication || generating.length > 0 || analyzingMatch}
+                onOpen={openApplication}
+                onNew={startNewApplication}
+                onDelete={removeCurrentApplication}
+              />
               <CreateDocumentsView
+                key={applicationId}
                 profile={workspace.profile}
                 workspace={workspace}
                 jobMatch={jobMatch}
@@ -1503,6 +1643,7 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
                 onOutputTabChange={setOutputTab}
                 onPrint={printDocuments}
               />
+              </>
             )}
 
             {view === "settings" && (
@@ -1531,7 +1672,7 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
                     : activeForm?.section === "hobby" ? t("hobby") : t("credential")}
             </DialogTitle>
             <DialogDescription>
-              {t("Saved to your career profile in this browser.")}</DialogDescription>
+              {t("Saved to your career profile in your account.")}</DialogDescription>
           </DialogHeader>
           {activeForm && (
             <form className="record-form" onSubmit={saveRecord}>
@@ -1811,8 +1952,8 @@ export default function CareerWorkspace({ account, initialData }: { account: Acc
                 <span><Check size={15} /></span>
                 <p>
                   {importDraft.method === "ai"
-                    ? t("The file was read in this browser. Only its text was sent to the AI service to sort it into your profile; the file and its images are not uploaded.")
-                    : t("The file was read in this browser. It is not uploaded; only the extracted text you keep is saved locally.")}</p>
+                    ? t("The file was read in this browser. Only its text was sent to the AI service to sort it into your profile. The text is saved to your account; the file and its images are not uploaded.")
+                    : t("The file was read in this browser and is not uploaded. Its text is saved to your account with the items you add.")}</p>
               </div>
               {importDraft.aiNotice && (
                 <p className="import-notice" role="status">
@@ -2099,7 +2240,7 @@ function OverviewView({
             <div className="imported-file-note"><Check size={14} /> {t("Last imported:")}{importedLabel}</div>
           )}
           {importError && <p className="inline-error">{t(importError)}</p>}
-          <div className="local-note"><span className="local-note-dot" /> {t("Read and saved in this browser")}</div>
+          <div className="local-note"><span className="local-note-dot" /> {t("Read in your browser, saved to your account")}</div>
         </div>
       </section>
 
@@ -2190,7 +2331,7 @@ function ProfileView({
               <textarea onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={6} value={profile.summary} />
             </FormField>
           </div>
-          <div className="inline-save-state"><Check size={14} /> {t("Changes save automatically in this browser.")}</div>
+          <div className="inline-save-state"><Check size={14} /> {t("Changes save automatically to your account.")}</div>
         </section>
         <aside className="panel profile-tip">
           <span className="tip-icon"><FileBadge size={18} /></span>
@@ -2813,6 +2954,55 @@ function CreateDocumentsView({
         </section>
       </div>
     </div>
+  );
+}
+
+// Saved job applications: switch between them, start a new one, or delete the open one.
+function ApplicationBar({
+  applications,
+  currentId,
+  busy,
+  onOpen,
+  onNew,
+  onDelete,
+}: {
+  applications: ApplicationSummary[];
+  currentId: string;
+  busy: boolean;
+  onOpen: (id: string) => void;
+  onNew: () => void;
+  onDelete: () => void;
+}) {
+  const { t, locale } = usePreferences();
+  const isSaved = applications.some((item) => item.id === currentId);
+  const label = (item: ApplicationSummary) => {
+    const title = [item.jobTitle, item.company].filter(Boolean).join(" — ") || t("Untitled application");
+    const date = item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(locale === "fr" ? "fr-FR" : "en-GB") : "";
+    return date ? `${title} · ${date}` : title;
+  };
+  return (
+    <section className="application-bar panel" aria-label={t("Applications")}>
+      <label className="application-picker">
+        <span className="field-label">{t("Application")}</span>
+        <select disabled={busy} onChange={(event) => onOpen(event.target.value)} value={currentId}>
+          {!isSaved && <option value={currentId}>{t("New application")}</option>}
+          {applications.map((item) => (
+            <option key={item.id} value={item.id}>{label(item)}</option>
+          ))}
+        </select>
+      </label>
+      <div className="application-actions">
+        <button className="button button-outline small-button" disabled={busy} onClick={onNew} type="button">
+          <Plus size={15} /> {t("New application")}
+        </button>
+        <button className="button button-quiet small-button" disabled={busy || !isSaved} onClick={onDelete} type="button">
+          <X size={15} /> {t("Delete")}
+        </button>
+      </div>
+      <small className="application-hint">
+        {t("Each application keeps its job offer, your vision, the tailored CV, the letter, and the match report.")}
+      </small>
+    </section>
   );
 }
 

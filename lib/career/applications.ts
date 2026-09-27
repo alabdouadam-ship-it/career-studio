@@ -1,0 +1,122 @@
+import { z } from "zod";
+import { jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "../ai/schemas.ts";
+
+// A job application: the target job, the owner's instructions, the generated
+// CV and letter, and the AI match report. *Key fields fingerprint the inputs
+// each draft was generated from, so outdated drafts can be flagged.
+export const CV_THEMES = ["cobalt", "ocean", "plum", "forest", "mono"] as const;
+export const CV_STRUCTURES = ["single", "sidebar"] as const;
+
+export type Application = {
+  id: string;
+  jobTitle: string;
+  company: string;
+  jobOffer: string;
+  cvInstructions: string;
+  letterInstructions: string;
+  includeCv: boolean;
+  includeLetter: boolean;
+  includeImportedText: boolean;
+  cvTheme: (typeof CV_THEMES)[number];
+  cvStructure: (typeof CV_STRUCTURES)[number];
+  tailoredCv: TailoredCv | null;
+  tailoredCvKey: string;
+  letterText: string;
+  letterGenerated: boolean;
+  letterKey: string;
+  matchReport: JobMatch | null;
+  matchKey: string;
+};
+
+export type ApplicationSummary = { id: string; jobTitle: string; company: string; updatedAt: string };
+
+export function emptyApplication(id: string): Application {
+  return {
+    id, jobTitle: "", company: "", jobOffer: "", cvInstructions: "", letterInstructions: "",
+    includeCv: true, includeLetter: true, includeImportedText: false, cvTheme: "cobalt", cvStructure: "single",
+    tailoredCv: null, tailoredCvKey: "", letterText: "", letterGenerated: false, letterKey: "", matchReport: null, matchKey: "",
+  };
+}
+
+/** An application is only stored once the user has entered or generated something. */
+export function hasApplicationContent(app: Application) {
+  return Boolean(app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim() || app.letterText.trim() || app.tailoredCv || app.matchReport);
+}
+
+const str = z.preprocess((value) => (typeof value === "string" ? value : ""), z.string());
+const oneOf = <T extends readonly [string, ...string[]]>(values: T, fallback: T[number]) =>
+  z.preprocess((value) => (values.includes(value as string) ? value : fallback), z.enum(values));
+// Stored AI results are re-validated; anything unusable is dropped rather than shown.
+const storedJson = <T extends z.ZodTypeAny>(schema: T) =>
+  z.unknown().transform((value) => {
+    if (value == null) return null;
+    const parsed = schema.safeParse(value);
+    return parsed.success ? (parsed.data as z.infer<T>) : null;
+  });
+
+const applicationRow = z.object({
+  id: z.string(),
+  job_title: str, company: str, job_offer: str, cv_instructions: str, letter_instructions: str,
+  include_cv: z.preprocess((value) => value !== false, z.boolean()),
+  include_letter: z.preprocess((value) => value !== false, z.boolean()),
+  include_imported_text: z.preprocess((value) => value === true, z.boolean()),
+  cv_theme: oneOf(CV_THEMES, "cobalt"),
+  cv_structure: oneOf(CV_STRUCTURES, "single"),
+  tailored_cv: storedJson(tailoredCvSchema),
+  tailored_cv_key: str,
+  letter_text: str,
+  letter_generated: z.preprocess((value) => value === true, z.boolean()),
+  letter_key: str,
+  match_report: storedJson(jobMatchSchema),
+  match_key: str,
+});
+
+export const APPLICATION_COLUMNS =
+  "id, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key";
+
+export function applicationFromRow(row: unknown): Application | null {
+  const parsed = applicationRow.safeParse(row);
+  if (!parsed.success) return null;
+  const r = parsed.data;
+  return {
+    id: r.id, jobTitle: r.job_title, company: r.company, jobOffer: r.job_offer,
+    cvInstructions: r.cv_instructions, letterInstructions: r.letter_instructions,
+    includeCv: r.include_cv, includeLetter: r.include_letter, includeImportedText: r.include_imported_text,
+    cvTheme: r.cv_theme, cvStructure: r.cv_structure,
+    tailoredCv: r.tailored_cv, tailoredCvKey: r.tailored_cv_key,
+    letterText: r.letter_text, letterGenerated: r.letter_generated, letterKey: r.letter_key,
+    matchReport: r.match_report, matchKey: r.match_key,
+  };
+}
+
+export function summaryFromRow(row: unknown): ApplicationSummary | null {
+  const parsed = z.object({ id: z.string(), job_title: str, company: str, updated_at: str }).safeParse(row);
+  return parsed.success
+    ? { id: parsed.data.id, jobTitle: parsed.data.job_title, company: parsed.data.company, updatedAt: parsed.data.updated_at }
+    : null;
+}
+
+// Input accepted by the save action; limits mirror the database constraints.
+const key = z.string().max(64);
+export const applicationInputSchema = z.object({
+  id: z.string().uuid(),
+  jobTitle: z.string().max(300), company: z.string().max(300), jobOffer: z.string().max(60000),
+  cvInstructions: z.string().max(3000), letterInstructions: z.string().max(3000),
+  includeCv: z.boolean(), includeLetter: z.boolean(), includeImportedText: z.boolean(),
+  cvTheme: z.enum(CV_THEMES), cvStructure: z.enum(CV_STRUCTURES),
+  tailoredCv: tailoredCvSchema.nullable(), tailoredCvKey: key,
+  letterText: z.string().max(30000), letterGenerated: z.boolean(), letterKey: key,
+  matchReport: jobMatchSchema.nullable(), matchKey: key,
+});
+
+export function applicationToRow(app: z.infer<typeof applicationInputSchema>) {
+  return {
+    id: app.id, job_title: app.jobTitle, company: app.company, job_offer: app.jobOffer,
+    cv_instructions: app.cvInstructions, letter_instructions: app.letterInstructions,
+    include_cv: app.includeCv, include_letter: app.includeLetter, include_imported_text: app.includeImportedText,
+    cv_theme: app.cvTheme, cv_structure: app.cvStructure,
+    tailored_cv: app.tailoredCv, tailored_cv_key: app.tailoredCvKey,
+    letter_text: app.letterText, letter_generated: app.letterGenerated, letter_key: app.letterKey,
+    match_report: app.matchReport, match_key: app.matchKey,
+  };
+}
