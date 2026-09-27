@@ -13,6 +13,10 @@
     "test": "node --experimental-strip-types --test tests/ai.test.ts tests/document-text.test.ts tests/account.test.ts tests/experience-skills.test.ts",
     "test:ai": "node --experimental-strip-types --test tests/ai.test.ts",
     "typecheck": "next typegen && tsc --noEmit",
+    "db:login": "npx --yes supabase@2.118.0 login",
+    "db:link": "npx --yes supabase@2.118.0 link --project-ref qkdefxsbthsqqoqkwoln",
+    "db:push": "npx --yes supabase@2.118.0 db push",
+    "db:push:dry": "npx --yes supabase@2.118.0 db push --dry-run",
     "postinstall": "node scripts/copy-pdf-worker.mjs"
   },
   "dependencies": {
