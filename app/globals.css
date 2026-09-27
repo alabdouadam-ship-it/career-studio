@@ -3668,3 +3668,37 @@ html[data-ui-theme="dark"] .save-indicator.save-error { color: #ff8a80; }
   .history-actions { width: 100%; }
   .history-actions .button { flex: 1 1 auto; }
 }
+
+/* Application names */
+.application-name { flex: 1 1 320px; }
+.application-name-row { display: flex; gap: 6px; }
+.application-name-row input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  background: var(--card);
+  font-size: 13px;
+}
+.history-title { display: flex; gap: 4px; align-items: center; min-width: 0; }
+.history-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-title .mini-icon-button { flex-shrink: 0; width: 26px; height: 26px; }
+.history-rename { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.history-rename input {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--primary);
+  border-radius: 8px;
+  color: var(--foreground);
+  background: var(--card);
+  font-size: 13px;
+}
+.history-rename-actions { display: flex; gap: 6px; }
+@media (max-width: 470px) {
+  .application-name-ai { display: none; }
+}

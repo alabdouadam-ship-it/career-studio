@@ -123,3 +123,10 @@ test("job match reports are validated: score range, verdict, and gap importance"
   }
   assert.match(buildPrompt({ task: "analyze_job", context: "{}" }).system, /never a hiring probability/);
 });
+test("application names are validated JSON; quotes are stripped and empty names rejected", async () => {
+  const reply = (content: string): typeof fetch => async () => Response.json({ choices: [{ finish_reason: "stop", message: { content } }] });
+  const named = await runAI({ task: "name_application", context: "{}" }, config("openrouter"), reply('{"name": "\\"Data Engineer – Acme\\""}'));
+  assert.equal(JSON.parse(named.text).name, "Data Engineer – Acme");
+  await assert.rejects(runAI({ task: "name_application", context: "{}" }, config("openrouter"), reply('{"name": "  "}')), AIError);
+  assert.doesNotMatch(buildPrompt({ task: "name_application", context: "{}", instructions: "x" }).system, /account owner/);
+});

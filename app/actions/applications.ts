@@ -1,8 +1,96 @@
 "use server";
 
-import { APPLICATION_COLUMNS, applicationFromRow, applicationInputSchema, applicationToRow, type Application } from "@/lib/career/applications";
+import { z } from "zod";
+import { generateAI } from "@/lib/ai/controller";
+import { AIError } from "@/lib/ai/engine";
+import { applicationNameSchema } from "@/lib/ai/schemas";
+import {
+  APPLICATION_COLUMNS,
+  MAX_APPLICATION_NAME,
+  applicationFromRow,
+  applicationInputSchema,
+  applicationToRow,
+  cleanApplicationName,
+  type Application,
+} from "@/lib/career/applications";
 import { createClient } from "@/lib/supabase/server";
 import type { SaveResult } from "./career";
+
+export type NameResult = { ok: true; name: string } | { ok: false; error: string };
+
+const nameInput = z.object({
+  jobTitle: z.string().max(300),
+  company: z.string().max(300),
+  jobOffer: z.string().max(60000),
+  language: z.enum(["fr", "en"]),
+});
+
+// Asks AI for a short name from the job details. Needs at least one of them.
+async function aiName(userId: string, input: z.infer<typeof nameInput>): Promise<NameResult> {
+  if (!input.jobTitle.trim() && !input.company.trim() && !input.jobOffer.trim()) {
+    return { ok: false, error: "Add a job title, a company, or a job offer first." };
+  }
+  try {
+    const result = await generateAI({
+      task: "name_application",
+      // The start of an offer is enough to name it and keeps the request small.
+      context: JSON.stringify({ jobTitle: input.jobTitle, company: input.company, jobOffer: input.jobOffer.slice(0, 8000) }),
+      language: input.language,
+    }, { userId });
+    const name = cleanApplicationName(applicationNameSchema.parse(JSON.parse(result.text)).name);
+    return name ? { ok: true, name } : { ok: false, error: "AI returned an unusable response. Please try again." };
+  } catch (error) {
+    return { ok: false, error: error instanceof AIError ? error.message : "AI could not complete this request. Please try again." };
+  }
+}
+
+/** Suggests a name for the application being edited (not saved by this action). */
+export async function suggestApplicationName(input: unknown): Promise<NameResult> {
+  const parsed = nameInput.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the task and supplied information." };
+  const auth = await session();
+  if (!auth) return { ok: false, error: "Please sign in again." };
+  return aiName(auth.userId, parsed.data);
+}
+
+/** Names a saved application with AI. With onlyIfUnnamed, a name the user set meanwhile is kept. */
+export async function nameSavedApplication(input: { id: string; language: "fr" | "en"; onlyIfUnnamed: boolean }): Promise<NameResult> {
+  if (!UUID.test(input?.id ?? "") || !["fr", "en"].includes(input?.language)) return { ok: false, error: "Request not allowed." };
+  const auth = await session();
+  if (!auth) return { ok: false, error: "Please sign in again." };
+  const { data } = await auth.supabase.from("applications").select("job_title, company, job_offer").eq("id", input.id).maybeSingle();
+  if (!data) return { ok: false, error: "This application could not be opened." };
+  const named = await aiName(auth.userId, {
+    jobTitle: String(data.job_title ?? ""), company: String(data.company ?? ""), jobOffer: String(data.job_offer ?? ""), language: input.language,
+  });
+  if (!named.ok) return named;
+  let update = auth.supabase.from("applications").update({ name: named.name }).eq("id", input.id);
+  if (input.onlyIfUnnamed) update = update.eq("name", "");
+  const { error } = await update;
+  if (error) {
+    console.error("nameSavedApplication failed", error.code);
+    return { ok: false, error: "Your application could not be saved. Please try again." };
+  }
+  return named;
+}
+
+/** Renames a saved application that is not open in the editor. */
+export async function renameApplication(input: { id: string; name: string }): Promise<SaveResult> {
+  const name = typeof input?.name === "string" ? cleanApplicationName(input.name) : null;
+  if (!UUID.test(input?.id ?? "") || name === null || name.length > MAX_APPLICATION_NAME) {
+    return { ok: false, error: "Some information is invalid or too long.", retryable: false };
+  }
+  const auth = await session();
+  if (!auth) return { ok: false, error: "Please sign in again.", retryable: true };
+  const { error } = await auth.supabase.from("applications").update({ name }).eq("id", input.id);
+  if (error) {
+    console.error("renameApplication failed", error.code);
+    return { ok: false, error: "Your application could not be saved. Please try again.", retryable: true };
+  }
+  return { ok: true };
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function session() {
   const supabase = await createClient();

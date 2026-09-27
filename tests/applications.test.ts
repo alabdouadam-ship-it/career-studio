@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import {
   applicationFromRow,
   applicationInputSchema,
+  applicationLabel,
   applicationToRow,
+  cleanApplicationName,
   emptyApplication,
   hasApplicationContent,
   summaryFromRow,
@@ -47,5 +49,18 @@ test("only applications with content are stored; input limits apply", () => {
   assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), cvTheme: "neon" }).success, false);
   assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), letterText: "x".repeat(30001) }).success, false);
   assert.deepEqual(summaryFromRow({ id: ID, job_title: "Dev", company: null, updated_at: "2026-09-27T10:00:00Z" }),
-    { id: ID, jobTitle: "Dev", company: "", updatedAt: "2026-09-27T10:00:00Z" });
+    { id: ID, name: "", jobTitle: "Dev", company: "", updatedAt: "2026-09-27T10:00:00Z" });
+});
+
+test("application names: label fallback, cleaning, and limits", () => {
+  assert.equal(applicationLabel({ name: "  Data role at Acme ", jobTitle: "Dev", company: "Acme" }), "Data role at Acme");
+  assert.equal(applicationLabel({ name: "", jobTitle: "Dev", company: "Acme" }), "Dev — Acme");
+  assert.equal(applicationLabel({ name: "", jobTitle: "", company: "" }), "");
+  assert.equal(cleanApplicationName("  Data\n engineer  "), "Data engineer");
+  assert.equal(cleanApplicationName("x".repeat(200)).length, 120);
+  assert.equal(hasApplicationContent({ ...emptyApplication(ID), name: "Named only" }), true);
+  assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), name: "x".repeat(121) }).success, false);
+  const row = applicationToRow(applicationInputSchema.parse({ ...emptyApplication(ID), name: "Acme" }));
+  assert.equal(row.name, "Acme");
+  assert.equal(applicationFromRow({ ...row })?.name, "Acme");
 });

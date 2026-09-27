@@ -2,7 +2,7 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { careerDataFromRows } from "./rows";
 import type { CareerData } from "./types";
-import { APPLICATION_COLUMNS, applicationFromRow, summaryFromRow, type Application, type ApplicationSummary } from "./applications";
+import { APPLICATION_COLUMNS, APPLICATION_SUMMARY_COLUMNS, applicationFromRow, summaryFromRow, type Application, type ApplicationSummary } from "./applications";
 import { HISTORY_SUMMARY_COLUMNS, historySummaryFromRow, type HistorySummary } from "./history";
 
 // The most recent history entries (newest first); details load on demand.
@@ -28,16 +28,29 @@ export async function loadApplications(
   supabase: SupabaseClient,
   userId: string,
 ): Promise<{ summaries: ApplicationSummary[]; latest: Application | null }> {
-  const list = await supabase
+  // Until the application_name migration is applied the name column is missing
+  // (Postgres 42703); load without it so the workspace still opens.
+  const withoutName = (columns: string) => columns.replace(/\bname, /, "");
+  const list = async (columns: string) => supabase
     .from("applications")
-    .select("id, job_title, company, updated_at")
+    .select(columns)
     .eq("user_id", userId)
     .order("updated_at", { ascending: false })
     .limit(200);
-  if (list.error) throw new Error(`Applications could not be loaded (${list.error.code ?? "unknown"}).`);
-  const summaries = (list.data ?? []).flatMap((row) => summaryFromRow(row) ?? []);
+  let listed = await list(APPLICATION_SUMMARY_COLUMNS);
+  const nameMissing = listed.error?.code === "42703";
+  if (nameMissing) {
+    console.error("applications.name is missing; apply the latest Supabase migration.");
+    listed = await list(withoutName(APPLICATION_SUMMARY_COLUMNS));
+  }
+  if (listed.error) throw new Error(`Applications could not be loaded (${listed.error.code ?? "unknown"}).`);
+  const summaries = ((listed.data ?? []) as unknown[]).flatMap((row) => summaryFromRow(row) ?? []);
   if (!summaries.length) return { summaries, latest: null };
-  const latest = await supabase.from("applications").select(APPLICATION_COLUMNS).eq("id", summaries[0].id).maybeSingle();
+  const latest = await supabase
+    .from("applications")
+    .select(nameMissing ? withoutName(APPLICATION_COLUMNS) : APPLICATION_COLUMNS)
+    .eq("id", summaries[0].id)
+    .maybeSingle();
   return { summaries, latest: applicationFromRow(latest.data) };
 }
 

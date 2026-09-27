@@ -84,8 +84,24 @@ import {
   type Skill,
 } from "@/lib/career/types";
 import { fingerprint, newId } from "@/lib/career/ids";
-import { CV_STRUCTURES, CV_THEMES, emptyApplication, hasApplicationContent, type Application, type ApplicationSummary } from "@/lib/career/applications";
-import { deleteApplication, loadApplication, saveApplication } from "@/app/actions/applications";
+import {
+  CV_STRUCTURES,
+  CV_THEMES,
+  MAX_APPLICATION_NAME,
+  applicationLabel,
+  emptyApplication,
+  hasApplicationContent,
+  type Application,
+  type ApplicationSummary,
+} from "@/lib/career/applications";
+import {
+  deleteApplication,
+  loadApplication,
+  nameSavedApplication,
+  renameApplication,
+  saveApplication,
+  suggestApplicationName,
+} from "@/app/actions/applications";
 import { deleteHistoryEntry, loadHistoryEntry, recordHistory } from "@/app/actions/history";
 import { historySummaryOf, type HistoryEntry, type HistoryInput, type HistoryKind, type HistorySummary } from "@/lib/career/history";
 import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertInList } from "@/lib/career/changes";
@@ -742,6 +758,7 @@ export default function CareerWorkspace({
   // The open job application; every field below is saved with it.
   const [applicationId, setApplicationId] = useState(initialApplication.id);
   const [applications, setApplications] = useState(initialApplications);
+  const [applicationName, setApplicationName] = useState(initialApplication.name);
   const [jobTitle, setJobTitle] = useState(initialApplication.jobTitle);
   const [company, setCompany] = useState(initialApplication.company);
   const [jobOffer, setJobOffer] = useState(initialApplication.jobOffer);
@@ -810,7 +827,7 @@ export default function CareerWorkspace({
 
   // The open application, saved automatically (debounced) once it has content.
   const currentApplication: Application = {
-    id: applicationId, jobTitle, company, jobOffer, cvInstructions, letterInstructions,
+    id: applicationId, name: applicationName, jobTitle, company, jobOffer, cvInstructions, letterInstructions,
     includeCv, includeLetter, includeImportedText,
     cvTheme: CV_THEMES.find((value) => value === theme) ?? "cobalt",
     cvStructure: CV_STRUCTURES.find((value) => value === structure) ?? "single",
@@ -836,7 +853,7 @@ export default function CareerWorkspace({
   }, [applicationId, applicationJson, saveApplicationDebounced]);
 
   const applicationList: ApplicationSummary[] = hasApplicationContent(currentApplication)
-    ? [{ id: applicationId, jobTitle, company, updatedAt: "" }, ...applications.filter((item) => item.id !== applicationId)]
+    ? [{ id: applicationId, name: applicationName, jobTitle, company, updatedAt: "" }, ...applications.filter((item) => item.id !== applicationId)]
     : applications.filter((item) => item.id !== applicationId);
 
   // Adds a dated history line for a result, saved with the application it belongs to.
@@ -864,6 +881,7 @@ export default function CareerWorkspace({
   function showApplication(app: Application) {
     skipApplicationSave.current = app.id;
     setApplicationId(app.id);
+    setApplicationName(app.name);
     setJobTitle(app.jobTitle);
     setCompany(app.company);
     setJobOffer(app.jobOffer);
@@ -890,7 +908,7 @@ export default function CareerWorkspace({
   function rememberCurrentApplication() {
     if (!hasApplicationContent(currentApplication)) return;
     setApplications((list) => [
-      { id: applicationId, jobTitle, company, updatedAt: new Date().toISOString() },
+      { id: applicationId, name: applicationName, jobTitle, company, updatedAt: new Date().toISOString() },
       ...list.filter((item) => item.id !== applicationId),
     ]);
   }
@@ -926,6 +944,95 @@ export default function CareerWorkspace({
     showApplication(emptyApplication(newId()));
   }
 
+  // ---- Application names -------------------------------------------------
+  // Unnamed applications get an AI name once (after an analysis or a generated
+  // document, or when History opens). A name the user typed is never replaced
+  // automatically; "Name with AI" replaces it on request.
+  const openApplicationId = useRef(applicationId);
+  useEffect(() => {
+    openApplicationId.current = applicationId;
+  }, [applicationId]);
+  const namingTried = useRef(new Set<string>());
+  const [namingIds, setNamingIds] = useState<string[]>([]);
+  const markNaming = (id: string, busy: boolean) =>
+    setNamingIds((current) => (busy ? [...current, id] : current.filter((item) => item !== id)));
+
+  /** Names the open application. force: explicit request, replaces an existing name. */
+  async function nameOpenApplication(app: Application, force: boolean) {
+    const hasDetails = Boolean(app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim());
+    if (!force && (app.name.trim() || !hasDetails || namingTried.current.has(app.id))) return;
+    if (!hasDetails) {
+      window.alert(t("Add a job title, a company, or a job offer first."));
+      return;
+    }
+    namingTried.current.add(app.id);
+    markNaming(app.id, true);
+    const result = await suggestApplicationName({ jobTitle: app.jobTitle, company: app.company, jobOffer: app.jobOffer, language: locale })
+      .catch(() => null);
+    markNaming(app.id, false);
+    if (!result?.ok) {
+      if (force) window.alert(t(result?.error ?? "AI could not complete this request. Please try again."));
+      return;
+    }
+    // The autosave stores the new name with the application.
+    if (openApplicationId.current === app.id) {
+      setApplicationName((current) => (force || !current.trim() ? result.name : current));
+    }
+  }
+
+  /** Names up to five saved, unnamed applications other than the open one. */
+  async function nameUnnamedApplications() {
+    const targets = applications
+      .filter((item) => item.id !== applicationId && !item.name.trim() && !namingTried.current.has(item.id))
+      .slice(0, 5);
+    for (const target of targets) {
+      namingTried.current.add(target.id);
+      markNaming(target.id, true);
+      const result = await nameSavedApplication({ id: target.id, language: locale, onlyIfUnnamed: true }).catch(() => null);
+      markNaming(target.id, false);
+      if (result?.ok) {
+        setApplications((list) => list.map((item) => (item.id === target.id && !item.name.trim() ? { ...item, name: result.name } : item)));
+      }
+    }
+  }
+
+  function openHistory() {
+    setView("history");
+    void nameOpenApplication(currentApplication, false);
+    void nameUnnamedApplications();
+  }
+
+  /** Renames from the History page; the open application is saved by its autosave. */
+  async function renameFromHistory(id: string, value: string) {
+    const name = value.replace(/\s+/g, " ").trim().slice(0, MAX_APPLICATION_NAME);
+    if (id === applicationId) {
+      setApplicationName(name);
+      return;
+    }
+    const result = await renameApplication({ id, name });
+    if (!result.ok) {
+      window.alert(t(result.error));
+      return;
+    }
+    setApplications((list) => list.map((item) => (item.id === id ? { ...item, name } : item)));
+  }
+
+  /** "Name with AI" from the History page. */
+  async function nameFromHistory(id: string) {
+    if (id === applicationId) {
+      await nameOpenApplication(currentApplication, true);
+      return;
+    }
+    markNaming(id, true);
+    const result = await nameSavedApplication({ id, language: locale, onlyIfUnnamed: false }).catch(() => null);
+    markNaming(id, false);
+    if (!result?.ok) {
+      window.alert(t(result?.error ?? "AI could not complete this request. Please try again."));
+      return;
+    }
+    setApplications((list) => list.map((item) => (item.id === id ? { ...item, name: result.name } : item)));
+  }
+
   // AI compares the profile with the offer by meaning, not shared words, and
   // returns a fit score, strengths, gaps, and an application recommendation.
   async function analyzeMatch() {
@@ -947,6 +1054,7 @@ export default function CareerWorkspace({
         { ...startApplication, matchReport: report, matchKey: startKey },
         { id: newId(), kind: "match_report", report },
       );
+      void nameOpenApplication(startApplication, false);
     } catch (error) {
       setJobMatchError(error instanceof Error ? error.message : "AI could not complete this request. Please try again.");
     } finally {
@@ -1250,6 +1358,7 @@ export default function CareerWorkspace({
     setGenerationNotices((current) => [...current, ...notices]);
     setGenerated(true);
     setGenerating([]);
+    void nameOpenApplication(application, false);
     setOutputTab(docs.includes("cv") ? "cv" : "letter");
   }
 
@@ -1333,7 +1442,8 @@ export default function CareerWorkspace({
                   className={"nav-item" + (active ? " active" : "")}
                   key={item.id}
                   onClick={() => {
-                    setView(item.id);
+                    if (item.id === "history") openHistory();
+                    else setView(item.id);
                     setIsMobileMenuOpen(false);
                   }}
                   type="button"
@@ -1650,6 +1760,11 @@ export default function CareerWorkspace({
                 applications={applicationList}
                 currentId={applicationId}
                 busy={switchingApplication || generating.length > 0 || analyzingMatch}
+                name={applicationName}
+                fallbackName={applicationLabel({ name: "", jobTitle, company })}
+                naming={namingIds.includes(applicationId)}
+                onNameChange={(value) => setApplicationName(value.slice(0, MAX_APPLICATION_NAME))}
+                onSuggestName={() => void nameOpenApplication(currentApplication, true)}
                 onOpen={openApplication}
                 onNew={startNewApplication}
                 onDelete={removeCurrentApplication}
@@ -1709,6 +1824,9 @@ export default function CareerWorkspace({
                 applications={applicationList}
                 experiences={workspace.experiences}
                 onOpenApplication={openHistoryApplication}
+                namingIds={namingIds}
+                onRename={renameFromHistory}
+                onNameWithAI={nameFromHistory}
                 onDelete={removeHistoryEntry}
                 onCreate={() => setView("create")}
               />
@@ -3042,6 +3160,7 @@ function formatDateTime(value: string, locale: Locale) {
 // versions stay available in the detail window.
 type OfferLine = {
   applicationId: string;
+  name: string;
   jobTitle: string;
   company: string;
   /** Latest activity; empty for the application being edited that has no result yet. */
@@ -3054,14 +3173,14 @@ function buildOfferLines(entries: HistorySummary[], applications: ApplicationSum
   const line = (id: string, jobTitle: string, company: string) => {
     let found = lines.get(id);
     if (!found) {
-      found = { applicationId: id, jobTitle, company, lastActivity: "", byKind: { match_report: [], tailored_cv: [], letter: [] } };
+      found = { applicationId: id, name: "", jobTitle, company, lastActivity: "", byKind: { match_report: [], tailored_cv: [], letter: [] } };
       lines.set(id, found);
     }
     return found;
   };
   // Current titles come from the applications; entries keep the title they had at the time.
   for (const app of applications) {
-    line(app.id, app.jobTitle, app.company).lastActivity = app.updatedAt;
+    Object.assign(line(app.id, app.jobTitle, app.company), { name: app.name, lastActivity: app.updatedAt });
   }
   for (const entry of [...entries].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
     const found = line(entry.applicationId, entry.jobTitle, entry.company);
@@ -3082,6 +3201,9 @@ function HistoryView({
   onOpenApplication,
   onDelete,
   onCreate,
+  namingIds,
+  onRename,
+  onNameWithAI,
 }: {
   entries: HistorySummary[];
   applications: ApplicationSummary[];
@@ -3089,11 +3211,23 @@ function HistoryView({
   onOpenApplication: (applicationId: string) => void;
   onDelete: (id: string) => void;
   onCreate: () => void;
+  /** Applications currently being named by AI. */
+  namingIds: string[];
+  onRename: (applicationId: string, name: string) => Promise<void>;
+  onNameWithAI: (applicationId: string) => Promise<void>;
 }) {
   const { t, locale } = usePreferences();
   // Optional filters: show only offers that have all the selected results.
   const [required, setRequired] = useState<HistoryKind[]>([]);
   const [query, setQuery] = useState("");
+  // Inline rename of one line.
+  const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
+  async function saveName() {
+    if (!editing) return;
+    const { id, value } = editing;
+    setEditing(null);
+    await onRename(id, value);
+  }
   const [selected, setSelected] = useState<{ entry: HistoryEntry; versions: HistorySummary[] } | null>(null);
   const [loadingId, setLoadingId] = useState("");
   const [loadError, setLoadError] = useState("");
@@ -3101,7 +3235,7 @@ function HistoryView({
   const allLines = buildOfferLines(entries, applications);
   const visible = allLines.filter((item) =>
     required.every((kind) => item.byKind[kind].length > 0) &&
-    (!search || [item.jobTitle, item.company].join(" ").toLocaleLowerCase().includes(search)),
+    (!search || [item.name, item.jobTitle, item.company].join(" ").toLocaleLowerCase().includes(search)),
   );
   const roles = new Map(experiences.map((item) => [item.id, [item.role, item.company].filter(Boolean).join(" · ")]));
   const filters: Array<{ kind: HistoryKind; label: string }> = [
@@ -3174,10 +3308,55 @@ function HistoryView({
               const report = item.byKind.match_report[0];
               return (
                 <li className="history-line" key={item.applicationId}>
-                  <div className="history-offer">
-                    <strong>{item.jobTitle || t("Untitled application")}</strong>
-                    <span>{[item.company, item.lastActivity ? formatDateTime(item.lastActivity, locale) : t("In progress")].filter(Boolean).join(" · ")}</span>
-                  </div>
+                  {editing?.id === item.applicationId ? (
+                    <form className="history-offer history-rename" onSubmit={(event) => { event.preventDefault(); void saveName(); }}>
+                      <input
+                        aria-label={t("Application name")}
+                        autoFocus
+                        maxLength={MAX_APPLICATION_NAME}
+                        onChange={(event) => setEditing({ id: item.applicationId, value: event.target.value })}
+                        onKeyDown={(event) => { if (event.key === "Escape") setEditing(null); }}
+                        placeholder={applicationLabel({ name: "", jobTitle: item.jobTitle, company: item.company }) || t("Untitled application")}
+                        value={editing.value}
+                      />
+                      <span className="history-rename-actions">
+                        <button className="button button-primary small-button" type="submit"><Check size={14} /> {t("Save")}</button>
+                        <button className="button button-quiet small-button" onClick={() => setEditing(null)} type="button">{t("Cancel")}</button>
+                      </span>
+                    </form>
+                  ) : (
+                    <div className="history-offer">
+                      <span className="history-title">
+                        <strong>{applicationLabel(item) || t("Untitled application")}</strong>
+                        <button
+                          aria-label={t("Rename")}
+                          className="mini-icon-button"
+                          onClick={() => setEditing({ id: item.applicationId, value: item.name })}
+                          title={t("Rename")}
+                          type="button"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          aria-label={t("Name with AI")}
+                          className="mini-icon-button"
+                          disabled={namingIds.includes(item.applicationId)}
+                          onClick={() => void onNameWithAI(item.applicationId)}
+                          title={t("Name with AI")}
+                          type="button"
+                        >
+                          {namingIds.includes(item.applicationId) ? <LoaderCircle className="spin" size={13} /> : <Sparkles size={13} />}
+                        </button>
+                      </span>
+                      <span>
+                        {[
+                          // Without a name the title already shows the job and company.
+                          item.name.trim() ? [item.jobTitle, item.company].filter(Boolean).join(" · ") : "",
+                          item.lastActivity ? formatDateTime(item.lastActivity, locale) : t("In progress"),
+                        ].filter(Boolean).join(" · ")}
+                      </span>
+                    </div>
+                  )}
                   {report?.verdict && <VerdictBadge verdict={report.verdict} />}
                   <div className="history-actions">
                     {(Object.keys(item.byKind) as HistoryKind[]).map((kind) => resultButton(kind, item.byKind[kind]))}
@@ -3205,7 +3384,10 @@ function HistoryView({
           {selected && (
             <>
               <DialogHeader>
-                <DialogTitle>{t(HISTORY_LABELS[selected.entry.kind])} · {selected.entry.jobTitle || t("Untitled application")}</DialogTitle>
+                <DialogTitle>
+                  {t(HISTORY_LABELS[selected.entry.kind])} ·{" "}
+                  {applicationLabel(allLines.find((item) => item.applicationId === selected.entry.applicationId) ?? { name: "", jobTitle: selected.entry.jobTitle, company: selected.entry.company }) || t("Untitled application")}
+                </DialogTitle>
                 <DialogDescription>
                   {[selected.entry.company, formatDateTime(selected.entry.createdAt, locale)].filter(Boolean).join(" · ")}
                   {selected.entry.method === "template" && " · " + t("Basic template (AI unavailable)")}
@@ -3278,6 +3460,11 @@ function ApplicationBar({
   applications,
   currentId,
   busy,
+  name,
+  fallbackName,
+  naming,
+  onNameChange,
+  onSuggestName,
   onOpen,
   onNew,
   onDelete,
@@ -3285,6 +3472,12 @@ function ApplicationBar({
   applications: ApplicationSummary[];
   currentId: string;
   busy: boolean;
+  /** Name of the open application; fallbackName is shown while it is empty. */
+  name: string;
+  fallbackName: string;
+  naming: boolean;
+  onNameChange: (value: string) => void;
+  onSuggestName: () => void;
   onOpen: (id: string) => void;
   onNew: () => void;
   onDelete: () => void;
@@ -3292,7 +3485,7 @@ function ApplicationBar({
   const { t, locale } = usePreferences();
   const isSaved = applications.some((item) => item.id === currentId);
   const label = (item: ApplicationSummary) => {
-    const title = [item.jobTitle, item.company].filter(Boolean).join(" — ") || t("Untitled application");
+    const title = applicationLabel(item) || t("Untitled application");
     const date = item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(locale === "fr" ? "fr-FR" : "en-GB") : "";
     return date ? `${title} · ${date}` : title;
   };
@@ -3306,6 +3499,28 @@ function ApplicationBar({
             <option key={item.id} value={item.id}>{label(item)}</option>
           ))}
         </select>
+      </label>
+      <label className="application-picker application-name">
+        <span className="field-label">{t("Application name")}</span>
+        <span className="application-name-row">
+          <input
+            maxLength={MAX_APPLICATION_NAME}
+            onChange={(event) => onNameChange(event.target.value)}
+            placeholder={fallbackName || t("Untitled application")}
+            value={name}
+          />
+          <button
+            aria-label={t("Name with AI")}
+            className="button button-outline small-button"
+            disabled={naming}
+            onClick={onSuggestName}
+            title={t("Name with AI")}
+            type="button"
+          >
+            {naming ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
+            <span className="application-name-ai">{t("Name with AI")}</span>
+          </button>
+        </span>
       </label>
       <div className="application-actions">
         <button className="button button-outline small-button" disabled={busy} onClick={onNew} type="button">

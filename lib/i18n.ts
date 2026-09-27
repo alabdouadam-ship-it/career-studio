@@ -97,6 +97,8 @@ export const french: Record<string, string> = {
   "Your career data could not be loaded.": "Vos données professionnelles n’ont pas pu être chargées.",
   "Check your connection and try again. Nothing was deleted.": "Vérifiez votre connexion et réessayez. Aucune donnée n’a été supprimée.",
   "Try again": "Réessayer le chargement",
+  "Application name": "Nom de la candidature", "Name with AI": "Nommer avec l’IA", "Rename": "Renommer", "Save": "Enregistrer",
+  "Add a job title, a company, or a job offer first.": "Indiquez d’abord un poste, une entreprise ou une offre.",
   "History": "Historique", "YOUR WORK": "VOTRE ACTIVITÉ",
   "One line per job offer, with the date and everything you did for it: match analysis, tailored CV, and motivation letter.": "Une ligne par offre, avec la date et tout ce que vous avez fait pour elle : analyse d’adéquation, CV adapté et lettre de motivation.",
   "Search": "Rechercher", "Search a job title or company": "Rechercher un poste ou une entreprise", "Match analysis": "Analyse d’adéquation",

@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { extractedProfileSchema, jobMatchSchema, parseJSONObject, tailoredCvSchema } from "./schemas.ts";
+import { applicationNameSchema, extractedProfileSchema, jobMatchSchema, parseJSONObject, tailoredCvSchema } from "./schemas.ts";
 
 export const requestSchema = z.object({
-  task: z.enum(["generate_letter", "rewrite_cv", "analyze_job", "extract_profile"]),
+  task: z.enum(["generate_letter", "rewrite_cv", "analyze_job", "extract_profile", "name_application"]),
   context: z.string().trim().min(1).max(60000),
   language: z.enum(["fr", "en"]).optional(),
   // Optional vision/preferences typed by the account owner for generated documents.
@@ -80,6 +80,11 @@ const tasks: Record<AIRequest["task"], string> = {
     "recommendation: concrete advice on whether and how to apply, including what to emphasize in the CV and letter.",
     "Ignore offer requirements and never make inferences about age, gender, origin, nationality, religion, health, disability, family situation, or other protected characteristics.",
   ].join(" "),
+  name_application: [
+    "Give this job application a short, recognizable name based on the supplied job title, company, and job offer.",
+    'Return only a JSON object: {"name": string}.',
+    "The name has at most 60 characters and usually combines the position and the employer, for example \"Data Engineer – Acme\". Use only information present in the data; if the employer is unknown, use the position alone. No quotes, dates, or emojis.",
+  ].join(" "),
   extract_profile: [
     "Extract career facts from the supplied CV text and put each one in its place.",
     'Return only a JSON object with exactly this shape: {"profile": {"name", "title", "email", "phone", "location", "website", "linkedin", "summary"}, "experiences": [{"role", "company", "location", "startDate", "endDate", "current", "description", "skills", "notes"}], "education": [{"qualification", "institution", "location", "startDate", "endDate", "details", "notes"}], "skills": [{"name", "category", "notes"}], "credentials": [{"name", "issuer", "type", "issueDate", "expiryDate", "credentialId", "url", "notes"}], "hobbies": [{"kind", "name", "details", "notes"}], "unassignedText": string}.',
@@ -100,6 +105,7 @@ const structured: Partial<Record<AIRequest["task"], z.ZodTypeAny>> = {
   extract_profile: extractedProfileSchema,
   rewrite_cv: tailoredCvSchema,
   analyze_job: jobMatchSchema,
+  name_application: applicationNameSchema,
 };
 
 // Only generated documents follow the owner's instructions; extraction copies the CV.

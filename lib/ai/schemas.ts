@@ -51,6 +51,14 @@ export const tailoredCvSchema = z.object({
 });
 export type TailoredCv = z.infer<typeof tailoredCvSchema>;
 
+// Short name for a job application, suggested from its job title, company, and offer.
+export const applicationNameSchema = z.object({
+  name: z.preprocess(
+    (value) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().replace(/^["'«]+|["'»]+$/g, "").slice(0, 120) : value),
+    z.string().min(1),
+  ),
+});
+
 export const MATCH_VERDICTS = ["apply", "prepare_then_apply", "not_recommended"] as const;
 
 // AI assessment of how a profile fits a job offer. The score is assessed fit
