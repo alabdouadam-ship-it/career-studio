@@ -1,0 +1,3409 @@
+"use client";
+
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArrowDownToLine,
+  ArrowRight,
+  Award,
+  BookOpen,
+  BriefcaseBusiness,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  FileBadge,
+  FileText,
+  GraduationCap,
+  House,
+  Heart,
+  LayoutTemplate,
+  Link as LinkIcon,
+  LoaderCircle,
+  Mail,
+  MapPin,
+  Menu,
+  Pencil,
+  Phone,
+  Plus,
+  Printer,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Upload,
+  UserRound,
+  X,
+} from "lucide-react";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/components/ui/tabs";
+import { Switch } from "@/components/ui/switch";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { signOut } from "@/app/auth/actions";
+import { usePreferences, PreferenceControls } from "@/components/preferences";
+import { requestAI } from "@/lib/ai/client";
+import { extractedProfileSchema, jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
+import { extractDocumentText } from "@/lib/document-text";
+import { accountInitials, type AccountIdentity } from "@/lib/account";
+import Image from "next/image";
+import { savedCount, type Locale } from "@/lib/i18n";
+import { addExperienceSkills, parseExperienceSkills } from "@/lib/experience-skills";
+
+type Profile = {
+  name: string;
+  title: string;
+  email: string;
+  phone: string;
+  location: string;
+  website: string;
+  linkedin: string;
+  summary: string;
+};
+
+type Experience = {
+  id: string;
+  role: string;
+  company: string;
+  location: string;
+  startDate: string;
+  endDate: string;
+  current: boolean;
+  description: string;
+  skills?: string[];
+};
+
+type Education = {
+  id: string;
+  qualification: string;
+  institution: string;
+  location: string;
+  startDate: string;
+  endDate: string;
+  details: string;
+};
+
+type Skill = {
+  id: string;
+  name: string;
+  category: string;
+};
+
+type Credential = {
+  id: string;
+  name: string;
+  issuer: string;
+  type: string;
+  issueDate: string;
+  expiryDate: string;
+  credentialId: string;
+  url: string;
+};
+
+type Hobby = { id: string; name: string; details: string; showOnCv: boolean };
+
+type CareerData = {
+  profile: Profile;
+  experiences: Experience[];
+  education: Education[];
+  skills: Skill[];
+  credentials: Credential[];
+  hobbies: Hobby[];
+  importedText: string;
+  importedFileName: string;
+};
+
+type ViewKey =
+  | "overview"
+  | "profile"
+  | "experience"
+  | "education"
+  | "skills"
+  | "credentials"
+  | "hobbies"
+  | "create"
+  | "settings";
+
+type RecordSection = "experience" | "education" | "skill" | "credential" | "hobby";
+type OutputTab = "cv" | "letter" | "match";
+type PrintMode = "cv" | "letter" | "both";
+
+type ImportedDraft = {
+  fileName: string;
+  text: string;
+  /** "ai" when the AI sorted the text; "rules" for the heading/date fallback. */
+  method: "ai" | "rules";
+  /** Why AI sorting was not used, when it failed. */
+  aiNotice: string;
+  /** PDF pages made only of images, which were ignored. */
+  imageOnlyPages: number;
+  /** True when only the first part of a long CV was sent to AI. */
+  truncated: boolean;
+  profile: Profile;
+  experience: Experience[];
+  education: Education[];
+  skills: Skill[];
+  credentials: Credential[];
+};
+
+type GeneratedDoc = "cv" | "letter";
+
+const STORAGE_KEY = "career-studio-workspace-v1";
+// Keeps the extraction request within the AI endpoint's context limit.
+const AI_IMPORT_LIMIT = 55000;
+
+const EMPTY_PROFILE: Profile = {
+  name: "",
+  title: "",
+  email: "",
+  phone: "",
+  location: "",
+  website: "",
+  linkedin: "",
+  summary: "",
+};
+
+const EMPTY_DATA: CareerData = {
+  profile: EMPTY_PROFILE,
+  experiences: [],
+  education: [],
+  skills: [],
+  credentials: [],
+  hobbies: [],
+  importedText: "",
+  importedFileName: "",
+};
+
+const NAV_ITEMS = [
+  { id: "overview", label: "Overview", icon: House },
+  { id: "profile", label: "Personal profile", icon: UserRound },
+  { id: "experience", label: "Experience", icon: BriefcaseBusiness },
+  { id: "education", label: "Education", icon: GraduationCap },
+  { id: "skills", label: "Skills", icon: Sparkles },
+  { id: "credentials", label: "Certificates", icon: Award },
+  { id: "hobbies", label: "Hobbies & interests", icon: Heart },
+  { id: "create", label: "Create documents", icon: FileText },
+] as const;
+
+const STOP_WORDS = new Set(
+  [
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "that",
+    "this",
+    "you",
+    "your",
+    "our",
+    "will",
+    "have",
+    "has",
+    "are",
+    "was",
+    "were",
+    "who",
+    "what",
+    "when",
+    "where",
+    "how",
+    "all",
+    "can",
+    "may",
+    "must",
+    "not",
+    "but",
+    "into",
+    "about",
+    "their",
+    "they",
+    "them",
+    "role",
+    "work",
+    "working",
+    "job",
+    "position",
+    "team",
+    "company",
+    "company's",
+    "our",
+    "a",
+    "an",
+    "to",
+    "of",
+    "in",
+    "on",
+    "at",
+    "as",
+    "by",
+    "or",
+    "be",
+    "is",
+    "it",
+    "we",
+    "i",
+    "my",
+    "me",
+    "la",
+    "le",
+    "les",
+    "des",
+    "de",
+    "du",
+    "et",
+    "en",
+    "un",
+    "une",
+    "pour",
+    "avec",
+    "dans",
+    "sur",
+    "par",
+    "au",
+    "aux",
+    "est",
+    "sont",
+    "vous",
+    "votre",
+    "nous",
+    "leur",
+    "leurs",
+    "qui",
+    "que",
+    "quoi",
+    "plus",
+    "tout",
+    "tous",
+    "toute",
+    "toutes",
+    "poste",
+    "équipe",
+    "entreprise",
+  ].map((word) => word.toLowerCase()),
+);
+
+const SECTION_HEADING_PATTERNS: Array<[string, RegExp]> = [
+  [
+    "experience",
+    /^(professional\s+)?(work\s+)?(experience|employment history|career history|professional background|experience professionnelle|expériences? professionnelles?|parcours professionnel)$/i,
+  ],
+  [
+    "education",
+    /^(education|education and training|academic background|qualifications|formation|études|diplômes?|parcours scolaire)$/i,
+  ],
+  [
+    "skills",
+    /^(skills|key skills|core skills|technical skills|competencies|competences|compétences|savoir-faire|aptitudes)$/i,
+  ],
+  [
+    "credentials",
+    /^(certifications?|licenses and certificates|certificats?|qualifications and certificates|licences et certifications)$/i,
+  ],
+  [
+    "summary",
+    /^(summary|profile|professional summary|personal statement|objective|about me|profil|résumé|à propos|accroche)$/i,
+  ],
+  ["languages", /^(languages|langues)$/i],
+  ["projects", /^(projects|selected projects|projets)$/i],
+];
+
+function newId() {
+  return globalThis.crypto?.randomUUID?.() ?? String(Date.now() + Math.random());
+}
+
+function normalizeWorkspace(value: unknown): CareerData {
+  if (!value || typeof value !== "object") return EMPTY_DATA;
+  const raw = value as Partial<CareerData>;
+  const profile =
+    raw.profile && typeof raw.profile === "object" ? raw.profile : {};
+  return {
+    profile: { ...EMPTY_PROFILE, ...profile },
+    experiences: Array.isArray(raw.experiences)
+      ? raw.experiences.map((item) => ({ ...item, skills: parseExperienceSkills(item.skills) }))
+      : [],
+    education: Array.isArray(raw.education) ? raw.education : [],
+    skills: Array.isArray(raw.skills) ? raw.skills : [],
+    credentials: Array.isArray(raw.credentials) ? raw.credentials : [],
+    hobbies: Array.isArray(raw.hobbies) ? raw.hobbies.filter((item) => item && typeof item.name === "string").map((item) => ({
+      id: typeof item.id === "string" ? item.id : newId(),
+      name: item.name,
+      details: typeof item.details === "string" ? item.details : "",
+      showOnCv: item.showOnCv === true,
+    })) : [],
+    importedText: typeof raw.importedText === "string" ? raw.importedText : "",
+    importedFileName:
+      typeof raw.importedFileName === "string" ? raw.importedFileName : "",
+  };
+}
+
+function cleanLine(line: string) {
+  return line
+    .replace(/^\s*(?:[-*•▪◦‣]|\d+[.)])\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function sectionForHeading(line: string) {
+  const heading = line.trim().replace(/[:：]\s*$/, "").replace(/\s+/g, " ");
+  for (const [section, pattern] of SECTION_HEADING_PATTERNS) {
+    if (pattern.test(heading)) return section;
+  }
+  return null;
+}
+
+function hasDateRange(line: string) {
+  return (
+    /\b(?:19|20)\d{2}\b/.test(line) &&
+    /[-–—]| to | through |present|current|ongoing|présent|actuel/i.test(line)
+  );
+}
+
+function dateParts(lines: string[]) {
+  const allText = lines.join(" ");
+  const years = Array.from(allText.matchAll(/\b(?:19|20)\d{2}\b/g)).map(
+    (match) => match[0],
+  );
+  const current = /\b(present|current|ongoing|now|présent|actuel|aujourd'hui)\b/i.test(
+    allText,
+  );
+  return {
+    startDate: years[0] ?? "",
+    endDate: current ? "Present" : (years[1] ?? ""),
+  };
+}
+
+function splitIntoEntries(lines: string[]) {
+  const groups: string[][] = [];
+  let current: string[] = [];
+  for (const original of lines) {
+    const line = cleanLine(original);
+    if (!line) {
+      if (current.length) groups.push(current);
+      current = [];
+      continue;
+    }
+    if (hasDateRange(line) && current.length) {
+      groups.push(current);
+      current = [line];
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length) groups.push(current);
+  return groups;
+}
+
+function entryHeadline(group: string[]) {
+  return (
+    group.find(
+      (line) =>
+        line &&
+        !hasDateRange(line) &&
+        !/^(19|20)\d{2}\s*[-–—]/.test(line),
+    ) ?? group[0] ?? ""
+  );
+}
+
+function entryDescription(group: string[], headline: string) {
+  return group
+    .filter((line) => line !== headline && !hasDateRange(line))
+    .map(cleanLine)
+    .filter(Boolean)
+    .join("\n");
+}
+
+function extractEntries(lines: string[], kind: "experience"): Experience[];
+function extractEntries(lines: string[], kind: "education"): Education[];
+function extractEntries(
+  lines: string[],
+  kind: "experience" | "education",
+): Array<Experience | Education> {
+  return splitIntoEntries(lines)
+    .map((group) => {
+      const headline = entryHeadline(group);
+      const [startDate, endDate] = [
+        dateParts(group).startDate,
+        dateParts(group).endDate,
+      ];
+      const splitHeadline =
+        kind === "experience" ? headline.split(/\s+\|\s+|\s+@\s+/) : [headline];
+      const details = entryDescription(group, headline);
+      if (kind === "experience") {
+        return {
+          id: newId(),
+          role: splitHeadline[0] ?? headline,
+          company: splitHeadline[1] ?? "",
+          location: "",
+          startDate,
+          endDate: endDate === "Present" ? "" : endDate,
+          current: endDate === "Present",
+          description: details,
+        } satisfies Experience;
+      }
+      return {
+        id: newId(),
+        qualification: headline,
+        institution: "",
+        location: "",
+        startDate,
+        endDate: endDate === "Present" ? "" : endDate,
+        details,
+      } satisfies Education;
+    })
+    .filter((entry) =>
+      kind === "experience"
+        ? Boolean((entry as Experience).role.trim())
+        : Boolean((entry as Education).qualification.trim()),
+    );
+}
+
+function parseResumeText(fileName: string, text: string): ImportedDraft {
+  const lines = text.replace(/\r/g, "").split("\n");
+  const sections: Record<string, string[]> = { other: [] };
+  let current = "other";
+
+  for (const line of lines) {
+    const section = sectionForHeading(line);
+    if (section) {
+      current = section;
+      if (!sections[current]) sections[current] = [];
+      continue;
+    }
+    if (!sections[current]) sections[current] = [];
+    sections[current].push(line);
+  }
+
+  const email = text.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0] ?? "";
+  const phone =
+    text.match(/(?:\+?\d[\d\s()./-]{6,}\d)/)?.[0]?.replace(/\s+/g, " ").trim() ??
+    "";
+  const candidateName = lines
+    .map((line) =>
+      line
+        .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "")
+        .replace(/(?:\+?\d[\d\s()./-]{6,}\d)/g, "")
+        .replace(/[|,•·]+/g, " ")
+        .trim(),
+    )
+    .find(
+      (line) =>
+        line.length >= 2 &&
+        line.length <= 55 &&
+        !/\d/.test(line) &&
+        !sectionForHeading(line) &&
+        !/^(curriculum vitae|resume|résumé|cv)$/i.test(line),
+    );
+  const skills = (sections.skills ?? [])
+    .flatMap((line) => cleanLine(line).split(/[,;|•]/))
+    .map((skill) => skill.trim())
+    .filter((skill) => skill.length > 1 && skill.length < 60);
+  const credentials = (sections.credentials ?? [])
+    .map(cleanLine)
+    .filter((line) => line.length > 1);
+
+  return {
+    fileName,
+    text,
+    method: "rules",
+    aiNotice: "",
+    imageOnlyPages: 0,
+    truncated: false,
+    profile: {
+      ...EMPTY_PROFILE,
+      name: candidateName ?? "",
+      email,
+      phone,
+      summary: (sections.summary ?? []).map(cleanLine).filter(Boolean).join("\n"),
+    },
+    experience: extractEntries(sections.experience ?? [], "experience"),
+    education: extractEntries(sections.education ?? [], "education"),
+    skills: Array.from(new Set(skills)).map((name) => ({ id: newId(), name, category: "" })),
+    credentials: credentials.map((name) => ({
+      id: newId(), name, issuer: "", type: "Certificate", issueDate: "", expiryDate: "", credentialId: "", url: "",
+    })),
+  };
+}
+
+// Sends the extracted CV text (never the file or its images) to the AI, which
+// sorts each fact into the profile structure. The result is still a draft the
+// user reviews before anything enters the profile.
+async function extractProfileWithAI(fileName: string, text: string, locale: Locale): Promise<ImportedDraft> {
+  const result = await requestAI({ task: "extract_profile", context: text.slice(0, AI_IMPORT_LIMIT), language: locale });
+  const data = extractedProfileSchema.parse(JSON.parse(result.text));
+  const seenSkills = new Set<string>();
+  const draft: ImportedDraft = {
+    fileName,
+    text,
+    method: "ai",
+    aiNotice: "",
+    imageOnlyPages: 0,
+    truncated: text.length > AI_IMPORT_LIMIT,
+    profile: { ...EMPTY_PROFILE, ...data.profile },
+    experience: data.experiences
+      .filter((item) => item.role || item.company)
+      .map((item) => ({ id: newId(), ...item, endDate: item.current ? "" : item.endDate })),
+    education: data.education
+      .filter((item) => item.qualification || item.institution)
+      .map((item) => ({ id: newId(), ...item })),
+    skills: data.skills
+      .filter((item) => {
+        const key = item.name.toLocaleLowerCase();
+        if (!key || seenSkills.has(key)) return false;
+        seenSkills.add(key);
+        return true;
+      })
+      .map((item) => ({ id: newId(), ...item })),
+    credentials: data.credentials
+      .filter((item) => item.name)
+      .map((item) => ({ id: newId(), ...item, type: item.type || "Certificate" })),
+  };
+  const found =
+    Object.values(draft.profile).some(Boolean) ||
+    draft.experience.length + draft.education.length + draft.skills.length + draft.credentials.length > 0;
+  if (!found) throw new Error("AI returned an unusable response. Please try again.");
+  return draft;
+}
+
+// Short multi-line preview for the import review dialog.
+function previewLines(lines: string[], limit = 6) {
+  const shown = lines.filter(Boolean).slice(0, limit).join("\n");
+  return lines.length > limit ? shown + "\n+" + (lines.length - limit) : shown;
+}
+
+function recordKey(...parts: string[]) {
+  return parts.map((part) => part.trim().toLocaleLowerCase()).join("|");
+}
+
+// Adds imported records that are not already in the profile.
+function mergeNew<T>(current: T[], incoming: T[], key: (item: T) => string) {
+  const known = new Set(current.map(key));
+  return [...current, ...incoming.filter((item) => !known.has(key(item)) && known.add(key(item)))];
+}
+
+// Career facts sent to AI for documents; imported raw text is not a confirmed fact.
+function careerFacts(workspace: CareerData) {
+  return {
+    profile: workspace.profile,
+    experiences: workspace.experiences,
+    education: workspace.education,
+    skills: workspace.skills,
+    credentials: workspace.credentials,
+  };
+}
+
+// Keeps only experiences and skills that exist in the profile, so an AI result
+// cannot add records. Skill names are restored to the profile's spelling.
+function sanitizeTailoredCv(value: TailoredCv, experiences: Experience[], skills: Skill[]): TailoredCv {
+  const ids = new Set(experiences.map((item) => item.id));
+  const skillNames = new Map(skills.map((item) => [item.name.toLocaleLowerCase(), item.name]));
+  const seen = new Set<string>();
+  return {
+    ...value,
+    experiences: value.experiences.filter((item) => ids.has(item.id) && !seen.has(item.id) && Boolean(seen.add(item.id))),
+    skills: Array.from(new Set(value.skills.map((name) => skillNames.get(name.toLocaleLowerCase())).filter((name): name is string => Boolean(name)))),
+  };
+}
+
+function words(text: string) {
+  return Array.from(
+    new Set(
+      (text.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(
+        (word) => !STOP_WORDS.has(word),
+      ),
+    ),
+  );
+}
+
+function getExperienceScore(item: Experience, offer: string) {
+  const offerWords = words(offer);
+  if (!offerWords.length) return 0;
+  const sourceWords = new Set(
+    words([item.role, item.company, item.description].join(" ")),
+  );
+  return offerWords.reduce(
+    (score, word) => score + (sourceWords.has(word) ? 1 : 0),
+    0,
+  );
+}
+
+function humanDate(start: string, end: string, current?: boolean, locale: Locale = "fr") {
+  const left = start.trim();
+  const right = current ? (locale === "fr" ? "Aujourd’hui" : "Present") : end.trim();
+  if (left && right) return left + " — " + right;
+  return left || right;
+}
+
+function sectionLabel(view: ViewKey) {
+  const labels: Record<ViewKey, string> = {
+    overview: "Overview",
+    profile: "Personal profile",
+    experience: "Experience",
+    education: "Education",
+    skills: "Skills",
+    credentials: "Certificates & diplomas",
+    hobbies: "Hobbies & interests",
+    create: "Create documents",
+    settings: "Settings & privacy",
+  };
+  return labels[view];
+}
+
+function makeLetter(
+  profile: Profile,
+  experiences: Experience[],
+  skills: Skill[],
+  role: string,
+  company: string,
+  offer: string,
+  locale: Locale,
+) {
+  const bestExperience = [...experiences].sort(
+    (a, b) => getExperienceScore(b, offer) - getExperienceScore(a, offer),
+  )[0];
+  const offerWords = words(offer);
+  const skillMatches = skills
+    .filter((skill) =>
+      offerWords.some((word) => skill.name.toLocaleLowerCase().includes(word)),
+    )
+    .map((skill) => skill.name)
+    .slice(0, 4);
+  const profileWords = new Set(
+    words(
+      [
+        profile.summary,
+        ...experiences.map((item) => [item.role, item.company, item.description].join(" ")),
+        ...skills.map((item) => item.name),
+      ].join(" "),
+    ),
+  );
+  const sharedOfferTerms = offerWords.filter((word) => profileWords.has(word)).slice(0, 4);
+  const evidence = bestExperience
+    ? "My profile includes experience as " +
+      bestExperience.role +
+      (bestExperience.company ? " at " + bestExperience.company : "") +
+      (bestExperience.description
+        ? ", including " +
+          bestExperience.description
+            .split(/\n|[.!?]/)
+            .map((item) => item.trim())
+            .find(Boolean)
+        : ".")
+    : "";
+  const skillsLine = skillMatches.length
+    ? "The skills in my profile that match this role include " +
+      skillMatches.join(", ") +
+      "."
+    : "";
+  const offerLine = sharedOfferTerms.length
+    ? "The offer highlights " +
+      sharedOfferTerms.join(", ") +
+      ", which also appear in my profile."
+    : "";
+  const summary = profile.summary.trim();
+  const position = role.trim() || "[Position]";
+  const organization = company.trim() || "[Company]";
+
+  if (locale === "fr") {
+    const poste = role.trim() || "[Poste]";
+    const entreprise = company.trim() || "[Entreprise]";
+    return [
+      profile.name || "[Votre nom]",
+      [profile.email, profile.phone, profile.location].filter(Boolean).join(" · "),
+      profile.website || profile.linkedin,
+      "", new Date().toLocaleDateString("fr-FR"), "",
+      "À l’attention du service recrutement", entreprise, "",
+      "Objet : candidature au poste de " + poste, "", "Madame, Monsieur,", "",
+      "Je vous présente ma candidature au poste de " + poste + " au sein de " + entreprise + ".",
+      summary,
+      bestExperience ? "Mon parcours comprend une expérience en tant que " + bestExperience.role + (bestExperience.company ? " chez " + bestExperience.company : "") + "." : "",
+      skillMatches.length ? "Mes compétences pertinentes pour ce poste comprennent : " + skillMatches.join(", ") + "." : "",
+      "Je serais heureux de pouvoir échanger avec vous sur la contribution de mon expérience et de mes compétences à votre équipe.",
+      "", "Cordialement,", profile.name || "[Votre nom]",
+    ].filter((line, index, all) => line || (index > 0 && all[index - 1])).join("\n");
+  }
+
+  return [
+    profile.name || "[Your name]",
+    [profile.email, profile.phone, profile.location].filter(Boolean).join(" · "),
+    profile.website || profile.linkedin,
+    "",
+    new Date().toLocaleDateString("en-GB"),
+    "",
+    "Hiring Manager",
+    organization,
+    "",
+    "Re: Application for " + position,
+    "",
+    "Dear Hiring Manager,",
+    "",
+    "I am applying for the " + position + " role at " + organization + ".",
+    summary,
+    evidence,
+    skillsLine,
+    offerLine,
+    "I would welcome the opportunity to discuss how my experience and skills could contribute to your team.",
+    "",
+    "Kind regards,",
+    profile.name || "[Your name]",
+  ]
+    .filter((line, index, all) => line || (index > 0 && all[index - 1]))
+    .join("\n");
+}
+
+export default function CareerWorkspace({ userId, account }: { userId: string; account: AccountIdentity }) {
+  const { t, locale } = usePreferences();
+  const storageKey = `${STORAGE_KEY}:${userId}`;
+  const [view, setView] = useState<ViewKey>("overview");
+  const [workspace, setWorkspace] = useState<CareerData>(EMPTY_DATA);
+  const [hydrated, setHydrated] = useState(false);
+  const [saveStatus, setSaveStatus] = useState("Loading browser storage");
+  const [activeForm, setActiveForm] = useState<{
+    section: RecordSection;
+    item: Record<string, unknown> | null;
+  } | null>(null);
+  const [importDraft, setImportDraft] = useState<ImportedDraft | null>(null);
+  const [importSelection, setImportSelection] = useState({
+    contact: true,
+    experience: true,
+    education: true,
+    skills: true,
+    credentials: true,
+  });
+  const [importing, setImporting] = useState(false);
+  const [importStage, setImportStage] = useState<"" | "reading" | "sorting">("");
+  const [importError, setImportError] = useState("");
+  const [jobTitle, setJobTitle] = useState("");
+  const [company, setCompany] = useState("");
+  const [jobOffer, setJobOffer] = useState("");
+  const [cvInstructions, setCvInstructions] = useState("");
+  const [letterInstructions, setLetterInstructions] = useState("");
+  const [includeCv, setIncludeCv] = useState(true);
+  const [includeLetter, setIncludeLetter] = useState(true);
+  // Imported facts are filed into sections, so the raw text is off by default to avoid repetition.
+  const [includeImportedText, setIncludeImportedText] = useState(false);
+  const [theme, setTheme] = useState("cobalt");
+  const [structure, setStructure] = useState("single");
+  const [generated, setGenerated] = useState(false);
+  const [letterDraft, setLetterDraft] = useState("");
+  const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(null);
+  const [generating, setGenerating] = useState<GeneratedDoc[]>([]);
+  const [generationNotices, setGenerationNotices] = useState<string[]>([]);
+  const [outputTab, setOutputTab] = useState<OutputTab>("cv");
+  const [jobMatch, setJobMatch] = useState<JobMatch | null>(null);
+  const [jobMatchSnapshot, setJobMatchSnapshot] = useState("");
+  const [analyzingMatch, setAnalyzingMatch] = useState(false);
+  const [jobMatchError, setJobMatchError] = useState("");
+  const [cvSnapshot, setCvSnapshot] = useState("");
+  const [letterSnapshot, setLetterSnapshot] = useState("");
+  const [printMode, setPrintMode] = useState<PrintMode>("both");
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
+  const backupInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const saved = window.localStorage.getItem(storageKey);
+        const loaded = saved ? normalizeWorkspace(JSON.parse(saved)) : EMPTY_DATA;
+        // A new workspace (or one without name and email) starts with the Google
+        // account's name and email; saved values are never overwritten.
+        if (!loaded.profile.name && !loaded.profile.email) {
+          setWorkspace({ ...loaded, profile: { ...loaded.profile, name: account.fullName, email: account.email } });
+        } else if (saved) {
+          setWorkspace(loaded);
+        }
+        setSaveStatus(saved ? "Saved in this browser" : "Ready to save locally");
+      } catch {
+        setSaveStatus("Browser storage is unavailable");
+      }
+      setHydrated(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [storageKey, account.fullName, account.email]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const timer = window.setTimeout(() => {
+      try {
+        window.localStorage.setItem(storageKey, JSON.stringify(workspace));
+        setSaveStatus("Saved in this browser");
+      } catch {
+        setSaveStatus("Storage is full — download a backup");
+      }
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [workspace, hydrated, storageKey]);
+
+  // The mobile navigation drawer closes with Escape.
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setIsMobileMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isMobileMenuOpen]);
+
+  const importedLabel = useMemo(() => {
+    if (!workspace.importedFileName) return "";
+    return workspace.importedFileName;
+  }, [workspace.importedFileName]);
+
+  // Inputs each generated document depends on; a change marks that draft outdated.
+  const cvKey = JSON.stringify({ locale, facts: careerFacts(workspace), jobTitle, company, jobOffer, cvInstructions });
+  const letterKey = JSON.stringify({ locale, facts: careerFacts(workspace), jobTitle, company, jobOffer, letterInstructions });
+  const isCvOutdated = tailoredCv !== null && cvSnapshot !== cvKey;
+  const isLetterOutdated = generated && Boolean(letterDraft) && letterSnapshot !== letterKey;
+  // The match report depends on the profile facts and the job only.
+  const matchKey = JSON.stringify({ locale, facts: careerFacts(workspace), jobTitle, company, jobOffer });
+  const isMatchOutdated = jobMatch !== null && jobMatchSnapshot !== matchKey;
+
+  // AI compares the profile with the offer by meaning, not shared words, and
+  // returns a fit score, strengths, gaps, and an application recommendation.
+  async function analyzeMatch() {
+    if (analyzingMatch || !jobOffer.trim()) return;
+    const startKey = matchKey;
+    setAnalyzingMatch(true);
+    setJobMatchError("");
+    try {
+      const result = await requestAI({
+        task: "analyze_job",
+        context: JSON.stringify({ ...careerFacts(workspace), jobTitle, company, jobOffer }),
+        language: locale,
+      });
+      setJobMatch(jobMatchSchema.parse(JSON.parse(result.text)));
+      setJobMatchSnapshot(startKey);
+    } catch (error) {
+      setJobMatchError(error instanceof Error ? error.message : "AI could not complete this request. Please try again.");
+    } finally {
+      setAnalyzingMatch(false);
+    }
+  }
+
+  const completion = [
+    Boolean(workspace.profile.name),
+    Boolean(workspace.profile.email),
+    Boolean(workspace.profile.summary),
+    workspace.experiences.length > 0,
+    workspace.education.length > 0,
+    workspace.skills.length > 0,
+  ].filter(Boolean).length;
+
+  async function handleImport(event: FormEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    setImportError("");
+    setImporting(true);
+    setImportStage("reading");
+    try {
+      // 1. Standard extractors read the selectable text; image-based files are rejected.
+      const document = await extractDocumentText(file);
+      // 2. AI files each fact into its section; the rule-based parser is the fallback.
+      setImportStage("sorting");
+      let draft: ImportedDraft;
+      try {
+        draft = await extractProfileWithAI(file.name, document.text, locale);
+      } catch (error) {
+        draft = {
+          ...parseResumeText(file.name, document.text),
+          aiNotice: error instanceof Error ? error.message : "AI could not complete this request. Please try again.",
+        };
+      }
+      draft.imageOnlyPages = document.imageOnlyPages;
+      setImportSelection({
+        contact: Object.values(draft.profile).some(Boolean),
+        experience: draft.experience.length > 0,
+        education: draft.education.length > 0,
+        skills: draft.skills.length > 0,
+        credentials: draft.credentials.length > 0,
+      });
+      setImportDraft(draft);
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "The file could not be read.";
+      setImportError(message);
+    } finally {
+      setImporting(false);
+      setImportStage("");
+      input.value = "";
+    }
+  }
+
+  function applyImport() {
+    if (!importDraft) return;
+    setWorkspace((current) => {
+      // Imported contact details fill only empty fields; existing entries are kept.
+      const profile = { ...current.profile };
+      if (importSelection.contact) {
+        for (const key of Object.keys(profile) as Array<keyof Profile>) {
+          if (!profile[key].trim() && importDraft.profile[key]) profile[key] = importDraft.profile[key];
+        }
+      }
+      return {
+        ...current,
+        profile,
+        experiences: importSelection.experience
+          ? mergeNew(current.experiences, importDraft.experience, (item) => recordKey(item.role, item.company, item.startDate))
+          : current.experiences,
+        education: importSelection.education
+          ? mergeNew(current.education, importDraft.education, (item) => recordKey(item.qualification, item.institution, item.startDate))
+          : current.education,
+        skills: importSelection.skills
+          ? mergeNew(current.skills, importDraft.skills, (item) => recordKey(item.name))
+          : current.skills,
+        credentials: importSelection.credentials
+          ? mergeNew(current.credentials, importDraft.credentials, (item) => recordKey(item.name, item.issuer))
+          : current.credentials,
+        importedText: importDraft.text,
+        importedFileName: importDraft.fileName,
+      };
+    });
+    setImportDraft(null);
+    setView("overview");
+  }
+
+  function openForm(
+    section: RecordSection,
+    item?: Record<string, unknown> | Experience | Education | Skill | Credential,
+  ) {
+    setActiveForm({ section, item: item ? { ...item } : null });
+  }
+
+  function saveRecord(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activeForm) return;
+    const form = new FormData(event.currentTarget);
+    const id = String(activeForm.item?.id ?? newId());
+    if (activeForm.section === "experience") {
+      const item: Experience = {
+        id,
+        role: String(form.get("role") ?? "").trim(),
+        company: String(form.get("company") ?? "").trim(),
+        location: String(form.get("location") ?? "").trim(),
+        startDate: String(form.get("startDate") ?? "").trim(),
+        endDate: String(form.get("endDate") ?? "").trim(),
+        current: form.get("current") === "on",
+        description: String(form.get("description") ?? "").trim(),
+        skills: parseExperienceSkills(form.get("experienceSkills")),
+      };
+      setWorkspace((current) => ({
+        ...current,
+        experiences: [
+          ...current.experiences.filter((entry) => entry.id !== item.id),
+          item,
+        ],
+        skills: addExperienceSkills(current.skills, item.skills ?? [], newId),
+      }));
+      setView("experience");
+    } else if (activeForm.section === "education") {
+      const item: Education = {
+        id,
+        qualification: String(form.get("qualification") ?? "").trim(),
+        institution: String(form.get("institution") ?? "").trim(),
+        location: String(form.get("location") ?? "").trim(),
+        startDate: String(form.get("startDate") ?? "").trim(),
+        endDate: String(form.get("endDate") ?? "").trim(),
+        details: String(form.get("details") ?? "").trim(),
+      };
+      setWorkspace((current) => ({
+        ...current,
+        education: [
+          ...current.education.filter((entry) => entry.id !== item.id),
+          item,
+        ],
+      }));
+      setView("education");
+    } else if (activeForm.section === "skill") {
+      const item: Skill = {
+        id,
+        name: String(form.get("name") ?? "").trim(),
+        category: String(form.get("category") ?? "").trim(),
+      };
+      setWorkspace((current) => ({
+        ...current,
+        skills: [
+          ...current.skills.filter((entry) => entry.id !== item.id),
+          item,
+        ],
+      }));
+      setView("skills");
+    } else if (activeForm.section === "hobby") {
+      const item: Hobby = {
+        id,
+        name: String(form.get("name") ?? "").trim(),
+        details: String(form.get("details") ?? "").trim(),
+        showOnCv: form.get("showOnCv") === "on",
+      };
+      if (!item.name) return;
+      setWorkspace((current) => ({
+        ...current,
+        hobbies: current.hobbies.some((entry) => entry.id === id)
+          ? current.hobbies.map((entry) => entry.id === id ? item : entry)
+          : [...current.hobbies, item],
+      }));
+      setView("hobbies");
+    } else {
+      const item: Credential = {
+        id,
+        name: String(form.get("name") ?? "").trim(),
+        issuer: String(form.get("issuer") ?? "").trim(),
+        type: String(form.get("type") ?? "Certificate").trim(),
+        issueDate: String(form.get("issueDate") ?? "").trim(),
+        expiryDate: String(form.get("expiryDate") ?? "").trim(),
+        credentialId: String(form.get("credentialId") ?? "").trim(),
+        url: String(form.get("url") ?? "").trim(),
+      };
+      setWorkspace((current) => ({
+        ...current,
+        credentials: [
+          ...current.credentials.filter((entry) => entry.id !== item.id),
+          item,
+        ],
+      }));
+      setView("credentials");
+    }
+    setActiveForm(null);
+  }
+
+  function removeRecord(section: RecordSection, id: string) {
+    if (!window.confirm(t("Remove this item from your career profile?"))) return;
+    setWorkspace((current) => {
+      if (section === "hobby") return { ...current, hobbies: current.hobbies.filter((item) => item.id !== id) };
+      if (section === "experience") {
+        return {
+          ...current,
+          experiences: current.experiences.filter((item) => item.id !== id),
+        };
+      }
+      if (section === "education") {
+        return {
+          ...current,
+          education: current.education.filter((item) => item.id !== id),
+        };
+      }
+      if (section === "skill") {
+        return {
+          ...current,
+          skills: current.skills.filter((item) => item.id !== id),
+        };
+      }
+      return {
+        ...current,
+        credentials: current.credentials.filter((item) => item.id !== id),
+      };
+    });
+  }
+
+  // Generates the requested documents with AI. A job-specific CV is only
+  // tailored when a job title or offer is given; otherwise the general CV is used.
+  // If AI fails, the letter falls back to the template and the CV to keyword ranking.
+  async function generateDocuments(docs: GeneratedDoc[]) {
+    if (!docs.length || generating.length) return;
+    const replacing =
+      (docs.includes("letter") && generated && Boolean(letterDraft.trim())) ||
+      (docs.includes("cv") && tailoredCv !== null);
+    if (replacing && !window.confirm(t("Replace your current draft with a new one? Your edits will be lost."))) return;
+    const startCvKey = cvKey;
+    const startLetterKey = letterKey;
+    const facts = careerFacts(workspace);
+    const job = { jobTitle, company, jobOffer };
+    const tailorCv = docs.includes("cv") && Boolean(jobTitle.trim() || jobOffer.trim());
+    setGenerating(docs);
+    setGenerationNotices((current) =>
+      current.filter((notice) => !docs.some((doc) => notice.startsWith(doc + ":"))),
+    );
+    const [cvResult, letterResult] = await Promise.allSettled([
+      tailorCv
+        ? requestAI({ task: "rewrite_cv", context: JSON.stringify({ ...facts, ...job }), language: locale, instructions: cvInstructions.trim() || undefined })
+        : Promise.resolve(null),
+      docs.includes("letter")
+        ? requestAI({ task: "generate_letter", context: JSON.stringify({ language: locale, ...facts, ...job }), language: locale, instructions: letterInstructions.trim() || undefined })
+        : Promise.resolve(null),
+    ]);
+    const notices: string[] = [];
+    const reason = (result: PromiseRejectedResult) =>
+      result.reason instanceof Error ? result.reason.message : "AI could not complete this request. Please try again.";
+
+    if (docs.includes("cv")) {
+      let next: TailoredCv | null = null;
+      if (cvResult.status === "fulfilled" && cvResult.value) {
+        try {
+          next = sanitizeTailoredCv(tailoredCvSchema.parse(JSON.parse(cvResult.value.text)), workspace.experiences, workspace.skills);
+        } catch {
+          notices.push("cv:AI returned an unusable response. Please try again.");
+        }
+      } else if (cvResult.status === "rejected") {
+        notices.push("cv:" + reason(cvResult));
+      }
+      setTailoredCv(next);
+      setCvSnapshot(startCvKey);
+    }
+    if (docs.includes("letter")) {
+      if (letterResult.status === "fulfilled" && letterResult.value) {
+        setLetterDraft(letterResult.value.text);
+      } else {
+        if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
+        setLetterDraft(makeLetter(workspace.profile, workspace.experiences, workspace.skills, jobTitle, company, jobOffer, locale));
+      }
+      setLetterSnapshot(startLetterKey);
+    }
+    setGenerationNotices((current) => [...current, ...notices]);
+    setGenerated(true);
+    setGenerating([]);
+    setOutputTab(docs.includes("cv") ? "cv" : "letter");
+  }
+
+  function printDocuments(mode: PrintMode) {
+    setPrintMode(mode);
+    window.setTimeout(() => window.print(), 120);
+  }
+
+  function exportBackup() {
+    const blob = new Blob(
+      [JSON.stringify({ format: "career-studio-backup-v1", workspace }, null, 2)],
+      { type: "application/json" },
+    );
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "career-studio-backup.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function restoreBackup(event: FormEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const raw = JSON.parse(await file.text()) as {
+        format?: string;
+        workspace?: unknown;
+      };
+      const data = raw.workspace ?? raw;
+      const restored = normalizeWorkspace(data);
+      setWorkspace(restored);
+      setSaveStatus("Backup restored");
+    } catch {
+      setSaveStatus("That backup file could not be read");
+    } finally {
+      input.value = "";
+    }
+  }
+
+  function fieldValue(name: string) {
+    const value = activeForm?.item?.[name];
+    return typeof value === "string" || typeof value === "number"
+      ? String(value)
+      : "";
+  }
+
+  const sortedCredentials = [...workspace.credentials];
+  const documentTheme = "document-theme-" + theme;
+  const printClass =
+    printMode === "cv"
+      ? "print-only-cv"
+      : printMode === "letter"
+        ? "print-only-letter"
+        : "print-both";
+
+  return (
+    <>
+      <div className="career-app" id="career-app">
+        <aside className={"app-sidebar" + (isMobileMenuOpen ? " mobile-open" : "")}>
+          <div className="brand-lockup">
+            <div className="brand-mark"><span>c</span></div>
+            <div>
+              <strong>Career Studio</strong>
+              <span>{t("YOUR CAREER, IN ONE PLACE")}</span>
+            </div>
+            <button
+              aria-label={t("Close navigation")}
+              className="mobile-close icon-button"
+              onClick={() => setIsMobileMenuOpen(false)}
+              type="button"
+            >
+              <X size={18} />
+            </button>
+          </div>
+
+          <div className="sidebar-caption">{t("WORKSPACE")}</div>
+          <nav className="primary-nav" aria-label={t("Main navigation")}>
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = item.id === view;
+              return (
+                <button
+                  className={"nav-item" + (active ? " active" : "")}
+                  key={item.id}
+                  onClick={() => {
+                    setView(item.id);
+                    setIsMobileMenuOpen(false);
+                  }}
+                  type="button"
+                >
+                  <Icon size={18} strokeWidth={1.8} />
+                  <span>{t(item.label)}</span>
+                  {item.id === "create" && (
+                    <span className="nav-new-mark" aria-label={t("Main action")}>↗</span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="sidebar-bottom">
+            <PreferenceControls />
+            <AccountCard account={account} />
+            <form action={signOut}>
+              <button className="nav-item" type="submit">{t("Sign out")}</button>
+            </form>
+            <div className="storage-note">
+              <span className="storage-dot" />
+              <div>
+                <strong>{hydrated ? t("Local workspace") : t("Preparing workspace")}</strong>
+                <span>{t("Career details stay in this browser")}</span>
+              </div>
+            </div>
+            <button
+              className={"nav-item settings-link" + (view === "settings" ? " active" : "")}
+              onClick={() => {
+                setView("settings");
+                setIsMobileMenuOpen(false);
+              }}
+              type="button"
+            >
+              <CircleHelp size={18} strokeWidth={1.8} />
+              <span>{t("Settings & privacy")}</span>
+            </button>
+          </div>
+        </aside>
+
+        {isMobileMenuOpen && (
+          <button
+            aria-label={t("Close navigation")}
+            className="sidebar-backdrop"
+            onClick={() => setIsMobileMenuOpen(false)}
+            tabIndex={-1}
+            type="button"
+          />
+        )}
+
+        <section className="workspace-shell">
+          <header className="topbar">
+            <div className="topbar-leading">
+              <button
+                aria-label={t("Open navigation")}
+                className="icon-button mobile-menu-trigger"
+                onClick={() => setIsMobileMenuOpen(true)}
+                type="button"
+              >
+                <Menu size={20} />
+              </button>
+              <div className="breadcrumb">
+                <span>{t("Workspace")}</span>
+                <ChevronRight size={14} />
+                <strong>{t(sectionLabel(view))}</strong>
+              </div>
+            </div>
+            <div className="topbar-actions">
+              <div className="save-indicator" aria-live="polite">
+                <Save size={15} />
+                <span>{t(saveStatus)}</span>
+              </div>
+              <button
+                className="button button-outline top-import-button"
+                onClick={() => importInput.current?.click()}
+                type="button"
+              >
+                {importing ? <LoaderCircle className="spin" size={17} /> : <Upload size={16} />}
+                <span>{t("Import CV")}</span>
+              </button>
+              {importStage && (
+                <span className="import-stage" role="status">
+                  {importStage === "reading" ? t("Reading the text of your CV…") : t("Sorting your information with AI…")}
+                </span>
+              )}
+              <input
+                accept=".pdf,.docx,.txt"
+                className="visually-hidden"
+                onChange={handleImport}
+                ref={importInput}
+                type="file"
+              />
+            </div>
+          </header>
+
+          <main className="main-content">
+            {view === "overview" && (
+              <OverviewView
+                workspace={workspace}
+                completion={completion}
+                importError={importError}
+                importedLabel={importedLabel}
+                onAddExperience={() => openForm("experience")}
+                onAddEducation={() => openForm("education")}
+                onAddSkill={() => openForm("skill")}
+                onAddCredential={() => openForm("credential")}
+                onImport={() => importInput.current?.click()}
+                onNavigate={setView}
+                account={account}
+              />
+            )}
+
+            {view === "profile" && (
+              <ProfileView
+                profile={workspace.profile}
+                onChange={(profile) =>
+                  setWorkspace((current) => ({ ...current, profile }))
+                }
+              />
+            )}
+
+            {view === "experience" && (
+              <RecordsView
+                title={t("Experience")}
+                eyebrow={t("CAREER HISTORY")}
+                description={t("Capture roles, responsibilities, and the work you want to bring forward.")}
+                actionLabel={t("Add experience")}
+                icon={<BriefcaseBusiness size={20} />}
+                count={workspace.experiences.length}
+                onAdd={() => openForm("experience")}
+              >
+                {workspace.experiences.length ? (
+                  <div className="record-list">
+                    {workspace.experiences.map((item) => (
+                      <ExperienceCard
+                        item={item}
+                        key={item.id}
+                        onEdit={() => openForm("experience", item)}
+                        onRemove={() => removeRecord("experience", item.id)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={<BriefcaseBusiness size={21} />}
+                    title={t("No experience added yet")}
+                    detail={t("Add a role, contract, internship, or other relevant work.")}
+                    action={t("Add experience")}
+                    onAction={() => openForm("experience")}
+                  />
+                )}
+              </RecordsView>
+            )}
+
+            {view === "education" && (
+              <RecordsView
+                title={t("Education")}
+                eyebrow={t("STUDY & TRAINING")}
+                description={t("Add degrees, diplomas, courses, and other formal study.")}
+                actionLabel={t("Add education")}
+                icon={<GraduationCap size={20} />}
+                count={workspace.education.length}
+                onAdd={() => openForm("education")}
+              >
+                {workspace.education.length ? (
+                  <div className="record-list">
+                    {workspace.education.map((item) => (
+                      <EducationCard
+                        item={item}
+                        key={item.id}
+                        onEdit={() => openForm("education", item)}
+                        onRemove={() => removeRecord("education", item.id)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={<GraduationCap size={21} />}
+                    title={t("No education added yet")}
+                    detail={t("List your diplomas, qualifications, and training.")}
+                    action={t("Add education")}
+                    onAction={() => openForm("education")}
+                  />
+                )}
+              </RecordsView>
+            )}
+
+            {view === "skills" && (
+              <RecordsView
+                title={t("Skills")}
+                eyebrow={t("WHAT YOU CAN DO")}
+                description={t("Keep a reusable list of strengths, tools, and specialist knowledge.")}
+                actionLabel={t("Add skill")}
+                icon={<Sparkles size={20} />}
+                count={workspace.skills.length}
+                onAdd={() => openForm("skill")}
+              >
+                {workspace.skills.length ? (
+                  <div className="skill-grid">
+                    {workspace.skills.map((skill) => (
+                      <div className="skill-chip" key={skill.id}>
+                        <span className="skill-dot" />
+                        <div>
+                          <strong>{skill.name}</strong>
+                          {skill.category && <span>{skill.category}</span>}
+                        </div>
+                        <button
+                          aria-label={t("Edit ") + skill.name}
+                          className="mini-icon-button"
+                          onClick={() => openForm("skill", skill)}
+                          type="button"
+                        >
+                          <Pencil size={14} />
+                        </button>
+                        <button
+                          aria-label={t("Remove ") + skill.name}
+                          className="mini-icon-button remove-button"
+                          onClick={() => removeRecord("skill", skill.id)}
+                          type="button"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={<Sparkles size={21} />}
+                    title={t("No skills added yet")}
+                    detail={t("Add skills you want available when tailoring a CV.")}
+                    action={t("Add skill")}
+                    onAction={() => openForm("skill")}
+                  />
+                )}
+              </RecordsView>
+            )}
+
+            {view === "credentials" && (
+              <RecordsView
+                title={t("Certificates & diplomas")}
+                eyebrow={t("CREDENTIALS")}
+                description={t("Keep certificates, licences, professional memberships, and other credentials together.")}
+                actionLabel={t("Add credential")}
+                icon={<Award size={20} />}
+                count={workspace.credentials.length}
+                onAdd={() => openForm("credential")}
+              >
+                {workspace.credentials.length ? (
+                  <div className="record-list">
+                    {sortedCredentials.map((item) => (
+                      <CredentialCard
+                        item={item}
+                        key={item.id}
+                        onEdit={() => openForm("credential", item)}
+                        onRemove={() => removeRecord("credential", item.id)}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState
+                    icon={<Award size={21} />}
+                    title={t("No certificates added yet")}
+                    detail={t("Add a certificate, licence, membership, or other qualification.")}
+                    action={t("Add credential")}
+                    onAction={() => openForm("credential")}
+                  />
+                )}
+              </RecordsView>
+            )}
+
+            {view === "hobbies" && (
+              <RecordsView
+                title={t("Hobbies & interests")}
+                eyebrow={t("FREE TIME")}
+                description={t("Share what you enjoy doing outside work. Choose which interests to show on your CV.")}
+                actionLabel={t("Add hobby")}
+                icon={<Heart size={20} />}
+                count={workspace.hobbies.length}
+                onAdd={() => openForm("hobby")}
+              >
+                {workspace.hobbies.length ? (
+                  <div className="record-list">
+                    {workspace.hobbies.map((item) => (
+                      <article className="record-card" key={item.id}>
+                        <div className="record-symbol"><Heart size={18} /></div>
+                        <div className="record-main">
+                          <div className="record-card-top">
+                            <h3>{item.name}</h3>
+                            <RecordActions label={item.name} onEdit={() => openForm("hobby", item)} onRemove={() => removeRecord("hobby", item.id)} />
+                          </div>
+                          {item.details && <p className="record-description">{item.details}</p>}
+                          <div className="record-date">{t(item.showOnCv ? "Shown on your CV" : "Not shown on your CV")}</div>
+                        </div>
+                      </article>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyState icon={<Heart size={21} />} title={t("No hobbies added yet")} detail={t("Add activities you enjoy, such as reading, hiking, music, or volunteering.")} action={t("Add hobby")} onAction={() => openForm("hobby")} />
+                )}
+              </RecordsView>
+            )}
+
+            {view === "create" && (
+              <CreateDocumentsView
+                profile={workspace.profile}
+                workspace={workspace}
+                jobMatch={jobMatch}
+                analyzingMatch={analyzingMatch}
+                jobMatchError={jobMatchError}
+                isMatchOutdated={isMatchOutdated}
+                onAnalyzeMatch={analyzeMatch}
+                jobTitle={jobTitle}
+                company={company}
+                jobOffer={jobOffer}
+                includeCv={includeCv}
+                includeLetter={includeLetter}
+                includeImportedText={includeImportedText}
+                theme={theme}
+                structure={structure}
+                generated={generated}
+                generating={generating}
+                notices={generationNotices}
+                isCvOutdated={isCvOutdated}
+                isLetterOutdated={isLetterOutdated}
+                letterDraft={letterDraft}
+                tailoredCv={tailoredCv}
+                cvInstructions={cvInstructions}
+                letterInstructions={letterInstructions}
+                outputTab={outputTab}
+                onJobTitleChange={setJobTitle}
+                onCompanyChange={setCompany}
+                onJobOfferChange={setJobOffer}
+                onCvInstructionsChange={setCvInstructions}
+                onLetterInstructionsChange={setLetterInstructions}
+                onTailoredCvChange={setTailoredCv}
+                onIncludeCvChange={setIncludeCv}
+                onIncludeLetterChange={setIncludeLetter}
+                onIncludeImportedTextChange={setIncludeImportedText}
+                onThemeChange={setTheme}
+                onStructureChange={setStructure}
+                onGenerate={generateDocuments}
+                onDismissNotice={(notice) =>
+                  setGenerationNotices((current) => current.filter((item) => item !== notice))
+                }
+                onLetterChange={setLetterDraft}
+                onOutputTabChange={setOutputTab}
+                onPrint={printDocuments}
+              />
+            )}
+
+            {view === "settings" && (
+              <SettingsView
+                saveStatus={saveStatus}
+                importedFileName={workspace.importedFileName}
+                onExport={exportBackup}
+                onRestore={() => backupInput.current?.click()}
+                onClear={() => {
+                  if (window.confirm(t("Delete all career data saved in this browser?"))) {
+                    setWorkspace(EMPTY_DATA);
+                    setSaveStatus("Career data cleared");
+                  }
+                }}
+                backupInput={backupInput}
+                onRestoreFile={restoreBackup}
+              />
+            )}
+          </main>
+        </section>
+      </div>
+
+      <Dialog open={Boolean(activeForm)} onOpenChange={(open) => !open && setActiveForm(null)}>
+        <DialogContent className="record-dialog" closeLabel={t("Close")}>
+          <DialogHeader>
+            <DialogTitle>
+              {activeForm?.item ? t("Edit ") : t("Add ")}
+              {activeForm?.section === "experience"
+                ? t("experience")
+                : activeForm?.section === "education"
+                  ? t("education")
+                  : activeForm?.section === "skill"
+                    ? t("skill")
+                    : activeForm?.section === "hobby" ? t("hobby") : t("credential")}
+            </DialogTitle>
+            <DialogDescription>
+              {t("Saved to your career profile in this browser.")}</DialogDescription>
+          </DialogHeader>
+          {activeForm && (
+            <form className="record-form" onSubmit={saveRecord}>
+              {activeForm.section === "experience" && (
+                <>
+                  <div className="form-grid">
+                    <FormField label={t("Job title")} required>
+                      <input
+                        autoFocus
+                        defaultValue={fieldValue("role")}
+                        name="role"
+                        placeholder={t("e.g. Project manager")}
+                        required
+                      />
+                    </FormField>
+                    <FormField label={t("Company")}>
+                      <input
+                        defaultValue={fieldValue("company")}
+                        name="company"
+                        placeholder={t("Organization")}
+                      />
+                    </FormField>
+                    <FormField label={t("Location")}>
+                      <input
+                        defaultValue={fieldValue("location")}
+                        name="location"
+                        placeholder={t("City, country or Remote")}
+                      />
+                    </FormField>
+                    <div className="form-grid two-columns">
+                      <FormField label={t("From")}>
+                        <input
+                          defaultValue={fieldValue("startDate")}
+                          name="startDate"
+                          placeholder={t("e.g. Jan 2022")}
+                        />
+                      </FormField>
+                      <FormField label={t("To")}>
+                        <input
+                          defaultValue={fieldValue("endDate")}
+                          disabled={Boolean(activeForm.item?.current)}
+                          name="endDate"
+                          placeholder={t("e.g. Mar 2025")}
+                        />
+                      </FormField>
+                    </div>
+                  </div>
+                  <label className="check-row">
+                    <input
+                      defaultChecked={Boolean(activeForm.item?.current)}
+                      name="current"
+                      onChange={(event) => {
+                        const end = document.querySelector<HTMLInputElement>(
+                          'input[name="endDate"]',
+                        );
+                        if (end) end.disabled = event.currentTarget.checked;
+                      }}
+                      type="checkbox"
+                    />
+                    <span>{t("I currently work here")}</span>
+                  </label>
+                  <FormField label={t("What you did")}>
+                    <textarea
+                      defaultValue={fieldValue("description")}
+                      name="description"
+                      placeholder={t("Responsibilities, achievements, or outcomes — one point per line.")}
+                      rows={5}
+                    />
+                  </FormField>
+                  <FormField
+                    label={t("Skills used in this experience")}
+                    help={t("Separate skills with commas or new lines. They are added to your Skills section. Removing one here only removes it from this experience.")}
+                  >
+                    <textarea
+                      defaultValue={parseExperienceSkills(activeForm.item?.skills).join(", ")}
+                      name="experienceSkills"
+                      placeholder={t("e.g. Project management, Excel, Team leadership")}
+                      rows={3}
+                    />
+                  </FormField>
+                </>
+              )}
+              {activeForm.section === "education" && (
+                <>
+                  <FormField label={t("Degree or qualification")} required>
+                    <input
+                      autoFocus
+                      defaultValue={fieldValue("qualification")}
+                      name="qualification"
+                      placeholder={t("e.g. Diploma in business management")}
+                      required
+                    />
+                  </FormField>
+                  <div className="form-grid">
+                    <FormField label={t("School or institution")}>
+                      <input
+                        defaultValue={fieldValue("institution")}
+                        name="institution"
+                        placeholder={t("Institution name")}
+                      />
+                    </FormField>
+                    <FormField label={t("Location")}>
+                      <input
+                        defaultValue={fieldValue("location")}
+                        name="location"
+                        placeholder={t("City, country")}
+                      />
+                    </FormField>
+                    <FormField label={t("From")}>
+                      <input
+                        defaultValue={fieldValue("startDate")}
+                        name="startDate"
+                        placeholder={t("e.g. 2018")}
+                      />
+                    </FormField>
+                    <FormField label={t("To")}>
+                      <input
+                        defaultValue={fieldValue("endDate")}
+                        name="endDate"
+                        placeholder={t("e.g. 2020")}
+                      />
+                    </FormField>
+                  </div>
+                  <FormField label={t("Details")}>
+                    <textarea
+                      defaultValue={fieldValue("details")}
+                      name="details"
+                      placeholder={t("Relevant subjects, honours, or additional details.")}
+                      rows={3}
+                    />
+                  </FormField>
+                </>
+              )}
+              {activeForm.section === "skill" && (
+                <div className="form-grid">
+                  <FormField label={t("Skill")} required>
+                    <input
+                      autoFocus
+                      defaultValue={fieldValue("name")}
+                      name="name"
+                      placeholder={t("e.g. Stakeholder management")}
+                      required
+                    />
+                  </FormField>
+                  <FormField label={t("Category (optional)")}>
+                    <input
+                      defaultValue={fieldValue("category")}
+                      name="category"
+                      placeholder={t("e.g. Leadership, software, language")}
+                    />
+                  </FormField>
+                </div>
+              )}
+              {activeForm.section === "hobby" && (
+                <>
+                  <FormField label={t("Hobby or interest")} required>
+                    <input autoFocus name="name" defaultValue={fieldValue("name")} placeholder={t("e.g. Hiking, photography, or playing guitar")} required maxLength={120} />
+                  </FormField>
+                  <FormField label={t("Details (optional)")}>
+                    <textarea name="details" defaultValue={fieldValue("details")} placeholder={t("What do you enjoy about this activity?")} rows={3} maxLength={2000} />
+                  </FormField>
+                  <label className="check-row">
+                    <input type="checkbox" name="showOnCv" defaultChecked={Boolean(activeForm.item?.showOnCv)} />
+                    <span>{t("Show this interest on my CV")}</span>
+                  </label>
+                </>
+              )}
+              {activeForm.section === "credential" && (
+                <>
+                  <div className="form-grid">
+                    <FormField label={t("Name")} required>
+                      <input
+                        autoFocus
+                        defaultValue={fieldValue("name")}
+                        name="name"
+                        placeholder={t("e.g. First aid certificate")}
+                        required
+                      />
+                    </FormField>
+                    <FormField label={t("Type")}>
+                      <input
+                        defaultValue={fieldValue("type") || t("Certificate")}
+                        name="type"
+                        placeholder={t("Certificate, licence, membership…")}
+                      />
+                    </FormField>
+                    <FormField label={t("Issued by")}>
+                      <input
+                        defaultValue={fieldValue("issuer")}
+                        name="issuer"
+                        placeholder={t("Awarding organization")}
+                      />
+                    </FormField>
+                    <FormField label={t("Credential ID (optional)")}>
+                      <input
+                        defaultValue={fieldValue("credentialId")}
+                        name="credentialId"
+                        placeholder={t("Reference number")}
+                      />
+                    </FormField>
+                    <FormField label={t("Issue date")}>
+                      <input
+                        defaultValue={fieldValue("issueDate")}
+                        name="issueDate"
+                        placeholder={t("e.g. Jun 2024")}
+                      />
+                    </FormField>
+                    <FormField label={t("Expiry date")}>
+                      <input
+                        defaultValue={fieldValue("expiryDate")}
+                        name="expiryDate"
+                        placeholder={t("e.g. Jun 2027")}
+                      />
+                    </FormField>
+                  </div>
+                  <FormField label={t("Verification link (optional)")}>
+                    <input
+                      defaultValue={fieldValue("url")}
+                      name="url"
+                      placeholder="https://"
+                      type="url"
+                    />
+                  </FormField>
+                </>
+              )}
+              <DialogFooter className="form-actions">
+                <button
+                  className="button button-quiet"
+                  onClick={() => setActiveForm(null)}
+                  type="button"
+                >
+                  {t("Cancel")}</button>
+                <button className="button button-primary" type="submit">
+                  {t("Save to profile")}</button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(importDraft)}
+        onOpenChange={(open) => {
+          if (!open) setImportDraft(null);
+        }}
+      >
+        <DialogContent className="import-dialog" closeLabel={t("Close")}>
+          <DialogHeader>
+            <div className="dialog-icon"><FileText size={19} /></div>
+            <DialogTitle>{t("Review extracted information")}</DialogTitle>
+            <DialogDescription>
+              {importDraft?.fileName} {t("· Check the text before adding it to your profile.")}</DialogDescription>
+          </DialogHeader>
+          {importDraft && (
+            <div className="import-review">
+              <div className="privacy-callout">
+                <span><Check size={15} /></span>
+                <p>
+                  {importDraft.method === "ai"
+                    ? t("The file was read in this browser. Only its text was sent to the AI service to sort it into your profile; the file and its images are not uploaded.")
+                    : t("The file was read in this browser. It is not uploaded; only the extracted text you keep is saved locally.")}</p>
+              </div>
+              {importDraft.aiNotice && (
+                <p className="import-notice" role="status">
+                  {t("AI sorting was not available, so basic heading and date detection was used.")} {t(importDraft.aiNotice)}
+                </p>
+              )}
+              {importDraft.imageOnlyPages > 0 && (
+                <p className="import-notice" role="status">
+                  {t("Pages made only of images were ignored: ")}{importDraft.imageOnlyPages}
+                </p>
+              )}
+              {importDraft.truncated && (
+                <p className="import-notice" role="status">
+                  {t("This CV is very long; only its first part was sorted by AI.")}
+                </p>
+              )}
+              <div className="import-section">
+                <label className="check-row import-check">
+                  <input
+                    checked={importSelection.contact}
+                    onChange={(event) =>
+                      setImportSelection((current) => ({
+                        ...current,
+                        contact: event.currentTarget.checked,
+                      }))
+                    }
+                    type="checkbox"
+                  />
+                  <span>
+                    <strong>{t("Contact details and profile summary")}</strong>
+                    <small>
+                      {[
+                        importDraft.profile.name,
+                        importDraft.profile.title,
+                        importDraft.profile.email,
+                        importDraft.profile.phone,
+                        importDraft.profile.location,
+                        importDraft.profile.website,
+                        importDraft.profile.linkedin,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || t("No contact details detected")}
+                    </small>
+                    {importDraft.profile.summary && (
+                      <small className="summary-snippet">
+                        {importDraft.profile.summary.slice(0, 260)}
+                      </small>
+                    )}
+                  </span>
+                </label>
+              </div>
+              {[
+                {
+                  key: "experience" as const,
+                  title: t("Experience"),
+                  count: importDraft.experience.length,
+                  lines: previewLines(importDraft.experience.map((item) =>
+                    [item.role, item.company, humanDate(item.startDate, item.endDate, item.current, locale)].filter(Boolean).join(" · "),
+                  )),
+                },
+                {
+                  key: "education" as const,
+                  title: t("Education"),
+                  count: importDraft.education.length,
+                  lines: previewLines(importDraft.education.map((item) =>
+                    [item.qualification, item.institution, humanDate(item.startDate, item.endDate, false, locale)].filter(Boolean).join(" · "),
+                  )),
+                },
+                {
+                  key: "skills" as const,
+                  title: t("Skills"),
+                  count: importDraft.skills.length,
+                  lines: importDraft.skills.map((item) => item.name).join(" · "),
+                },
+                {
+                  key: "credentials" as const,
+                  title: t("Certificates"),
+                  count: importDraft.credentials.length,
+                  lines: previewLines(importDraft.credentials.map((item) =>
+                    [item.name, item.issuer, item.issueDate].filter(Boolean).join(" · "),
+                  )),
+                },
+              ].map((item) => (
+                <label className="check-row import-check import-section" key={item.key}>
+                  <input
+                    checked={importSelection[item.key]}
+                    disabled={item.count === 0}
+                    onChange={(event) =>
+                      setImportSelection((current) => ({
+                        ...current,
+                        [item.key]: event.currentTarget.checked,
+                      }))
+                    }
+                    type="checkbox"
+                  />
+                  <span>
+                    <strong>{item.title} <em>{item.count}</em></strong>
+                    <small>{item.lines || t("No section detected")}</small>
+                  </span>
+                </label>
+              ))}
+              <details className="source-text">
+                <summary>{t("View extracted CV text")}</summary>
+                <pre>{importDraft.text}</pre>
+              </details>
+              <p className="import-footnote">
+                {importDraft.method === "ai"
+                  ? t("AI sorted this information from your CV text. Check it before adding it; every item can be edited afterwards in its section.")
+                  : t("Headings and dates are recognized heuristically. Review imported items for accuracy; scanned PDFs without selectable text need manual entry.")}</p>
+            </div>
+          )}
+          <DialogFooter className="form-actions">
+            <button
+              className="button button-quiet"
+              onClick={() => setImportDraft(null)}
+              type="button"
+            >
+              {t("Cancel")}</button>
+            <button
+              className="button button-primary"
+              onClick={applyImport}
+              type="button"
+            >
+              {t("Add selected information")}</button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {importError && (
+        <div className="toast-error" role="status">
+          <FileText size={17} />
+          <span>{t(importError)}</span>
+          <button aria-label={t("Dismiss")} onClick={() => setImportError("")} type="button">
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
+      <div
+        className={"print-area " + printClass}
+        data-print-mode={printMode}
+        id="print-area"
+      >
+        {(includeCv || printMode === "cv") && (
+          <div className="print-page print-cv">
+            <ResumeDocument
+              profile={workspace.profile}
+              experiences={workspace.experiences}
+              education={workspace.education}
+              skills={workspace.skills}
+              credentials={workspace.credentials}
+              hobbies={workspace.hobbies}
+              includeImportedText={includeImportedText}
+              importedText={workspace.importedText}
+              theme={theme}
+              structure={structure}
+              tailored={tailoredCv}
+            />
+          </div>
+        )}
+        {includeLetter && (
+          <div className="print-page print-letter-page">
+            <LetterDocument
+              profile={workspace.profile}
+              text={letterDraft}
+              theme={theme}
+              className={documentTheme}
+            />
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function OverviewView({
+  workspace,
+  completion,
+  importError,
+  importedLabel,
+  onAddExperience,
+  onAddEducation,
+  onAddSkill,
+  onAddCredential,
+  onImport,
+  onNavigate,
+  account,
+}: {
+  workspace: CareerData;
+  completion: number;
+  importError: string;
+  importedLabel: string;
+  onAddExperience: () => void;
+  onAddEducation: () => void;
+  onAddSkill: () => void;
+  onAddCredential: () => void;
+  onImport: () => void;
+  onNavigate: (view: ViewKey) => void;
+  account: AccountIdentity;
+}) {
+  const { t, locale } = usePreferences();
+  // Google's given name is more reliable than splitting the name when the profile still uses it.
+  const profileName = workspace.profile.name.trim();
+  const firstName = profileName
+    ? (profileName === account.fullName && account.givenName) || profileName.split(" ")[0]
+    : account.givenName;
+  const stats = [
+    { label: t("Experience"), value: workspace.experiences.length, icon: BriefcaseBusiness },
+    { label: t("Education"), value: workspace.education.length, icon: GraduationCap },
+    { label: t("Skills"), value: workspace.skills.length, icon: Sparkles },
+    { label: t("Certificates"), value: workspace.credentials.length, icon: Award },
+  ];
+
+  return (
+    <div className="view-stack">
+      <div className="page-heading overview-heading">
+        <div>
+          <div className="eyebrow">{t("YOUR CAREER WORKSPACE")}</div>
+          <h1>{firstName ? t("Welcome back, ") + firstName : t("Your career profile")}</h1>
+          <p>{t("Keep your experience in one place. Shape a clear version for every opportunity.")}</p>
+        </div>
+        <button className="button button-primary heading-action" onClick={() => onNavigate("create")} type="button">
+          <Sparkles size={16} />
+          {t("Create a CV")}<ArrowRight size={16} />
+        </button>
+      </div>
+
+      <div className="overview-stats">
+        {stats.map((stat, index) => {
+          const Icon = stat.icon;
+          return (
+            <div className={"stat-card stat-accent-" + index} key={stat.label}>
+              <div className="stat-icon"><Icon size={18} /></div>
+              <div className="stat-copy"><strong>{stat.value}</strong><span>{stat.label}</span></div>
+              <div className="stat-rule" />
+            </div>
+          );
+        })}
+      </div>
+
+      <section className="overview-main-grid">
+        <div className="panel setup-panel">
+          <div className="panel-heading">
+            <div>
+              <div className="eyebrow">{t("PROFILE SETUP")}</div>
+              <h2>{t("Build your career record")}</h2>
+            </div>
+            <div className="completion-badge">
+              <span className="completion-number">{completion}/6</span>
+              <span>{t("core details")}</span>
+            </div>
+          </div>
+          <div className="completion-track"><span style={{ width: (completion / 6) * 100 + "%" }} /></div>
+          <div className="setup-list">
+            <SetupRow icon={<UserRound size={17} />} title={t("Personal profile")} detail={workspace.profile.name || t("Add your contact details and summary")} complete={Boolean(workspace.profile.name && workspace.profile.email)} onClick={() => onNavigate("profile")} />
+            <SetupRow icon={<BriefcaseBusiness size={17} />} title={t("Experience")} detail={workspace.experiences.length ? savedCount(locale, "roles", workspace.experiences.length) : t("Add past and current roles")} complete={workspace.experiences.length > 0} onClick={onAddExperience} />
+            <SetupRow icon={<GraduationCap size={17} />} title={t("Education")} detail={workspace.education.length ? savedCount(locale, "education", workspace.education.length) : t("Add degrees and study")} complete={workspace.education.length > 0} onClick={onAddEducation} />
+            <SetupRow icon={<Sparkles size={17} />} title={t("Skills")} detail={workspace.skills.length ? savedCount(locale, "skills", workspace.skills.length) : t("Keep a list of relevant strengths")} complete={workspace.skills.length > 0} onClick={onAddSkill} />
+            <SetupRow icon={<Award size={17} />} title={t("Certificates")} detail={workspace.credentials.length ? savedCount(locale, "credentials", workspace.credentials.length) : t("Add certificates and licences")} complete={workspace.credentials.length > 0} onClick={onAddCredential} />
+          </div>
+        </div>
+
+        <div className="panel import-panel">
+          <div className="import-panel-art"><div className="file-illustration"><FileText size={31} /><span><Check size={13} /></span></div></div>
+          <div className="eyebrow">{t("START WITH A CV")}</div>
+          <h2>{t("Import your existing CV")}</h2>
+          <p>{t("Extract contact details, roles, study, skills, and certificates. Review everything before it enters your profile.")}</p>
+          <button className="button button-primary import-call-to-action" onClick={onImport} type="button">
+            <Upload size={16} /> {t("Import a CV")}</button>
+          <span className="file-types">{t("PDF, DOCX or TXT · up to 20 MB")}</span>
+          {importedLabel && (
+            <div className="imported-file-note"><Check size={14} /> {t("Last imported:")}{importedLabel}</div>
+          )}
+          {importError && <p className="inline-error">{t(importError)}</p>}
+          <div className="local-note"><span className="local-note-dot" /> {t("Read and saved in this browser")}</div>
+        </div>
+      </section>
+
+      <section className="next-step-banner">
+        <div className="next-step-symbol"><LayoutTemplate size={19} /></div>
+        <div>
+          <strong>{t("Ready to tailor a CV?")}</strong>
+          <span>{t("Paste a job offer to rank matching experience and draft a motivation letter.")}</span>
+        </div>
+        <button className="button button-light" onClick={() => onNavigate("create")} type="button">
+          {t("Open document studio")}<ArrowRight size={15} />
+        </button>
+      </section>
+    </div>
+  );
+}
+
+function SetupRow({
+  icon,
+  title,
+  detail,
+  complete,
+  onClick,
+}: {
+  icon: ReactNode;
+  title: string;
+  detail: string;
+  complete: boolean;
+  onClick: () => void;
+}) {
+
+  return (
+    <button className="setup-row" onClick={onClick} type="button">
+      <span className={"setup-row-icon" + (complete ? " complete" : "")}>
+        {complete ? <Check size={15} /> : icon}
+      </span>
+      <span className="setup-row-copy"><strong>{title}</strong><small>{detail}</small></span>
+      <ChevronRight size={16} />
+    </button>
+  );
+}
+
+function ProfileView({
+  profile,
+  onChange,
+}: {
+  profile: Profile;
+  onChange: (profile: Profile) => void;
+}) {
+  const { t } = usePreferences();
+  function update(name: keyof Profile, value: string) {
+    onChange({ ...profile, [name]: value });
+  }
+
+  return (
+    <div className="view-stack">
+      <PageHeading eyebrow={t("YOUR DETAILS")} title={t("Personal profile")} description={t("Your contact details and professional introduction appear at the top of your CV.")} />
+      <div className="profile-layout">
+        <section className="panel form-panel">
+          <div className="panel-heading">
+            <div><h2>{t("Contact information")}</h2><p>{t("Enter the details you want employers to use.")}</p></div>
+            <div className="profile-avatar">{profile.name ? profile.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() : <UserRound size={20} />}</div>
+          </div>
+          <div className="form-grid">
+            <FormField label={t("Full name")} required>
+              <input autoComplete="name" onChange={(event) => update("name", event.target.value)} placeholder={t("Your full name")} value={profile.name} />
+            </FormField>
+            <FormField label={t("Professional title")}>
+              <input onChange={(event) => update("title", event.target.value)} placeholder={t("e.g. Operations manager")} value={profile.title} />
+            </FormField>
+            <FormField label={t("Email")}>
+              <input autoComplete="email" onChange={(event) => update("email", event.target.value)} placeholder="you@example.com" type="email" value={profile.email} />
+            </FormField>
+            <FormField label={t("Phone")}>
+              <input autoComplete="tel" onChange={(event) => update("phone", event.target.value)} placeholder="+1 555 010 2040" type="tel" value={profile.phone} />
+            </FormField>
+            <FormField label={t("Location")}>
+              <input autoComplete="address-level2" onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
+            </FormField>
+            <FormField label={t("Website")}>
+              <input onChange={(event) => update("website", event.target.value)} placeholder="yourwebsite.com" value={profile.website} />
+            </FormField>
+            <FormField label="LinkedIn">
+              <input onChange={(event) => update("linkedin", event.target.value)} placeholder="linkedin.com/in/you" value={profile.linkedin} />
+            </FormField>
+            <div className="field-spacer" />
+            <FormField label={t("Professional summary")} help={t("A short introduction in your own words.")}>
+              <textarea onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={6} value={profile.summary} />
+            </FormField>
+          </div>
+          <div className="inline-save-state"><Check size={14} /> {t("Changes save automatically in this browser.")}</div>
+        </section>
+        <aside className="panel profile-tip">
+          <span className="tip-icon"><FileBadge size={18} /></span>
+          <h3>{t("Keep it specific")}</h3>
+          <p>{t("Use a clear job title and a short summary that describes your own work. You can update it for each application.")}</p>
+          <div className="tip-divider" />
+          <span className="tip-label">{t("VISIBLE ON YOUR CV")}</span>
+          <div className="profile-preview-name">{profile.name || t("Your name")}</div>
+          <div className="profile-preview-title">{profile.title || t("Professional title")}</div>
+          <div className="profile-preview-contact">{profile.email || t("Email address")}{profile.location ? " · " + profile.location : ""}</div>
+        </aside>
+      </div>
+    </div>
+  );
+}
+
+function PageHeading({
+  eyebrow,
+  title,
+  description,
+}: {
+  eyebrow: string;
+  title: string;
+  description: string;
+}) {
+
+  return (
+    <div className="page-heading">
+      <div className="eyebrow">{eyebrow}</div>
+      <h1>{title}</h1>
+      <p>{description}</p>
+    </div>
+  );
+}
+
+function RecordsView({
+  title,
+  eyebrow,
+  description,
+  actionLabel,
+  icon,
+  count,
+  onAdd,
+  children,
+}: {
+  title: string;
+  eyebrow: string;
+  description: string;
+  actionLabel: string;
+  icon: ReactNode;
+  count: number;
+  onAdd: () => void;
+  children: ReactNode;
+}) {
+  const { t } = usePreferences();
+  return (
+    <div className="view-stack">
+      <div className="page-heading records-heading">
+        <div>
+          <div className="eyebrow">{eyebrow}</div>
+          <h1>{title}</h1>
+          <p>{description}</p>
+        </div>
+        <button className="button button-primary" onClick={onAdd} type="button"><Plus size={17} /> {actionLabel}</button>
+      </div>
+      <div className="records-subheading">
+        <span className="section-icon">{icon}</span>
+        <strong>{count} {count === 1 ? "item" : "items"}</strong>
+        <span>{t("in your career profile")}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function EmptyState({
+  icon,
+  title,
+  detail,
+  action,
+  onAction,
+}: {
+  icon: ReactNode;
+  title: string;
+  detail: string;
+  action: string;
+  onAction: () => void;
+}) {
+
+  return (
+    <div className="empty-state">
+      <div className="empty-state-icon">{icon}</div>
+      <h2>{title}</h2>
+      <p>{detail}</p>
+      <button className="button button-outline" onClick={onAction} type="button"><Plus size={15} /> {action}</button>
+    </div>
+  );
+}
+
+function RecordActions({
+  onEdit,
+  onRemove,
+  label,
+}: {
+  onEdit: () => void;
+  onRemove: () => void;
+  label: string;
+}) {
+  const { t } = usePreferences();
+  return (
+    <div className="record-actions">
+      <button aria-label={t("Edit ") + label} className="mini-icon-button" onClick={onEdit} type="button"><Pencil size={15} /></button>
+      <button aria-label={t("Remove ") + label} className="mini-icon-button remove-button" onClick={onRemove} type="button"><X size={16} /></button>
+    </div>
+  );
+}
+
+function ExperienceCard({
+  item,
+  onEdit,
+  onRemove,
+}: {
+  item: Experience;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
+  const { t, locale } = usePreferences();
+  return (
+    <article className="record-card">
+      <div className="record-symbol experience-symbol"><BriefcaseBusiness size={18} /></div>
+      <div className="record-main">
+        <div className="record-card-top">
+          <div>
+            <h3>{item.role || t("Untitled role")}</h3>
+            <div className="record-subtitle">{[item.company, item.location].filter(Boolean).join(" · ") || t("Add a company or location")}</div>
+          </div>
+          <RecordActions label={item.role || "experience"} onEdit={onEdit} onRemove={onRemove} />
+        </div>
+        {(item.startDate || item.endDate || item.current) && <div className="record-date">{humanDate(item.startDate, item.endDate, item.current, locale)}</div>}
+        {item.description && <p className="record-description">{item.description}</p>}
+        {!!item.skills?.length && (
+          <div className="experience-skills">
+            <span className="field-label">{t("Skills used in this experience")}</span>
+            <ul>{item.skills.map((skill) => <li key={skill}>{skill}</li>)}</ul>
+          </div>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function EducationCard({
+  item,
+  onEdit,
+  onRemove,
+}: {
+  item: Education;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
+  const { t, locale } = usePreferences();
+  return (
+    <article className="record-card">
+      <div className="record-symbol education-symbol"><GraduationCap size={19} /></div>
+      <div className="record-main">
+        <div className="record-card-top">
+          <div>
+            <h3>{item.qualification || t("Untitled qualification")}</h3>
+            <div className="record-subtitle">{[item.institution, item.location].filter(Boolean).join(" · ") || t("Add an institution or location")}</div>
+          </div>
+          <RecordActions label={item.qualification || "education"} onEdit={onEdit} onRemove={onRemove} />
+        </div>
+        {(item.startDate || item.endDate) && <div className="record-date">{humanDate(item.startDate, item.endDate, false, locale)}</div>}
+        {item.details && <p className="record-description">{item.details}</p>}
+      </div>
+    </article>
+  );
+}
+
+function CredentialCard({
+  item,
+  onEdit,
+  onRemove,
+}: {
+  item: Credential;
+  onEdit: () => void;
+  onRemove: () => void;
+}) {
+  const { t } = usePreferences();
+  return (
+    <article className="record-card">
+      <div className="record-symbol credential-symbol"><Award size={19} /></div>
+      <div className="record-main">
+        <div className="record-card-top">
+          <div>
+            <h3>{item.name || t("Untitled credential")}</h3>
+            <div className="record-subtitle">{[item.type, item.issuer].filter(Boolean).join(" · ") || t("Add a type or issuer")}</div>
+          </div>
+          <RecordActions label={item.name || "credential"} onEdit={onEdit} onRemove={onRemove} />
+        </div>
+        <div className="credential-meta">
+          {item.issueDate && <span>{t("Issued")}{item.issueDate}</span>}
+          {item.expiryDate && <span>{t("Expires")}{item.expiryDate}</span>}
+          {item.credentialId && <span>ID {item.credentialId}</span>}
+          {item.url && <a href={item.url} rel="noreferrer" target="_blank"><LinkIcon size={13} /> {t("Verify")}</a>}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function FormField({
+  label,
+  required,
+  help,
+  children,
+}: {
+  label: string;
+  required?: boolean;
+  help?: string;
+  children: ReactNode;
+}) {
+
+  return (
+    <label className="form-field">
+      <span className="field-label">{label}{required && <i> *</i>}</span>
+      {children}
+      {help && <small className="field-help">{help}</small>}
+    </label>
+  );
+}
+
+function CreateDocumentsView({
+  profile,
+  workspace,
+  jobMatch,
+  analyzingMatch,
+  jobMatchError,
+  isMatchOutdated,
+  onAnalyzeMatch,
+  jobTitle,
+  company,
+  jobOffer,
+  includeCv,
+  includeLetter,
+  includeImportedText,
+  theme,
+  structure,
+  generated,
+  generating,
+  notices,
+  isCvOutdated,
+  isLetterOutdated,
+  letterDraft,
+  tailoredCv,
+  cvInstructions,
+  letterInstructions,
+  outputTab,
+  onJobTitleChange,
+  onCompanyChange,
+  onJobOfferChange,
+  onCvInstructionsChange,
+  onLetterInstructionsChange,
+  onTailoredCvChange,
+  onIncludeCvChange,
+  onIncludeLetterChange,
+  onIncludeImportedTextChange,
+  onThemeChange,
+  onStructureChange,
+  onGenerate,
+  onDismissNotice,
+  onLetterChange,
+  onOutputTabChange,
+  onPrint,
+}: {
+  profile: Profile;
+  workspace: CareerData;
+  jobMatch: JobMatch | null;
+  analyzingMatch: boolean;
+  jobMatchError: string;
+  isMatchOutdated: boolean;
+  onAnalyzeMatch: () => void;
+  jobTitle: string;
+  company: string;
+  jobOffer: string;
+  includeCv: boolean;
+  includeLetter: boolean;
+  includeImportedText: boolean;
+  theme: string;
+  structure: string;
+  generated: boolean;
+  generating: GeneratedDoc[];
+  notices: string[];
+  isCvOutdated: boolean;
+  isLetterOutdated: boolean;
+  letterDraft: string;
+  tailoredCv: TailoredCv | null;
+  cvInstructions: string;
+  letterInstructions: string;
+  outputTab: OutputTab;
+  onJobTitleChange: (value: string) => void;
+  onCompanyChange: (value: string) => void;
+  onJobOfferChange: (value: string) => void;
+  onCvInstructionsChange: (value: string) => void;
+  onLetterInstructionsChange: (value: string) => void;
+  onTailoredCvChange: (value: TailoredCv | null) => void;
+  onIncludeCvChange: (value: boolean) => void;
+  onIncludeLetterChange: (value: boolean) => void;
+  onIncludeImportedTextChange: (value: boolean) => void;
+  onThemeChange: (value: string) => void;
+  onStructureChange: (value: string) => void;
+  onGenerate: (docs: GeneratedDoc[]) => void;
+  onDismissNotice: (notice: string) => void;
+  onLetterChange: (value: string) => void;
+  onOutputTabChange: (value: OutputTab) => void;
+  onPrint: (mode: PrintMode) => void;
+}) {
+  const { t, locale } = usePreferences();
+  const busy = generating.length > 0;
+  const selectedDocs: GeneratedDoc[] = [...(includeCv ? ["cv" as const] : []), ...(includeLetter ? ["letter" as const] : [])];
+  const hasJobTarget = Boolean(jobTitle.trim() || jobOffer.trim());
+  const cvNotices = notices.filter((notice) => notice.startsWith("cv:"));
+  const letterNotices = notices.filter((notice) => notice.startsWith("letter:"));
+  const cvReady =
+    Boolean(profile.name || profile.title) ||
+    workspace.experiences.length > 0 ||
+    workspace.education.length > 0 ||
+    Boolean(workspace.importedText);
+  const letterReady = Boolean(profile.name || profile.summary || workspace.experiences.length);
+  const profileReady =
+    workspace.experiences.length + workspace.education.length + workspace.skills.length + workspace.credentials.length > 0 ||
+    Boolean(profile.summary);
+  const canAnalyze = Boolean(jobOffer.trim()) && profileReady && !analyzingMatch;
+
+  return (
+    <div className="view-stack">
+      <div className="page-heading create-heading">
+        <div>
+          <div className="eyebrow">{t("APPLICATION WORKSPACE")}</div>
+          <h1>{t("Create documents")}</h1>
+          <p>{t("Bring your career details and a job offer together. Choose a CV, a letter, or both.")}</p>
+        </div>
+        <div className="create-heading-mark"><FileText size={22} /><span>01</span></div>
+      </div>
+
+      <div className="creator-layout">
+        <section className="panel creator-controls">
+          <div className="creator-step-heading">
+            <span>01</span>
+            <div><strong>{t("Target the application")}</strong><small>{t("Job details and document choices")}</small></div>
+          </div>
+
+          <div className="form-grid">
+            <FormField label={t("Job title")}>
+              <input onChange={(event) => onJobTitleChange(event.target.value)} placeholder={t("e.g. Customer success manager")} value={jobTitle} />
+            </FormField>
+            <FormField label={t("Company")}>
+              <input onChange={(event) => onCompanyChange(event.target.value)} placeholder={t("Organization name")} value={company} />
+            </FormField>
+            <FormField label={t("Job offer")}>
+              <textarea onChange={(event) => onJobOfferChange(event.target.value)} placeholder={t("Paste the job description here. AI compares it with your profile and uses it to tailor your documents.")} rows={7} value={jobOffer} />
+              <span className="field-counter">{jobOffer.length.toLocaleString(locale)} {t("characters")}</span>
+            </FormField>
+          </div>
+
+          <div className="matching-box">
+            <div className="matching-heading"><Sparkles size={15} /><strong>{t("Job match")}</strong></div>
+            {jobMatch ? (
+              <div className="match-compact">
+                <MatchScore score={jobMatch.score} />
+                <div>
+                  <VerdictBadge verdict={jobMatch.verdict} />
+                  <button className="text-button" onClick={() => onOutputTabChange("match")} type="button">{t("Open the full report")}</button>
+                </div>
+              </div>
+            ) : (
+              <p>
+                {!jobOffer.trim()
+                  ? t("Paste an offer, then let AI score how your profile fits it.")
+                  : !profileReady
+                    ? t("Add experience, education, or skills to your profile first.")
+                    : t("AI scores your fit, lists what matches and what is missing, and recommends whether to apply.")}
+              </p>
+            )}
+            {isMatchOutdated && <p role="status">{t("Your profile or the offer changed. Analyze again for an up-to-date report.")}</p>}
+            {jobMatchError && <p role="alert">{t(jobMatchError)}</p>}
+            <button className="button button-outline small-button" disabled={!canAnalyze} onClick={() => { onAnalyzeMatch(); onOutputTabChange("match"); }} type="button">
+              {analyzingMatch ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+              {analyzingMatch ? t("Analyzing with AI…") : jobMatch ? t("Analyze again") : t("Analyze my match")}
+            </button>
+          </div>
+
+          <div className="creator-divider" />
+          <div className="creator-step-heading compact">
+            <span>02</span>
+            <div><strong>{t("Choose what to create")}</strong><small>{t("Turn either document on or select both")}</small></div>
+          </div>
+          <div className="document-toggles">
+            <div className={"document-toggle" + (includeCv ? " selected" : "")}>
+              <div className="doc-toggle-icon"><FileText size={18} /></div>
+              <div><strong>{t("Tailored CV")}</strong><small>{cvReady ? workspace.experiences.length + t(" experience entries available") : t("Add profile information first")}</small></div>
+              <Switch checked={includeCv} onCheckedChange={onIncludeCvChange} aria-label={t("Include CV")} />
+            </div>
+            {includeCv && (
+              <FormField
+                label={t("Your vision for the CV (optional)")}
+                help={hasJobTarget
+                  ? t("Leave empty to let the AI decide. It only uses facts from your profile.")
+                  : t("Add a job title or offer to tailor the CV with AI. Without one, your general CV is used.")}
+              >
+                <textarea
+                  maxLength={3000}
+                  onChange={(event) => onCvInstructionsChange(event.target.value)}
+                  placeholder={t("e.g. Emphasize my cloud projects, keep it to one page, leave out my first internship…")}
+                  rows={3}
+                  value={cvInstructions}
+                />
+              </FormField>
+            )}
+            <div className={"document-toggle" + (includeLetter ? " selected" : "")}>
+              <div className="doc-toggle-icon letter-toggle-icon"><Mail size={18} /></div>
+              <div><strong>{t("Motivation letter")}</strong><small>{letterReady ? t("Drafted from your saved profile") : t("Add a profile summary or experience")}</small></div>
+              <Switch checked={includeLetter} onCheckedChange={onIncludeLetterChange} aria-label={t("Include motivation letter")} />
+            </div>
+            {includeLetter && (
+              <FormField
+                label={t("Your vision for the letter (optional)")}
+                help={t("Leave empty to let the AI decide. It only uses facts from your profile.")}
+              >
+                <textarea
+                  maxLength={3000}
+                  onChange={(event) => onLetterInstructionsChange(event.target.value)}
+                  placeholder={t("e.g. Formal tone, mention my move to Lyon, under 250 words…")}
+                  rows={3}
+                  value={letterInstructions}
+                />
+              </FormField>
+            )}
+          </div>
+
+          <div className="creator-divider" />
+          <div className="creator-step-heading compact">
+            <span>03</span>
+            <div><strong>{t("Set the look")}</strong><small>{t("Change the CV colour and page structure")}</small></div>
+          </div>
+          <div className="style-select-grid">
+            <label className="select-field">
+              <span>{t("Theme")}</span>
+              <Select value={theme} onValueChange={onThemeChange}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cobalt">{t("Cobalt & ink")}</SelectItem>
+                  <SelectItem value="ocean">{t("Deep ocean")}</SelectItem>
+                  <SelectItem value="plum">{t("Plum & slate")}</SelectItem>
+                  <SelectItem value="forest">{t("Forest")}</SelectItem>
+                  <SelectItem value="mono">{t("Monochrome")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+            <label className="select-field">
+              <span>{t("Structure")}</span>
+              <Select value={structure} onValueChange={onStructureChange}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="single">{t("Single column")}</SelectItem>
+                  <SelectItem value="sidebar">{t("Profile sidebar")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </label>
+          </div>
+          {workspace.importedText && (
+            <label className="check-row imported-text-check">
+              <input checked={includeImportedText} onChange={(event) => onIncludeImportedTextChange(event.currentTarget.checked)} type="checkbox" />
+              <span>{t("Append full extracted CV text")}<small>{t("May repeat details already filed above.")}</small></span>
+            </label>
+          )}
+
+          <button className="button button-primary generate-button" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
+            {busy ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}
+            {busy ? t("Generating with AI…") : t("Generate selected documents")}
+            {!busy && <ArrowRight size={16} />}
+          </button>
+          <div className="generation-note"><Check size={14} /> {t("AI drafts use only your profile facts and this offer. Review and edit them before sending.")}</div>
+        </section>
+
+        <section className="preview-column">
+          <div className="preview-topbar">
+            <div><div className="eyebrow">{t("LIVE PREVIEW")}</div><strong>{t("Application documents")}</strong></div>
+            <div className="preview-actions">
+              <button className="button button-outline small-button" disabled={!cvReady} onClick={() => onPrint("cv")} type="button"><Printer size={15} /> {t("CV PDF")}</button>
+              <button
+                className="button button-primary small-button"
+                disabled={!selectedDocs.length || busy || (includeLetter && (!generated || !letterDraft || isLetterOutdated))}
+                onClick={() => onPrint(includeCv && includeLetter ? "both" : includeCv ? "cv" : "letter")}
+                type="button"
+              ><ArrowDownToLine size={15} /> {t("Save PDF")}</button>
+            </div>
+          </div>
+
+          {includeLetter && isLetterOutdated && (
+            <div className="stale-draft-notice"><RotateCcw size={15} /><span>{t("Your profile or offer changed. Regenerate before saving the letter.")}</span></div>
+          )}
+          {isCvOutdated && (
+            <div className="stale-draft-notice"><RotateCcw size={15} /><span>{t("Your profile, the offer, or your CV vision changed since the CV was tailored. Regenerate it to include the changes.")}</span></div>
+          )}
+
+          <Tabs value={outputTab} onValueChange={(value) => onOutputTabChange(value as OutputTab)} className="preview-tabs">
+            <TabsList className="preview-tabs-list">
+              <TabsTrigger value="match"><Sparkles size={15} /> {t("Match report")}</TabsTrigger>
+              <TabsTrigger value="cv"><FileText size={15} /> {t("CV preview")}</TabsTrigger>
+              <TabsTrigger value="letter"><Mail size={15} /> {t("Motivation letter")}</TabsTrigger>
+            </TabsList>
+            <TabsContent value="match" className="document-preview-wrap">
+              <JobMatchReport
+                report={jobMatch}
+                analyzing={analyzingMatch}
+                error={jobMatchError}
+                outdated={isMatchOutdated}
+                canAnalyze={canAnalyze}
+                hasOffer={Boolean(jobOffer.trim())}
+                onAnalyze={onAnalyzeMatch}
+              />
+            </TabsContent>
+            <TabsContent value="cv" className="document-preview-wrap">
+              <div className="document-actions">
+                <span>
+                  {tailoredCv
+                    ? t("AI-tailored CV for this job. Edit it below before printing.")
+                    : t("General CV from your profile.")}
+                </span>
+                {hasJobTarget && cvReady && (
+                  <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(["cv"])} type="button">
+                    {generating.includes("cv") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+                    {generating.includes("cv") ? t("Tailoring with AI…") : tailoredCv ? t("Regenerate with AI") : t("Tailor with AI")}
+                  </button>
+                )}
+                {tailoredCv && (
+                  <button className="button button-quiet small-button" disabled={busy} onClick={() => onTailoredCvChange(null)} type="button">
+                    {t("Use general CV")}
+                  </button>
+                )}
+              </div>
+              {cvNotices.map((notice) => (
+                <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
+                  {t("AI could not tailor the CV, so the general CV is shown.")} {t(notice.slice(3))}
+                </GenerationNotice>
+              ))}
+              {tailoredCv && (
+                <TailoredCvEditor
+                  value={tailoredCv}
+                  experiences={workspace.experiences}
+                  skills={workspace.skills}
+                  onChange={onTailoredCvChange}
+                />
+              )}
+              <div className="document-preview-scroll">
+                <ResumeDocument
+                  profile={profile}
+                  experiences={workspace.experiences}
+                  education={workspace.education}
+                  skills={workspace.skills}
+                  credentials={workspace.credentials}
+                  hobbies={workspace.hobbies}
+                  includeImportedText={includeImportedText}
+                  importedText={workspace.importedText}
+                  theme={theme}
+                  structure={structure}
+                  tailored={tailoredCv}
+                />
+                {!cvReady && <div className="preview-empty-note">{t("Add your profile details or import a CV to fill this preview.")}</div>}
+              </div>
+            </TabsContent>
+            <TabsContent value="letter" className="document-preview-wrap">
+              {generated ? (
+                <div className="letter-editor">
+                  <div className="document-actions">
+                    <span className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</span>
+                    <button className="button button-outline small-button" type="button" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])}>
+                      {generating.includes("letter") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+                      {generating.includes("letter") ? t("Writing with AI…") : t("Regenerate with AI")}
+                    </button>
+                  </div>
+                  {letterNotices.map((notice) => (
+                    <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
+                      {t("AI could not write the letter, so a basic template was prepared instead.")} {t(notice.slice(7))}
+                    </GenerationNotice>
+                  ))}
+                  <textarea aria-label={t("Edit motivation letter")} onChange={(event) => onLetterChange(event.target.value)} value={letterDraft} />
+                </div>
+              ) : (
+                <div className="letter-empty">
+                  <div className="letter-empty-icon"><Mail size={21} /></div>
+                  <h3>{t("Your motivation letter")}</h3>
+                  <p>{t("Generate a draft using your profile, job title, company, and the job offer.")}</p>
+                  <div className="letter-empty-lines"><span /><span /><span /><span /></div>
+                </div>
+              )}
+            </TabsContent>
+          </Tabs>
+
+          <div className="preview-footer">
+            <span><span className="preview-footer-dot" />{generated ? t("Draft ready to review") : t("Preview updates as you add profile details")}</span>
+            <span>{jobTitle || t("No target role yet")}</span>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+// Signed-in Google account: picture (or initials), name, and email.
+function AccountCard({ account }: { account: AccountIdentity }) {
+  const { t } = usePreferences();
+  const [pictureFailed, setPictureFailed] = useState(false);
+  const displayName = account.fullName || account.email;
+  if (!displayName) return null;
+  return (
+    <div className="account-card" aria-label={t("Signed-in account")} role="group">
+      {account.avatarUrl && !pictureFailed ? (
+        <Image
+          alt=""
+          className="account-avatar"
+          height={36}
+          onError={() => setPictureFailed(true)}
+          referrerPolicy="no-referrer"
+          src={account.avatarUrl}
+          width={36}
+        />
+      ) : (
+        <span aria-hidden="true" className="account-avatar account-initials">{accountInitials(account)}</span>
+      )}
+      <div>
+        <strong>{displayName}</strong>
+        {account.fullName && account.email && <span>{account.email}</span>}
+      </div>
+    </div>
+  );
+}
+
+function matchBand(score: number) {
+  return score >= 80 ? "strong" : score >= 60 ? "good" : score >= 40 ? "partial" : "weak";
+}
+
+function MatchScore({ score, large }: { score: number; large?: boolean }) {
+  const { t } = usePreferences();
+  const band = matchBand(score);
+  const bandLabel = { strong: "Strong fit", good: "Good fit", partial: "Partial fit", weak: "Weak fit" }[band];
+  return (
+    <div className={"match-score match-" + band + (large ? " match-score-large" : "")}>
+      <div className="match-score-value">
+        <strong>{score}</strong><span>/100</span>
+      </div>
+      <div className="match-score-bar" aria-hidden="true"><span style={{ width: score + "%" }} /></div>
+      <small>{t(bandLabel)}</small>
+    </div>
+  );
+}
+
+function VerdictBadge({ verdict }: { verdict: JobMatch["verdict"] }) {
+  const { t } = usePreferences();
+  const labels: Record<JobMatch["verdict"], string> = {
+    apply: "Recommended: apply",
+    prepare_then_apply: "Apply after preparing",
+    not_recommended: "Not recommended for now",
+  };
+  return (
+    <span className={"verdict-badge verdict-" + verdict}>
+      {verdict === "apply" ? <Check size={14} /> : verdict === "prepare_then_apply" ? <ArrowRight size={14} /> : <X size={14} />}
+      {t(labels[verdict])}
+    </span>
+  );
+}
+
+function JobMatchReport({
+  report,
+  analyzing,
+  error,
+  outdated,
+  canAnalyze,
+  hasOffer,
+  onAnalyze,
+}: {
+  report: JobMatch | null;
+  analyzing: boolean;
+  error: string;
+  outdated: boolean;
+  canAnalyze: boolean;
+  hasOffer: boolean;
+  onAnalyze: () => void;
+}) {
+  const { t } = usePreferences();
+  const analyzeButton = (
+    <button className="button button-primary small-button" disabled={!canAnalyze} onClick={onAnalyze} type="button">
+      {analyzing ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+      {analyzing ? t("Analyzing with AI…") : report ? t("Analyze again") : t("Analyze my match")}
+    </button>
+  );
+
+  if (!report) {
+    return (
+      <div className="match-report match-report-empty">
+        <div className="letter-empty-icon"><Sparkles size={21} /></div>
+        <h3>{t("How well does your profile fit this job?")}</h3>
+        <p>
+          {hasOffer
+            ? t("AI scores your fit, lists what matches and what is missing, and recommends whether to apply.")
+            : t("Paste an offer, then let AI score how your profile fits it.")}
+        </p>
+        {error && <p role="alert" className="match-error">{t(error)}</p>}
+        {analyzeButton}
+      </div>
+    );
+  }
+
+  return (
+    <article className="match-report" aria-busy={analyzing}>
+      <header className="match-report-header">
+        <MatchScore score={report.score} large />
+        <div className="match-report-heading">
+          <VerdictBadge verdict={report.verdict} />
+          {report.summary && <p>{report.summary}</p>}
+        </div>
+      </header>
+      {outdated && (
+        <div className="generation-notice" role="status">
+          <RotateCcw size={15} />
+          <span>{t("Your profile or the offer changed. Analyze again for an up-to-date report.")}</span>
+        </div>
+      )}
+      {error && <p role="alert" className="match-error">{t(error)}</p>}
+      <div className="match-columns">
+        <section className="match-list match-strengths">
+          <h4><Check size={15} /> {t("What matches")}</h4>
+          {report.strengths.length ? (
+            <ul>
+              {report.strengths.map((item, index) => (
+                <li key={index}><strong>{item.point}</strong>{item.evidence && <span>{item.evidence}</span>}</li>
+              ))}
+            </ul>
+          ) : <p>{t("No clear match was found in your profile.")}</p>}
+        </section>
+        <section className="match-list match-gaps">
+          <h4><CircleHelp size={15} /> {t("What is missing")}</h4>
+          {report.gaps.length ? (
+            <ul>
+              {report.gaps.map((item, index) => (
+                <li key={index}>
+                  <strong>
+                    {item.point}{" "}
+                    <em className={"gap-importance gap-" + item.importance}>{t(item.importance === "required" ? "Required" : "Preferred")}</em>
+                  </strong>
+                  {item.advice && <span>{item.advice}</span>}
+                </li>
+              ))}
+            </ul>
+          ) : <p>{t("No gaps were found for this offer.")}</p>}
+        </section>
+      </div>
+      {report.recommendation && (
+        <section className="match-recommendation">
+          <h4>{t("Recommendation")}</h4>
+          <p>{report.recommendation}</p>
+        </section>
+      )}
+      <footer className="match-report-footer">
+        <small>{t("This score is an AI assessment of how your profile fits the offer, not a hiring probability. Skills or experience missing from your profile count as gaps, so keep your profile complete.")}</small>
+        {analyzeButton}
+      </footer>
+    </article>
+  );
+}
+
+function GenerationNotice({ children, onDismiss }: { children: ReactNode; onDismiss: () => void }) {
+  const { t } = usePreferences();
+  return (
+    <div className="generation-notice" role="status">
+      <CircleHelp size={15} />
+      <span>{children}</span>
+      <button aria-label={t("Dismiss")} className="mini-icon-button" onClick={onDismiss} type="button"><X size={14} /></button>
+    </div>
+  );
+}
+
+// Lets the user edit the AI-tailored CV: wording, experience order and
+// selection, and which profile skills to show. Roles, employers, and dates
+// stay read-only here and are edited in the profile.
+function TailoredCvEditor({
+  value,
+  experiences,
+  skills,
+  onChange,
+}: {
+  value: TailoredCv;
+  experiences: Experience[];
+  skills: Skill[];
+  onChange: (value: TailoredCv) => void;
+}) {
+  const { t, locale } = usePreferences();
+  const byId = new Map(experiences.map((item) => [item.id, item]));
+  const shown = value.experiences.filter((entry) => byId.has(entry.id));
+  const hidden = experiences.filter((item) => !shown.some((entry) => entry.id === item.id));
+  const selectedSkills = new Set(value.skills.map((name) => name.toLocaleLowerCase()));
+
+  function updateExperience(index: number, description: string) {
+    onChange({ ...value, experiences: shown.map((entry, position) => (position === index ? { ...entry, description } : entry)) });
+  }
+  function moveExperience(index: number, offset: number) {
+    const next = [...shown];
+    const [entry] = next.splice(index, 1);
+    next.splice(index + offset, 0, entry);
+    onChange({ ...value, experiences: next });
+  }
+  function toggleSkill(name: string) {
+    const key = name.toLocaleLowerCase();
+    onChange({
+      ...value,
+      skills: selectedSkills.has(key) ? value.skills.filter((item) => item.toLocaleLowerCase() !== key) : [...value.skills, name],
+    });
+  }
+
+  return (
+    <details className="tailored-editor" open>
+      <summary><Pencil size={14} /> {t("Edit the tailored CV")}</summary>
+      <div className="tailored-editor-body">
+        <FormField label={t("Professional title")}>
+          <input onChange={(event) => onChange({ ...value, title: event.target.value })} value={value.title} />
+        </FormField>
+        <FormField label={t("Professional summary")}>
+          <textarea onChange={(event) => onChange({ ...value, summary: event.target.value })} rows={4} value={value.summary} />
+        </FormField>
+        <div className="tailored-group">
+          <strong>{t("Experience")}</strong>
+          {shown.map((entry, index) => {
+            const base = byId.get(entry.id)!;
+            const label = [base.role || t("Untitled role"), base.company].filter(Boolean).join(" · ");
+            return (
+              <div className="tailored-experience" key={entry.id}>
+                <div className="tailored-experience-heading">
+                  <span>
+                    <strong>{label}</strong>
+                    <small>{humanDate(base.startDate, base.endDate, base.current, locale)}</small>
+                  </span>
+                  <span className="tailored-experience-actions">
+                    <button aria-label={t("Move up: ") + label} className="mini-icon-button" disabled={index === 0} onClick={() => moveExperience(index, -1)} type="button">↑</button>
+                    <button aria-label={t("Move down: ") + label} className="mini-icon-button" disabled={index === shown.length - 1} onClick={() => moveExperience(index, 1)} type="button">↓</button>
+                    <button aria-label={t("Remove from this CV: ") + label} className="mini-icon-button remove-button" onClick={() => onChange({ ...value, experiences: shown.filter((_, position) => position !== index) })} type="button"><X size={14} /></button>
+                  </span>
+                </div>
+                <textarea
+                  aria-label={t("Description for this job: ") + label}
+                  onChange={(event) => updateExperience(index, event.target.value)}
+                  rows={4}
+                  value={entry.description}
+                />
+              </div>
+            );
+          })}
+          {hidden.length > 0 && (
+            <div className="tailored-hidden">
+              <small>{t("Not shown on this CV:")}</small>
+              {hidden.map((item) => (
+                <button
+                  className="button button-quiet small-button"
+                  key={item.id}
+                  onClick={() => onChange({ ...value, experiences: [...shown, { id: item.id, description: item.description }] })}
+                  type="button"
+                >
+                  <Plus size={14} /> {[item.role || t("Untitled role"), item.company].filter(Boolean).join(" · ")}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {skills.length > 0 && (
+          <div className="tailored-group" role="group" aria-label={t("Skills shown on this CV")}>
+            <strong>{t("Skills shown on this CV")}</strong>
+            <div className="tailored-skills">
+              {skills.map((skill) => (
+                <button aria-pressed={selectedSkills.has(skill.name.toLocaleLowerCase())} key={skill.id} onClick={() => toggleSkill(skill.name)} type="button">
+                  {skill.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function ResumeDocument({
+  profile,
+  experiences,
+  education,
+  skills,
+  credentials,
+  hobbies,
+  includeImportedText,
+  importedText,
+  theme,
+  structure,
+  tailored,
+}: {
+  profile: Profile;
+  experiences: Experience[];
+  education: Education[];
+  skills: Skill[];
+  credentials: Credential[];
+  hobbies: Hobby[];
+  includeImportedText: boolean;
+  importedText: string;
+  theme: string;
+  structure: string;
+  /** Job-specific wording and selection; dates, roles, and employers still come from the profile. */
+  tailored?: TailoredCv | null;
+}) {
+  const { t, locale } = usePreferences();
+  const accentClass = "document-theme-" + theme;
+  if (tailored) {
+    const byId = new Map(experiences.map((item) => [item.id, item]));
+    const skillsByName = new Map(skills.map((item) => [item.name.toLocaleLowerCase(), item]));
+    profile = { ...profile, title: tailored.title || profile.title, summary: tailored.summary || profile.summary };
+    experiences = tailored.experiences.flatMap((entry) => {
+      const base = byId.get(entry.id);
+      return base ? [{ ...base, description: entry.description || base.description }] : [];
+    });
+    skills = tailored.skills.flatMap((name) => skillsByName.get(name.toLocaleLowerCase()) ?? []);
+  }
+  const contacts = [
+    profile.email && { icon: <Mail size={13} />, value: profile.email },
+    profile.phone && { icon: <Phone size={13} />, value: profile.phone },
+    profile.location && { icon: <MapPin size={13} />, value: profile.location },
+    profile.website && { icon: <LinkIcon size={13} />, value: profile.website },
+    profile.linkedin && { icon: <LinkIcon size={13} />, value: profile.linkedin },
+  ].filter(Boolean) as Array<{ icon: ReactNode; value: string }>;
+  const categorizedSkills = new Map<string, string[]>();
+  for (const skill of skills) {
+    const category = skill.category || t("Skills");
+    categorizedSkills.set(category, [...(categorizedSkills.get(category) ?? []), skill.name]);
+  }
+
+  return (
+    <article className={"resume-paper " + accentClass + " resume-structure-" + structure}>
+      <header className="resume-header">
+        <div className="resume-identity">
+          <div className="resume-kicker">{t("CURRICULUM VITAE")}</div>
+          <h1>{profile.name || t("[Your name]")}</h1>
+          <div className="resume-title">{profile.title || t("Professional title")}</div>
+        </div>
+        {contacts.length > 0 && (
+          <div className="resume-contact-list">
+            {contacts.map((contact, index) => (
+              <div key={index}>{contact.icon}<span>{contact.value}</span></div>
+            ))}
+          </div>
+        )}
+      </header>
+      <div className="resume-body">
+        <aside className="resume-aside">
+          {profile.summary && (
+            <section className="resume-section resume-summary">
+              <h2>{t("Profile")}</h2>
+              <p>{profile.summary}</p>
+            </section>
+          )}
+          {categorizedSkills.size > 0 && (
+            <section className="resume-section">
+              <h2>{t("Skills")}</h2>
+              {[...categorizedSkills.entries()].map(([category, names]) => (
+                <div className="resume-skill-group" key={category}>
+                  {category !== t("Skills") && <strong>{category}</strong>}
+                  <p>{names.join(" · ")}</p>
+                </div>
+              ))}
+            </section>
+          )}
+          {credentials.length > 0 && (
+            <section className="resume-section">
+              <h2>{t("Certificates")}</h2>
+              {credentials.map((item) => (
+                <div className="resume-small-entry" key={item.id}>
+                  <strong>{item.name}</strong>
+                  <span>{[item.issuer, item.issueDate].filter(Boolean).join(" · ")}</span>
+                </div>
+              ))}
+            </section>
+          )}
+          {hobbies.some((item) => item.showOnCv) && (
+            <section className="resume-section">
+              <h2>{t("Hobbies & interests")}</h2>
+              {hobbies.filter((item) => item.showOnCv).map((item) => (
+                <div className="resume-small-entry" key={item.id}>
+                  <strong>{item.name}</strong>
+                  {item.details && <span>{item.details}</span>}
+                </div>
+              ))}
+            </section>
+          )}
+        </aside>
+        <main className="resume-main">
+          {experiences.length > 0 && (
+            <section className="resume-section">
+              <h2>{t("Experience")}</h2>
+              {experiences.map((item) => (
+                <div className="resume-entry" key={item.id}>
+                  <div className="resume-entry-heading">
+                    <div><strong>{item.role}</strong><span>{[item.company, item.location].filter(Boolean).join(" · ")}</span></div>
+                    <small>{humanDate(item.startDate, item.endDate, item.current, locale)}</small>
+                  </div>
+                  {item.description && <p>{item.description}</p>}
+                </div>
+              ))}
+            </section>
+          )}
+          {education.length > 0 && (
+            <section className="resume-section">
+              <h2>{t("Education")}</h2>
+              {education.map((item) => (
+                <div className="resume-entry" key={item.id}>
+                  <div className="resume-entry-heading">
+                    <div><strong>{item.qualification}</strong><span>{[item.institution, item.location].filter(Boolean).join(" · ")}</span></div>
+                    <small>{humanDate(item.startDate, item.endDate, false, locale)}</small>
+                  </div>
+                  {item.details && <p>{item.details}</p>}
+                </div>
+              ))}
+            </section>
+          )}
+          {!experiences.length && !education.length && !profile.summary && !skills.length && !credentials.length && !hobbies.some((item) => item.showOnCv) && (
+            <div className="resume-empty-body">
+              <BookOpen size={22} />
+              <strong>{t("Your profile sections will appear here")}</strong>
+              <span>{t("Add experience, education, skills, or import a CV.")}</span>
+            </div>
+          )}
+        </main>
+      </div>
+      {includeImportedText && importedText && (
+        <section className="resume-section resume-original-text">
+          <h2>{t("Additional details from imported CV")}</h2>
+          <p>{importedText}</p>
+        </section>
+      )}
+    </article>
+  );
+}
+
+function LetterDocument({
+  profile,
+  text,
+  theme,
+  className,
+}: {
+  profile: Profile;
+  text: string;
+  theme: string;
+  className: string;
+}) {
+  const { t } = usePreferences();
+  const paragraphs = text.split(/\n\s*\n/).map((line) => line.trim()).filter(Boolean);
+  return (
+    <article className={"letter-paper " + className + " " + theme}>
+      <header className="letter-paper-header">
+        <div>
+          <div className="resume-kicker">{t("MOTIVATION LETTER")}</div>
+          <strong>{profile.name || t("[Your name]")}</strong>
+        </div>
+        <div>{[profile.email, profile.phone, profile.location].filter(Boolean).join(" · ")}</div>
+      </header>
+      <div className="letter-paper-body">
+        {paragraphs.map((paragraph, index) => (
+          <p className={index === 0 ? "letter-first-line" : ""} key={index}>{paragraph}</p>
+        ))}
+      </div>
+    </article>
+  );
+}
+
+function SettingsView({
+  saveStatus,
+  importedFileName,
+  onExport,
+  onRestore,
+  onClear,
+  backupInput,
+  onRestoreFile,
+}: {
+  saveStatus: string;
+  importedFileName: string;
+  onExport: () => void;
+  onRestore: () => void;
+  onClear: () => void;
+  backupInput: React.RefObject<HTMLInputElement | null>;
+  onRestoreFile: (event: FormEvent<HTMLInputElement>) => void;
+}) {
+  const { t } = usePreferences();
+  return (
+    <div className="view-stack">
+      <PageHeading eyebrow={t("WORKSPACE PREFERENCES")} title={t("Settings & privacy")} description={t("Choose how to keep a copy of your career profile and understand where it is stored.")} />
+      <div className="settings-grid">
+        <section className="panel settings-card">
+          <h2>{t("Appearance")}</h2>
+          <p>{t("Choose your language and the appearance of your workspace.")}</p>
+          <PreferenceControls />
+        </section>
+        <section className="panel settings-card">
+          <div className="settings-card-icon"><Save size={19} /></div>
+          <div className="eyebrow">{t("LOCAL STORAGE")}</div>
+          <h2>{t("Your data stays in this browser")}</h2>
+          <p>{t("Career Studio stores profile details and extracted CV text in this browser on this device. The CV file itself is not kept.")}</p>
+          <div className="settings-status"><span className="storage-dot" />{t(saveStatus)}</div>
+          {importedFileName && <div className="settings-import-file"><FileText size={15} /> {t("Last CV imported:")}{importedFileName}</div>}
+          <div className="settings-actions">
+            <button className="button button-primary" onClick={onExport} type="button"><ArrowDownToLine size={16} /> {t("Download backup")}</button>
+            <button className="button button-outline" onClick={onRestore} type="button"><RotateCcw size={16} /> {t("Restore backup")}</button>
+            <input accept=".json,application/json" className="visually-hidden" onChange={onRestoreFile} ref={backupInput} type="file" />
+          </div>
+          <div className="settings-warning">
+            <CircleHelp size={16} />
+            <span>{t("Clearing browser data removes this profile. Download a backup before switching devices or clearing storage.")}</span>
+          </div>
+        </section>
+        <section className="panel settings-card delete-card">
+          <div className="settings-card-icon delete-icon"><X size={19} /></div>
+          <div className="eyebrow">{t("RESET")}</div>
+          <h2>{t("Clear this workspace")}</h2>
+          <p>{t("Remove all career details and extracted CV text saved in this browser. This cannot be undone unless you have a backup.")}</p>
+          <button className="button button-danger-outline" onClick={onClear} type="button">{t("Delete all saved data")}</button>
+        </section>
+      </div>
+    </div>
+  );
+}
