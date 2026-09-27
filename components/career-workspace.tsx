@@ -56,6 +56,15 @@ import {
 } from "@/components/ui/tabs";
 import { Switch } from "@/components/ui/switch";
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -126,7 +135,11 @@ type ViewKey =
   | "settings";
 
 type RecordSection = "experience" | "education" | "skill" | "credential" | "hobby";
-type OutputTab = "cv" | "letter" | "match";
+type OutputTab = "cv" | "letter";
+/** Steps of the document studio: the offer (and its analysis), the documents to create, review and export. */
+type StudioStep = "offer" | "documents" | "review";
+// An application with generated documents reopens on review; otherwise on the offer.
+const studioStepFor = (app: Application): StudioStep => (app.tailoredCv || app.letterGenerated ? "review" : "offer");
 type PrintMode = "cv" | "letter" | "both";
 
 type ImportedDraft = {
@@ -763,7 +776,8 @@ export default function CareerWorkspace({
   const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(initialApplication.tailoredCv);
   const [generating, setGenerating] = useState<GeneratedDoc[]>([]);
   const [generationNotices, setGenerationNotices] = useState<string[]>([]);
-  const [outputTab, setOutputTab] = useState<OutputTab>("cv");
+  const [outputTab, setOutputTab] = useState<OutputTab>(initialApplication.tailoredCv || !initialApplication.letterGenerated ? "cv" : "letter");
+  const [studioStep, setStudioStep] = useState<StudioStep>(studioStepFor(initialApplication));
   const [jobMatch, setJobMatch] = useState<JobMatch | null>(initialApplication.matchReport);
   const [jobMatchSnapshot, setJobMatchSnapshot] = useState(initialApplication.matchKey);
   const [analyzingMatch, setAnalyzingMatch] = useState(false);
@@ -889,7 +903,8 @@ export default function CareerWorkspace({
     setJobMatchSnapshot(app.matchKey);
     setGenerationNotices([]);
     setJobMatchError("");
-    setOutputTab("cv");
+    setOutputTab(app.tailoredCv || !app.letterGenerated ? "cv" : "letter");
+    setStudioStep(studioStepFor(app));
   }
 
   // Keeps the application being left in the list before another one is shown.
@@ -1320,6 +1335,7 @@ export default function CareerWorkspace({
     setGenerating([]);
     void nameOpenApplication(application, false);
     setOutputTab(docs.includes("cv") ? "cv" : "letter");
+    setStudioStep("review");
   }
 
   function printDocuments(mode: PrintMode) {
@@ -1756,7 +1772,7 @@ export default function CareerWorkspace({
 
             {view === "create" && (
               <>
-              <ApplicationBar
+              <StudioHeader
                 applications={applicationList}
                 currentId={applicationId}
                 busy={switchingApplication || generating.length > 0 || analyzingMatch}
@@ -1768,9 +1784,15 @@ export default function CareerWorkspace({
                 onOpen={openApplication}
                 onNew={startNewApplication}
                 onDelete={removeCurrentApplication}
+                step={studioStep}
+                onStepChange={setStudioStep}
+                offerStatus={jobMatch ? `${jobMatch.score}/100` : ""}
+                documentsStatus={[tailoredCv && t("CV"), generated && t("Letter")].filter(Boolean).join(" · ")}
               />
               <CreateDocumentsView
                 key={applicationId}
+                step={studioStep}
+                onStepChange={setStudioStep}
                 profile={workspace.profile}
                 workspace={workspace}
                 jobMatch={jobMatch}
@@ -2247,7 +2269,8 @@ export default function CareerWorkspace({
         data-print-mode={printMode}
         id="print-area"
       >
-        {(includeCv || printMode === "cv") && (
+        {/* The export menu chooses what is printed, independent of the Documents step toggles. */}
+        {printMode !== "letter" && (
           <div className="print-page print-cv">
             <ResumeDocument
               profile={workspace.profile}
@@ -2264,7 +2287,7 @@ export default function CareerWorkspace({
             />
           </div>
         )}
-        {includeLetter && (
+        {printMode !== "cv" && letterDraft.trim() !== "" && (
           <div className="print-page print-letter-page">
             <LetterDocument
               profile={workspace.profile}
@@ -2720,6 +2743,8 @@ function FormField({
 function CreateDocumentsView({
   profile,
   workspace,
+  step,
+  onStepChange,
   jobMatch,
   analyzingMatch,
   jobMatchError,
@@ -2762,6 +2787,8 @@ function CreateDocumentsView({
 }: {
   profile: Profile;
   workspace: CareerData;
+  step: StudioStep;
+  onStepChange: (step: StudioStep) => void;
   jobMatch: JobMatch | null;
   analyzingMatch: boolean;
   jobMatchError: string;
@@ -2818,228 +2845,238 @@ function CreateDocumentsView({
     workspace.experiences.length + workspace.education.length + workspace.skills.length + workspace.credentials.length > 0 ||
     Boolean(profile.summary);
   const canAnalyze = Boolean(jobOffer.trim()) && profileReady && !analyzingMatch;
+  const hasDocuments = Boolean(tailoredCv) || generated;
+  const letterExportable = generated && Boolean(letterDraft.trim());
+  // Vision fields stay folded unless the user already wrote something.
+  const [cvVisionOpen, setCvVisionOpen] = useState(Boolean(cvInstructions.trim()));
+  const [letterVisionOpen, setLetterVisionOpen] = useState(Boolean(letterInstructions.trim()));
+  const [editorOpen, setEditorOpen] = useState(false);
+  const outdatedDocs: GeneratedDoc[] = [...(isCvOutdated ? ["cv" as const] : []), ...(isLetterOutdated ? ["letter" as const] : [])];
+  const analyzeHint = analyzingMatch || canAnalyze
+    ? ""
+    : !jobOffer.trim()
+      ? t("Paste the offer to see how well your profile fits it. This step is optional.")
+      : t("Add experience, education, or skills to your profile first.");
+  // Once the offer is analyzed, continuing becomes the main action.
+  const analyzed = Boolean(jobMatch) && !isMatchOutdated;
 
   return (
-    <div className="view-stack">
-      <div className="page-heading create-heading">
-        <div>
-          <div className="eyebrow">{t("APPLICATION WORKSPACE")}</div>
-          <h1>{t("Create documents")}</h1>
-          <p>{t("Bring your career details and a job offer together. Choose a CV, a letter, or both.")}</p>
-        </div>
-        <div className="create-heading-mark"><FileText size={22} /><span>01</span></div>
-      </div>
-
-      <div className="creator-layout">
-        <section className="panel creator-controls">
-          <div className="creator-step-heading">
-            <span>01</span>
-            <div><strong>{t("Target the application")}</strong><small>{t("Job details and document choices")}</small></div>
-          </div>
-
-          <div className="form-grid">
-            <FormField label={t("Job title")}>
-              <input onChange={(event) => onJobTitleChange(event.target.value)} placeholder={t("e.g. Customer success manager")} value={jobTitle} />
-            </FormField>
-            <FormField label={t("Company")}>
-              <input onChange={(event) => onCompanyChange(event.target.value)} placeholder={t("Organization name")} value={company} />
-            </FormField>
+    <div className="view-stack studio">
+      {step === "offer" && (
+        <>
+          <section className="panel studio-step">
+            <div className="form-grid studio-job-grid">
+              <FormField label={t("Job title")}>
+                <input onChange={(event) => onJobTitleChange(event.target.value)} placeholder={t("e.g. Customer success manager")} value={jobTitle} />
+              </FormField>
+              <FormField label={t("Company")}>
+                <input onChange={(event) => onCompanyChange(event.target.value)} placeholder={t("Organization name")} value={company} />
+              </FormField>
+            </div>
             <FormField label={t("Job offer")}>
-              <textarea onChange={(event) => onJobOfferChange(event.target.value)} placeholder={t("Paste the job description here. AI compares it with your profile and uses it to tailor your documents.")} rows={7} value={jobOffer} />
+              <textarea
+                onChange={(event) => onJobOfferChange(event.target.value)}
+                placeholder={t("Paste the job description here. AI compares it with your profile and uses it to tailor your documents.")}
+                rows={10}
+                value={jobOffer}
+              />
               <span className="field-counter">{jobOffer.length.toLocaleString(locale)} {t("characters")}</span>
             </FormField>
-          </div>
+            <div className="studio-actions">
+              <button className={"button " + (analyzed ? "button-outline" : "button-primary")} disabled={!canAnalyze} onClick={onAnalyzeMatch} type="button">
+                {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
+                {analyzingMatch ? t("Analyzing with AI…") : jobMatch ? t("Analyze again") : t("Analyze the offer")}
+              </button>
+              <button className={"button " + (analyzed ? "button-primary" : "button-quiet")} onClick={() => onStepChange("documents")} type="button">
+                {t("Continue to documents")} <ArrowRight size={16} />
+              </button>
+            </div>
+            {analyzeHint && <p className="studio-hint">{analyzeHint}</p>}
+            {jobMatchError && <p className="match-error" role="alert">{t(jobMatchError)}</p>}
+          </section>
+          {jobMatch && (
+            <JobMatchReport
+              report={jobMatch}
+              analyzing={analyzingMatch}
+              error=""
+              outdated={isMatchOutdated}
+              canAnalyze={false}
+              hasOffer
+              onAnalyze={() => {}}
+              readOnly
+            />
+          )}
+        </>
+      )}
 
-          <div className="matching-box">
-            <div className="matching-heading"><Sparkles size={15} /><strong>{t("Job match")}</strong></div>
-            {jobMatch ? (
-              <div className="match-compact">
-                <MatchScore score={jobMatch.score} />
+      {step === "documents" && (
+        <section className="panel studio-step">
+          <h2 className="studio-title">{t("What do you want to create?")}</h2>
+          <div className="studio-doc-cards">
+            <div className={"studio-doc-card" + (includeCv ? " selected" : "")}>
+              <div className="studio-doc-card-head">
+                <div className="doc-toggle-icon"><FileText size={18} /></div>
                 <div>
-                  <VerdictBadge verdict={jobMatch.verdict} />
-                  <button className="text-button" onClick={() => onOutputTabChange("match")} type="button">{t("Open the full report")}</button>
+                  <strong>{t("Tailored CV")}</strong>
+                  <small>
+                    {!cvReady
+                      ? t("Add profile information first")
+                      : hasJobTarget
+                        ? t("Reordered and reworded for this offer, using only your profile.")
+                        : t("No job offer: your general CV will be used.")}
+                  </small>
                 </div>
+                <Switch checked={includeCv} onCheckedChange={onIncludeCvChange} aria-label={t("Include CV")} />
               </div>
-            ) : (
-              <p>
-                {!jobOffer.trim()
-                  ? t("Paste an offer, then let AI score how your profile fits it.")
-                  : !profileReady
-                    ? t("Add experience, education, or skills to your profile first.")
-                    : t("AI scores your fit, lists what matches and what is missing, and recommends whether to apply.")}
-              </p>
-            )}
-            {isMatchOutdated && <p role="status">{t("Your profile or the offer changed. Analyze again for an up-to-date report.")}</p>}
-            {jobMatchError && <p role="alert">{t(jobMatchError)}</p>}
-            <button className="button button-outline small-button" disabled={!canAnalyze} onClick={() => { onAnalyzeMatch(); onOutputTabChange("match"); }} type="button">
-              {analyzingMatch ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
-              {analyzingMatch ? t("Analyzing with AI…") : jobMatch ? t("Analyze again") : t("Analyze my match")}
+              {includeCv && (cvVisionOpen ? (
+                <FormField label={t("Your vision for the CV (optional)")}>
+                  <textarea
+                    maxLength={3000}
+                    onChange={(event) => onCvInstructionsChange(event.target.value)}
+                    placeholder={t("e.g. Emphasize my cloud projects, keep it to one page, leave out my first internship…")}
+                    rows={3}
+                    value={cvInstructions}
+                  />
+                </FormField>
+              ) : (
+                <button className="text-button studio-vision-link" onClick={() => setCvVisionOpen(true)} type="button">+ {t("Add your vision")}</button>
+              ))}
+              {tailoredCv && <small className="studio-doc-done"><Check size={13} /> {t("Already generated")}</small>}
+            </div>
+
+            <div className={"studio-doc-card" + (includeLetter ? " selected" : "")}>
+              <div className="studio-doc-card-head">
+                <div className="doc-toggle-icon letter-toggle-icon"><Mail size={18} /></div>
+                <div>
+                  <strong>{t("Motivation letter")}</strong>
+                  <small>{letterReady ? t("Written for this job and company, using only your profile.") : t("Add a profile summary or experience")}</small>
+                </div>
+                <Switch checked={includeLetter} onCheckedChange={onIncludeLetterChange} aria-label={t("Include motivation letter")} />
+              </div>
+              {includeLetter && (letterVisionOpen ? (
+                <FormField label={t("Your vision for the letter (optional)")}>
+                  <textarea
+                    maxLength={3000}
+                    onChange={(event) => onLetterInstructionsChange(event.target.value)}
+                    placeholder={t("e.g. Formal tone, mention my move to Lyon, under 250 words…")}
+                    rows={3}
+                    value={letterInstructions}
+                  />
+                </FormField>
+              ) : (
+                <button className="text-button studio-vision-link" onClick={() => setLetterVisionOpen(true)} type="button">+ {t("Add your vision")}</button>
+              ))}
+              {generated && <small className="studio-doc-done"><Check size={13} /> {t("Already generated")}</small>}
+            </div>
+          </div>
+          <div className="studio-actions">
+            <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
+              {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
+              {busy ? t("Generating with AI…") : t("Generate")}
             </button>
-          </div>
-
-          <div className="creator-divider" />
-          <div className="creator-step-heading compact">
-            <span>02</span>
-            <div><strong>{t("Choose what to create")}</strong><small>{t("Turn either document on or select both")}</small></div>
-          </div>
-          <div className="document-toggles">
-            <div className={"document-toggle" + (includeCv ? " selected" : "")}>
-              <div className="doc-toggle-icon"><FileText size={18} /></div>
-              <div><strong>{t("Tailored CV")}</strong><small>{cvReady ? workspace.experiences.length + t(" experience entries available") : t("Add profile information first")}</small></div>
-              <Switch checked={includeCv} onCheckedChange={onIncludeCvChange} aria-label={t("Include CV")} />
-            </div>
-            {includeCv && (
-              <FormField
-                label={t("Your vision for the CV (optional)")}
-                help={hasJobTarget
-                  ? t("Leave empty to let the AI decide. It only uses facts from your profile.")
-                  : t("Add a job title or offer to tailor the CV with AI. Without one, your general CV is used.")}
-              >
-                <textarea
-                  maxLength={3000}
-                  onChange={(event) => onCvInstructionsChange(event.target.value)}
-                  placeholder={t("e.g. Emphasize my cloud projects, keep it to one page, leave out my first internship…")}
-                  rows={3}
-                  value={cvInstructions}
-                />
-              </FormField>
+            {hasDocuments && !busy && (
+              <button className="button button-outline" onClick={() => onStepChange("review")} type="button">
+                {t("See my documents")} <ArrowRight size={16} />
+              </button>
             )}
-            <div className={"document-toggle" + (includeLetter ? " selected" : "")}>
-              <div className="doc-toggle-icon letter-toggle-icon"><Mail size={18} /></div>
-              <div><strong>{t("Motivation letter")}</strong><small>{letterReady ? t("Drafted from your saved profile") : t("Add a profile summary or experience")}</small></div>
-              <Switch checked={includeLetter} onCheckedChange={onIncludeLetterChange} aria-label={t("Include motivation letter")} />
-            </div>
-            {includeLetter && (
-              <FormField
-                label={t("Your vision for the letter (optional)")}
-                help={t("Leave empty to let the AI decide. It only uses facts from your profile.")}
-              >
-                <textarea
-                  maxLength={3000}
-                  onChange={(event) => onLetterInstructionsChange(event.target.value)}
-                  placeholder={t("e.g. Formal tone, mention my move to Lyon, under 250 words…")}
-                  rows={3}
-                  value={letterInstructions}
-                />
-              </FormField>
-            )}
+            <button className="button button-quiet" onClick={() => onStepChange("offer")} type="button">← {t("Back to the offer")}</button>
           </div>
-
-          <div className="creator-divider" />
-          <div className="creator-step-heading compact">
-            <span>03</span>
-            <div><strong>{t("Set the look")}</strong><small>{t("Change the CV colour and page structure")}</small></div>
-          </div>
-          <div className="style-select-grid">
-            <label className="select-field">
-              <span>{t("Theme")}</span>
-              <Select value={theme} onValueChange={onThemeChange}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="cobalt">{t("Cobalt & ink")}</SelectItem>
-                  <SelectItem value="ocean">{t("Deep ocean")}</SelectItem>
-                  <SelectItem value="plum">{t("Plum & slate")}</SelectItem>
-                  <SelectItem value="forest">{t("Forest")}</SelectItem>
-                  <SelectItem value="mono">{t("Monochrome")}</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-            <label className="select-field">
-              <span>{t("Structure")}</span>
-              <Select value={structure} onValueChange={onStructureChange}>
-                <SelectTrigger><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="single">{t("Single column")}</SelectItem>
-                  <SelectItem value="sidebar">{t("Profile sidebar")}</SelectItem>
-                </SelectContent>
-              </Select>
-            </label>
-          </div>
-          {workspace.importedText && (
-            <label className="check-row imported-text-check">
-              <input checked={includeImportedText} onChange={(event) => onIncludeImportedTextChange(event.currentTarget.checked)} type="checkbox" />
-              <span>{t("Append full extracted CV text")}<small>{t("May repeat details already filed above.")}</small></span>
-            </label>
-          )}
-
-          <button className="button button-primary generate-button" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
-            {busy ? <LoaderCircle className="spin" size={17} /> : <Sparkles size={17} />}
-            {busy ? t("Generating with AI…") : t("Generate selected documents")}
-            {!busy && <ArrowRight size={16} />}
-          </button>
-          <div className="generation-note"><Check size={14} /> {t("AI drafts use only your profile facts and this offer. Review and edit them before sending.")}</div>
         </section>
+      )}
 
-        <section className="preview-column">
-          <div className="preview-topbar">
-            <div><div className="eyebrow">{t("LIVE PREVIEW")}</div><strong>{t("Application documents")}</strong></div>
-            <div className="preview-actions">
-              <button className="button button-outline small-button" disabled={!cvReady} onClick={() => onPrint("cv")} type="button"><Printer size={15} /> {t("CV PDF")}</button>
-              <button
-                className="button button-primary small-button"
-                disabled={!selectedDocs.length || busy || (includeLetter && (!generated || !letterDraft || isLetterOutdated))}
-                onClick={() => onPrint(includeCv && includeLetter ? "both" : includeCv ? "cv" : "letter")}
-                type="button"
-              ><ArrowDownToLine size={15} /> {t("Save PDF")}</button>
+      {step === "review" && (
+        <section className="panel studio-review">
+          {outdatedDocs.length > 0 && (
+            <div className="studio-stale" role="status">
+              <RotateCcw size={15} />
+              <span>{t("Your profile, the offer, or your vision changed since these documents were generated.")}</span>
+              <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}</button>
             </div>
-          </div>
-
-          {includeLetter && isLetterOutdated && (
-            <div className="stale-draft-notice"><RotateCcw size={15} /><span>{t("Your profile or offer changed. Regenerate before saving the letter.")}</span></div>
           )}
-          {isCvOutdated && (
-            <div className="stale-draft-notice"><RotateCcw size={15} /><span>{t("Your profile, the offer, or your CV vision changed since the CV was tailored. Regenerate it to include the changes.")}</span></div>
-          )}
+          {cvNotices.map((notice) => (
+            <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
+              {t("AI could not tailor the CV, so the general CV is shown.")} {t(notice.slice(3))}
+            </GenerationNotice>
+          ))}
+          {letterNotices.map((notice) => (
+            <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
+              {t("AI could not write the letter, so a basic template was prepared instead.")} {t(notice.slice(7))}
+            </GenerationNotice>
+          ))}
 
           <Tabs value={outputTab} onValueChange={(value) => onOutputTabChange(value as OutputTab)} className="preview-tabs">
-            <TabsList className="preview-tabs-list">
-              <TabsTrigger value="match"><Sparkles size={15} /> {t("Match report")}</TabsTrigger>
-              <TabsTrigger value="cv"><FileText size={15} /> {t("CV preview")}</TabsTrigger>
-              <TabsTrigger value="letter"><Mail size={15} /> {t("Motivation letter")}</TabsTrigger>
-            </TabsList>
-            <TabsContent value="match" className="document-preview-wrap">
-              <JobMatchReport
-                report={jobMatch}
-                analyzing={analyzingMatch}
-                error={jobMatchError}
-                outdated={isMatchOutdated}
-                canAnalyze={canAnalyze}
-                hasOffer={Boolean(jobOffer.trim())}
-                onAnalyze={onAnalyzeMatch}
-              />
-            </TabsContent>
-            <TabsContent value="cv" className="document-preview-wrap">
-              <div className="document-actions">
-                <span>
-                  {tailoredCv
-                    ? t("AI-tailored CV for this job. Edit it below before printing.")
-                    : t("General CV from your profile.")}
-                </span>
-                {hasJobTarget && cvReady && (
-                  <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(["cv"])} type="button">
-                    {generating.includes("cv") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
-                    {generating.includes("cv") ? t("Tailoring with AI…") : tailoredCv ? t("Regenerate with AI") : t("Tailor with AI")}
+            <div className="studio-toolbar">
+              <TabsList className="preview-tabs-list studio-tabs">
+                <TabsTrigger value="cv"><FileText size={15} /> {t("CV")}</TabsTrigger>
+                <TabsTrigger value="letter"><Mail size={15} /> {t("Letter")}</TabsTrigger>
+              </TabsList>
+              <div className="studio-toolbar-actions">
+                {outputTab === "cv" && <span className="studio-badge">{tailoredCv ? t("Tailored by AI") : t("General CV")}</span>}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button className="button button-outline small-button" type="button"><LayoutTemplate size={15} /> {t("Appearance")}</button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="studio-appearance">
+                    <label className="select-field">
+                      <span>{t("Theme")}</span>
+                      <Select value={theme} onValueChange={onThemeChange}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="cobalt">{t("Cobalt & ink")}</SelectItem>
+                          <SelectItem value="ocean">{t("Deep ocean")}</SelectItem>
+                          <SelectItem value="plum">{t("Plum & slate")}</SelectItem>
+                          <SelectItem value="forest">{t("Forest")}</SelectItem>
+                          <SelectItem value="mono">{t("Monochrome")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </label>
+                    <label className="select-field">
+                      <span>{t("Structure")}</span>
+                      <Select value={structure} onValueChange={onStructureChange}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="single">{t("Single column")}</SelectItem>
+                          <SelectItem value="sidebar">{t("Profile sidebar")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </label>
+                    {workspace.importedText && (
+                      <label className="check-row imported-text-check">
+                        <input checked={includeImportedText} onChange={(event) => onIncludeImportedTextChange(event.currentTarget.checked)} type="checkbox" />
+                        <span>{t("Append full extracted CV text")}<small>{t("May repeat details already filed above.")}</small></span>
+                      </label>
+                    )}
+                  </PopoverContent>
+                </Popover>
+                {outputTab === "cv" && tailoredCv && (
+                  <button className="button button-outline small-button" onClick={() => setEditorOpen(true)} type="button"><Pencil size={15} /> {t("Edit")}</button>
+                )}
+                {outputTab === "cv" ? (
+                  hasJobTarget && cvReady && (
+                    <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(["cv"])} type="button">
+                      {generating.includes("cv") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+                      {generating.includes("cv") ? t("Tailoring with AI…") : tailoredCv ? t("Regenerate") : t("Tailor with AI")}
+                    </button>
+                  )
+                ) : (
+                  <button className="button button-outline small-button" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])} type="button">
+                    {generating.includes("letter") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
+                    {generating.includes("letter") ? t("Writing with AI…") : generated ? t("Regenerate") : t("Write with AI")}
                   </button>
                 )}
-                {tailoredCv && (
-                  <button className="button button-quiet small-button" disabled={busy} onClick={() => onTailoredCvChange(null)} type="button">
-                    {t("Use general CV")}
-                  </button>
-                )}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <button className="button button-primary small-button" disabled={busy} type="button"><ArrowDownToLine size={15} /> {t("Export PDF")}</button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem disabled={!cvReady} onSelect={() => onPrint("cv")}><FileText size={15} /> {t("CV")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!letterExportable} onSelect={() => onPrint("letter")}><Mail size={15} /> {t("Letter")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!cvReady || !letterExportable} onSelect={() => onPrint("both")}><Printer size={15} /> {t("CV and letter")}</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
-              {cvNotices.map((notice) => (
-                <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
-                  {t("AI could not tailor the CV, so the general CV is shown.")} {t(notice.slice(3))}
-                </GenerationNotice>
-              ))}
-              {tailoredCv && (
-                <TailoredCvEditor
-                  value={tailoredCv}
-                  experiences={workspace.experiences}
-                  skills={workspace.skills}
-                  onChange={onTailoredCvChange}
-                />
-              )}
+            </div>
+            <TabsContent value="cv" className="document-preview-wrap">
               <div className="document-preview-scroll">
                 <ResumeDocument
                   profile={profile}
@@ -3060,18 +3097,7 @@ function CreateDocumentsView({
             <TabsContent value="letter" className="document-preview-wrap">
               {generated ? (
                 <div className="letter-editor">
-                  <div className="document-actions">
-                    <span className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</span>
-                    <button className="button button-outline small-button" type="button" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])}>
-                      {generating.includes("letter") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
-                      {generating.includes("letter") ? t("Writing with AI…") : t("Regenerate with AI")}
-                    </button>
-                  </div>
-                  {letterNotices.map((notice) => (
-                    <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
-                      {t("AI could not write the letter, so a basic template was prepared instead.")} {t(notice.slice(7))}
-                    </GenerationNotice>
-                  ))}
+                  <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
                   <textarea aria-label={t("Edit motivation letter")} onChange={(event) => onLetterChange(event.target.value)} value={letterDraft} />
                 </div>
               ) : (
@@ -3079,18 +3105,38 @@ function CreateDocumentsView({
                   <div className="letter-empty-icon"><Mail size={21} /></div>
                   <h3>{t("Your motivation letter")}</h3>
                   <p>{t("Generate a draft using your profile, job title, company, and the job offer.")}</p>
-                  <div className="letter-empty-lines"><span /><span /><span /><span /></div>
+                  <button className="button button-primary" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])} type="button">
+                    {generating.includes("letter") ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
+                    {generating.includes("letter") ? t("Writing with AI…") : t("Write with AI")}
+                  </button>
                 </div>
               )}
             </TabsContent>
           </Tabs>
-
-          <div className="preview-footer">
-            <span><span className="preview-footer-dot" />{generated ? t("Draft ready to review") : t("Preview updates as you add profile details")}</span>
-            <span>{jobTitle || t("No target role yet")}</span>
+          <div className="studio-actions">
+            <button className="button button-quiet" onClick={() => onStepChange("documents")} type="button">← {t("Back to documents")}</button>
           </div>
         </section>
-      </div>
+      )}
+
+      {/* The tailored CV is edited in a side panel so the preview stays visible. */}
+      <Sheet open={editorOpen && Boolean(tailoredCv)} onOpenChange={setEditorOpen}>
+        <SheetContent className="tailored-sheet w-full sm:max-w-2xl" showCloseButton={false} side="right">
+          <SheetHeader>
+            <SheetTitle>{t("Edit the tailored CV")}</SheetTitle>
+            <SheetDescription>{t("Changes appear in the preview right away.")}</SheetDescription>
+          </SheetHeader>
+          <div className="tailored-sheet-body">
+            {tailoredCv && (
+              <TailoredCvEditor value={tailoredCv} experiences={workspace.experiences} skills={workspace.skills} onChange={onTailoredCvChange} />
+            )}
+          </div>
+          <SheetFooter className="tailored-sheet-footer">
+            <button className="button button-quiet" onClick={() => { onTailoredCvChange(null); setEditorOpen(false); }} type="button">{t("Use general CV")}</button>
+            <button className="button button-primary" onClick={() => setEditorOpen(false)} type="button">{t("Done")}</button>
+          </SheetFooter>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }
@@ -3407,8 +3453,9 @@ function HistoryView({
   );
 }
 
-// Saved job applications: switch between them, start a new one, or delete the open one.
-function ApplicationBar({
+// Document studio header: the application's name (editable, or named by AI),
+// switching and managing applications, and the three steps with their status.
+function StudioHeader({
   applications,
   currentId,
   busy,
@@ -3420,6 +3467,10 @@ function ApplicationBar({
   onOpen,
   onNew,
   onDelete,
+  step,
+  onStepChange,
+  offerStatus,
+  documentsStatus,
 }: {
   applications: ApplicationSummary[];
   currentId: string;
@@ -3433,58 +3484,92 @@ function ApplicationBar({
   onOpen: (id: string) => void;
   onNew: () => void;
   onDelete: () => void;
+  step: StudioStep;
+  onStepChange: (step: StudioStep) => void;
+  /** Short result per step, e.g. "72/100" or "CV · Letter"; empty while not done. */
+  offerStatus: string;
+  documentsStatus: string;
 }) {
   const { t, locale } = usePreferences();
   const isSaved = applications.some((item) => item.id === currentId);
+  const others = applications.filter((item) => item.id !== currentId);
   const label = (item: ApplicationSummary) => {
     const title = applicationLabel(item) || t("Untitled application");
     const date = item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(locale === "fr" ? "fr-FR" : "en-GB") : "";
     return date ? `${title} · ${date}` : title;
   };
+  const steps: Array<{ id: StudioStep; label: string; status: string }> = [
+    { id: "offer", label: "Offer", status: offerStatus },
+    { id: "documents", label: "Documents", status: documentsStatus },
+    { id: "review", label: "Review and export", status: "" },
+  ];
   return (
-    <section className="application-bar panel" aria-label={t("Applications")}>
-      <label className="application-picker">
-        <span className="field-label">{t("Application")}</span>
-        <select disabled={busy} onChange={(event) => onOpen(event.target.value)} value={currentId}>
-          {!isSaved && <option value={currentId}>{t("New application")}</option>}
-          {applications.map((item) => (
-            <option key={item.id} value={item.id}>{label(item)}</option>
-          ))}
-        </select>
-      </label>
-      <label className="application-picker application-name">
-        <span className="field-label">{t("Application name")}</span>
-        <span className="application-name-row">
+    <section className="panel studio-header" aria-label={t("Applications")}>
+      <div className="studio-header-top">
+        <label className="studio-name">
+          <span className="visually-hidden">{t("Application name")}</span>
           <input
             maxLength={MAX_APPLICATION_NAME}
             onChange={(event) => onNameChange(event.target.value)}
             placeholder={fallbackName || t("Untitled application")}
             value={name}
           />
-          <button
-            aria-label={t("Name with AI")}
-            className="button button-outline small-button"
-            disabled={naming}
-            onClick={onSuggestName}
-            title={t("Name with AI")}
-            type="button"
-          >
-            {naming ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
-            <span className="application-name-ai">{t("Name with AI")}</span>
-          </button>
-        </span>
-      </label>
-      <div className="application-actions">
-        <button className="button button-outline small-button" disabled={busy} onClick={onNew} type="button">
-          <Plus size={15} /> {t("New application")}
+        </label>
+        <button
+          aria-label={t("Name with AI")}
+          className="mini-icon-button studio-name-ai"
+          disabled={naming}
+          onClick={onSuggestName}
+          title={t("Name with AI")}
+          type="button"
+        >
+          {naming ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
         </button>
-        <button className="button button-quiet small-button" disabled={busy || !isSaved} onClick={onDelete} type="button">
-          <X size={15} /> {t("Delete")}
-        </button>
+        <div className="studio-header-menus">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button className="button button-outline small-button" disabled={busy || others.length === 0} type="button">
+                {t("Switch application")} <ChevronRight className="studio-chevron" size={14} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="studio-menu">
+              {others.map((item) => (
+                <DropdownMenuItem key={item.id} onSelect={() => onOpen(item.id)}>{label(item)}</DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button aria-label={t("More actions")} className="button button-outline small-button" disabled={busy} title={t("More actions")} type="button">⋯</button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={onNew}><Plus size={15} /> {t("New application")}</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled={!isSaved} onSelect={onDelete} variant="destructive"><X size={15} /> {t("Delete this application")}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
-      <small className="application-hint">
-        {t("Each application keeps its job offer, your vision, the tailored CV, the letter, and the match report.")}
-      </small>
+      <ol className="studio-steps">
+        {steps.map((item, index) => {
+          const done = Boolean(item.status);
+          const current = step === item.id;
+          return (
+            <li key={item.id}>
+              <button
+                aria-current={current ? "step" : undefined}
+                className={"studio-step-button" + (current ? " current" : "") + (done ? " done" : "")}
+                onClick={() => onStepChange(item.id)}
+                type="button"
+              >
+                <span className="studio-step-dot">{done && !current ? <Check size={13} /> : index + 1}</span>
+                <span className="studio-step-label">{t(item.label)}</span>
+                {item.status && <span className="studio-step-status">{item.status}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }
@@ -3703,8 +3788,7 @@ function TailoredCvEditor({
   }
 
   return (
-    <details className="tailored-editor" open>
-      <summary><Pencil size={14} /> {t("Edit the tailored CV")}</summary>
+    <div className="tailored-editor">
       <div className="tailored-editor-body">
         <FormField label={t("Professional title")}>
           <input onChange={(event) => onChange({ ...value, title: event.target.value })} value={value.title} />
@@ -3768,7 +3852,7 @@ function TailoredCvEditor({
           </div>
         )}
       </div>
-    </details>
+    </div>
   );
 }
 
