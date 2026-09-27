@@ -6,6 +6,8 @@ import { APPLICATION_COLUMNS, applicationFromRow, summaryFromRow, type Applicati
 import { HISTORY_SUMMARY_COLUMNS, historySummaryFromRow, type HistorySummary } from "./history";
 
 // The most recent history entries (newest first); details load on demand.
+// History is secondary: if it cannot load (e.g. its migration is not applied
+// yet), the workspace still opens with an empty history instead of failing.
 export async function loadHistory(supabase: SupabaseClient, userId: string): Promise<HistorySummary[]> {
   const { data, error } = await supabase
     .from("application_events")
@@ -13,7 +15,10 @@ export async function loadHistory(supabase: SupabaseClient, userId: string): Pro
     .eq("user_id", userId)
     .order("created_at", { ascending: false })
     .limit(500);
-  if (error) throw new Error(`History could not be loaded (${error.code ?? "unknown"}).`);
+  if (error) {
+    console.error(`History could not be loaded (${error.code ?? "unknown"}).`);
+    return [];
+  }
   return (data ?? []).flatMap((row) => historySummaryFromRow(row) ?? []);
 }
 
