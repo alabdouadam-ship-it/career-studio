@@ -3,7 +3,7 @@ import { redirect } from "next/navigation";
 import { emptyApplication } from "@/lib/career/applications";
 import CareerWorkspace from "@/components/career-workspace";
 import { accountFromClaims } from "@/lib/account";
-import { loadApplications, loadCareerData } from "@/lib/career/server";
+import { loadApplications, loadCareerData, loadHistory } from "@/lib/career/server";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 
@@ -17,9 +17,10 @@ export default async function Home() {
   // Name, email, and picture come from the verified session token (Google via Supabase).
   const account = accountFromClaims(data.claims);
   // Career data lives in Supabase; a new account's profile starts with the Google name and email.
-  const [career, applications] = await Promise.all([
+  const [career, applications, history] = await Promise.all([
     loadCareerData(supabase, data.claims.sub, { name: account.fullName, email: account.email }),
     loadApplications(supabase, data.claims.sub),
+    loadHistory(supabase, data.claims.sub),
   ]);
   return (
     <CareerWorkspace
@@ -27,6 +28,7 @@ export default async function Home() {
       account={account}
       initialData={career}
       initialApplications={applications.summaries}
+      initialHistory={history}
       // Without saved applications, a new one starts; it is stored once it has content.
       initialApplication={applications.latest ?? emptyApplication(randomUUID())}
     />

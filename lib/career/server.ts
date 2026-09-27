@@ -3,6 +3,19 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { careerDataFromRows } from "./rows";
 import type { CareerData } from "./types";
 import { APPLICATION_COLUMNS, applicationFromRow, summaryFromRow, type Application, type ApplicationSummary } from "./applications";
+import { HISTORY_SUMMARY_COLUMNS, historySummaryFromRow, type HistorySummary } from "./history";
+
+// The most recent history entries (newest first); details load on demand.
+export async function loadHistory(supabase: SupabaseClient, userId: string): Promise<HistorySummary[]> {
+  const { data, error } = await supabase
+    .from("application_events")
+    .select(HISTORY_SUMMARY_COLUMNS)
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(500);
+  if (error) throw new Error(`History could not be loaded (${error.code ?? "unknown"}).`);
+  return (data ?? []).flatMap((row) => historySummaryFromRow(row) ?? []);
+}
 
 // Lists the user's applications (newest first) and loads the most recent one,
 // so the document studio reopens where the user left off.

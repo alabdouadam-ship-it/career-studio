@@ -22,6 +22,7 @@ import {
   GraduationCap,
   House,
   Heart,
+  History as HistoryIcon,
   LayoutTemplate,
   Link as LinkIcon,
   LoaderCircle,
@@ -85,6 +86,8 @@ import {
 import { fingerprint, newId } from "@/lib/career/ids";
 import { CV_STRUCTURES, CV_THEMES, emptyApplication, hasApplicationContent, type Application, type ApplicationSummary } from "@/lib/career/applications";
 import { deleteApplication, loadApplication, saveApplication } from "@/app/actions/applications";
+import { deleteHistoryEntry, loadHistoryEntry, recordHistory } from "@/app/actions/history";
+import { historySummaryOf, type HistoryEntry, type HistoryInput, type HistoryKind, type HistorySummary } from "@/lib/career/history";
 import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertInList } from "@/lib/career/changes";
 import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
 import { useCareerSync } from "@/hooks/use-career-sync";
@@ -98,6 +101,7 @@ type ViewKey =
   | "credentials"
   | "hobbies"
   | "create"
+  | "history"
   | "settings";
 
 type RecordSection = "experience" | "education" | "skill" | "credential" | "hobby";
@@ -139,6 +143,7 @@ const NAV_ITEMS = [
   { id: "credentials", label: "Certificates", icon: Award },
   { id: "hobbies", label: "Hobbies & interests", icon: Heart },
   { id: "create", label: "Create documents", icon: FileText },
+  { id: "history", label: "History", icon: HistoryIcon },
 ] as const;
 
 const STOP_WORDS = new Set(
@@ -579,6 +584,7 @@ function sectionLabel(view: ViewKey) {
     credentials: "Certificates & diplomas",
     hobbies: "Hobbies & interests",
     create: "Create documents",
+    history: "History",
     settings: "Settings & privacy",
   };
   return labels[view];
@@ -686,10 +692,16 @@ function makeLetter(
     .join("\n");
 }
 
-// Application saves and deletions share one queue so they reach the database in order.
-type ApplicationOperation = { kind: "save"; app: Application } | { kind: "delete"; id: string };
+// Application saves, deletions, and history entries share one queue so they
+// reach the database in order (an entry needs its application to exist).
+type ApplicationOperation =
+  | { kind: "save"; app: Application }
+  | { kind: "delete"; id: string }
+  | { kind: "history"; app: Application; entry: HistoryInput };
 function sendApplicationOperation(operation: ApplicationOperation) {
-  return operation.kind === "save" ? saveApplication(operation.app) : deleteApplication(operation.id);
+  if (operation.kind === "save") return saveApplication(operation.app);
+  if (operation.kind === "delete") return deleteApplication(operation.id);
+  return recordHistory({ application: operation.app, entry: operation.entry });
 }
 
 export default function CareerWorkspace({
@@ -697,11 +709,13 @@ export default function CareerWorkspace({
   initialData,
   initialApplications,
   initialApplication,
+  initialHistory,
 }: {
   account: AccountIdentity;
   initialData: CareerData;
   initialApplications: ApplicationSummary[];
   initialApplication: Application;
+  initialHistory: HistorySummary[];
 }) {
   const { t, locale } = usePreferences();
   const [view, setView] = useState<ViewKey>("overview");
@@ -762,6 +776,8 @@ export default function CareerWorkspace({
     applicationSync.retry();
   };
   const [switchingApplication, setSwitchingApplication] = useState(false);
+  // Dated record of match analyses, tailored CVs, and letters (newest first).
+  const [history, setHistory] = useState(initialHistory);
   const [printMode, setPrintMode] = useState<PrintMode>("both");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
@@ -823,6 +839,28 @@ export default function CareerWorkspace({
     ? [{ id: applicationId, jobTitle, company, updatedAt: "" }, ...applications.filter((item) => item.id !== applicationId)]
     : applications.filter((item) => item.id !== applicationId);
 
+  // Adds a dated history line for a result, saved with the application it belongs to.
+  // `app` is the application as it was when the work started, plus the new result.
+  function recordHistoryEntry(app: Application, entry: HistoryInput) {
+    setHistory((current) => [historySummaryOf(entry, app, new Date().toISOString()), ...current]);
+    applicationSync.save({ kind: "history", app, entry });
+  }
+
+  async function removeHistoryEntry(id: string) {
+    if (!window.confirm(t("Delete this history entry?"))) return;
+    const result = await deleteHistoryEntry(id);
+    if (!result.ok) {
+      window.alert(t(result.error));
+      return;
+    }
+    setHistory((current) => current.filter((item) => item.id !== id));
+  }
+
+  async function openHistoryApplication(applicationId: string) {
+    setView("create");
+    if (applicationId !== currentApplication.id) await openApplication(applicationId);
+  }
+
   function showApplication(app: Application) {
     skipApplicationSave.current = app.id;
     setApplicationId(app.id);
@@ -877,12 +915,14 @@ export default function CareerWorkspace({
   }
 
   function removeCurrentApplication() {
-    if (!window.confirm(t("Delete this application, its documents, and its match report?"))) return;
+    if (!window.confirm(t("Delete this application, its documents, its match report, and its history?"))) return;
     const id = applicationId;
     applicationSync.cancel("application:" + id);
     // Deleting an application that was never stored is a harmless no-op.
     applicationSync.save({ kind: "delete", id });
     setApplications((list) => list.filter((item) => item.id !== id));
+    // The database removes the application's history entries with it.
+    setHistory((list) => list.filter((item) => item.applicationId !== id));
     showApplication(emptyApplication(newId()));
   }
 
@@ -891,6 +931,7 @@ export default function CareerWorkspace({
   async function analyzeMatch() {
     if (analyzingMatch || !jobOffer.trim()) return;
     const startKey = matchKey;
+    const startApplication = currentApplication;
     setAnalyzingMatch(true);
     setJobMatchError("");
     try {
@@ -899,8 +940,13 @@ export default function CareerWorkspace({
         context: JSON.stringify({ ...careerFacts(workspace), jobTitle, company, jobOffer }),
         language: locale,
       });
-      setJobMatch(jobMatchSchema.parse(JSON.parse(result.text)));
+      const report = jobMatchSchema.parse(JSON.parse(result.text));
+      setJobMatch(report);
       setJobMatchSnapshot(startKey);
+      recordHistoryEntry(
+        { ...startApplication, matchReport: report, matchKey: startKey },
+        { id: newId(), kind: "match_report", report },
+      );
     } catch (error) {
       setJobMatchError(error instanceof Error ? error.message : "AI could not complete this request. Please try again.");
     } finally {
@@ -1149,6 +1195,8 @@ export default function CareerWorkspace({
     if (replacing && !window.confirm(t("Replace your current draft with a new one? Your edits will be lost."))) return;
     const startCvKey = cvKey;
     const startLetterKey = letterKey;
+    // The application as it was when generation started, updated with each result for the history.
+    let application = currentApplication;
     const facts = careerFacts(workspace);
     const job = { jobTitle, company, jobOffer };
     const tailorCv = docs.includes("cv") && Boolean(jobTitle.trim() || jobOffer.trim());
@@ -1181,15 +1229,23 @@ export default function CareerWorkspace({
       }
       setTailoredCv(next);
       setCvSnapshot(startCvKey);
+      application = { ...application, tailoredCv: next, tailoredCvKey: startCvKey };
+      if (next) recordHistoryEntry(application, { id: newId(), kind: "tailored_cv", cv: next });
     }
     if (docs.includes("letter")) {
+      let text: string;
+      let method: "ai" | "template" = "ai";
       if (letterResult.status === "fulfilled" && letterResult.value) {
-        setLetterDraft(letterResult.value.text);
+        text = letterResult.value.text;
       } else {
         if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
-        setLetterDraft(makeLetter(workspace.profile, workspace.experiences, workspace.skills, jobTitle, company, jobOffer, locale));
+        text = makeLetter(workspace.profile, workspace.experiences, workspace.skills, jobTitle, company, jobOffer, locale);
+        method = "template";
       }
+      setLetterDraft(text);
       setLetterSnapshot(startLetterKey);
+      application = { ...application, letterText: text.slice(0, 30000), letterGenerated: true, letterKey: startLetterKey };
+      recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: text.slice(0, 30000) });
     }
     setGenerationNotices((current) => [...current, ...notices]);
     setGenerated(true);
@@ -1227,6 +1283,7 @@ export default function CareerWorkspace({
     setWorkspace(EMPTY_DATA);
     applicationSync.reset();
     setApplications([]);
+    setHistory([]);
     showApplication(emptyApplication(newId()));
   }
 
@@ -1644,6 +1701,16 @@ export default function CareerWorkspace({
                 onPrint={printDocuments}
               />
               </>
+            )}
+
+            {view === "history" && (
+              <HistoryView
+                entries={history}
+                experiences={workspace.experiences}
+                onOpenApplication={openHistoryApplication}
+                onDelete={removeHistoryEntry}
+                onCreate={() => setView("create")}
+              />
             )}
 
             {view === "settings" && (
@@ -2957,6 +3024,171 @@ function CreateDocumentsView({
   );
 }
 
+const HISTORY_LABELS: Record<HistoryKind, string> = {
+  match_report: "Match analysis",
+  tailored_cv: "Tailored CV",
+  letter: "Motivation letter",
+};
+
+function formatDateTime(value: string, locale: Locale) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString(locale === "fr" ? "fr-FR" : "en-GB", { dateStyle: "medium", timeStyle: "short" });
+}
+
+// Dated list of every match analysis, tailored CV, and letter, with filters.
+// Selecting a line shows the offer and the result as they were at that time.
+function HistoryView({
+  entries,
+  experiences,
+  onOpenApplication,
+  onDelete,
+  onCreate,
+}: {
+  entries: HistorySummary[];
+  experiences: Experience[];
+  onOpenApplication: (applicationId: string) => void;
+  onDelete: (id: string) => void;
+  onCreate: () => void;
+}) {
+  const { t, locale } = usePreferences();
+  const [kind, setKind] = useState<HistoryKind | "all">("all");
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<HistoryEntry | null>(null);
+  const [loadingId, setLoadingId] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const search = query.trim().toLocaleLowerCase();
+  const visible = entries.filter((entry) =>
+    (kind === "all" || entry.kind === kind) &&
+    (!search || [entry.jobTitle, entry.company].join(" ").toLocaleLowerCase().includes(search)),
+  );
+  const roles = new Map(experiences.map((item) => [item.id, [item.role, item.company].filter(Boolean).join(" · ")]));
+
+  async function open(id: string) {
+    setLoadingId(id);
+    setLoadError("");
+    const entry = await loadHistoryEntry(id).catch(() => null);
+    setLoadingId("");
+    if (entry) setSelected(entry);
+    else setLoadError("This history entry could not be opened.");
+  }
+
+  return (
+    <div className="view-stack">
+      <PageHeading
+        eyebrow={t("YOUR WORK")}
+        title={t("History")}
+        description={t("Every match analysis, tailored CV, and motivation letter, with its date and the offer it was made for.")}
+      />
+      <section className="panel history-panel">
+        <div className="history-filters">
+          <label className="application-picker">
+            <span className="field-label">{t("Type")}</span>
+            <select onChange={(event) => setKind(event.target.value as HistoryKind | "all")} value={kind}>
+              <option value="all">{t("All")}</option>
+              {(Object.keys(HISTORY_LABELS) as HistoryKind[]).map((value) => (
+                <option key={value} value={value}>{t(HISTORY_LABELS[value])}</option>
+              ))}
+            </select>
+          </label>
+          <label className="application-picker">
+            <span className="field-label">{t("Search")}</span>
+            <input onChange={(event) => setQuery(event.target.value)} placeholder={t("Job title or company")} type="search" value={query} />
+          </label>
+        </div>
+        {loadError && <p className="inline-error" role="alert">{t(loadError)}</p>}
+        {visible.length ? (
+          <ul className="history-list">
+            {visible.map((entry) => (
+              <li className="history-item" key={entry.id}>
+                <button className="history-open" disabled={loadingId === entry.id} onClick={() => open(entry.id)} type="button">
+                  <span className={"history-kind history-kind-" + entry.kind}>
+                    {entry.kind === "match_report" ? <Sparkles size={15} /> : entry.kind === "tailored_cv" ? <FileText size={15} /> : <Mail size={15} />}
+                    {t(HISTORY_LABELS[entry.kind])}
+                  </span>
+                  <span className="history-job">
+                    <strong>{entry.jobTitle || t("Untitled application")}</strong>
+                    {entry.company && <span>{entry.company}</span>}
+                  </span>
+                  <span className="history-result">
+                    {entry.kind === "match_report" && entry.score !== null && (
+                      <span className={"history-score match-" + matchBand(entry.score)}>{entry.score}/100</span>
+                    )}
+                    {entry.verdict && <VerdictBadge verdict={entry.verdict} />}
+                    {entry.method === "template" && <span className="history-note">{t("Basic template (AI unavailable)")}</span>}
+                  </span>
+                  <time className="history-date" dateTime={entry.createdAt}>{formatDateTime(entry.createdAt, locale)}</time>
+                  {loadingId === entry.id ? <LoaderCircle className="spin" size={16} /> : <ChevronRight size={16} />}
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <EmptyState
+            icon={<HistoryIcon size={21} />}
+            title={entries.length ? t("No entry matches these filters") : t("No history yet")}
+            detail={t("Analyze a job offer or generate a CV or letter in Create documents; each result is recorded here.")}
+            action={entries.length ? t("Clear filters") : t("Open document studio")}
+            onAction={entries.length ? () => { setKind("all"); setQuery(""); } : onCreate}
+          />
+        )}
+      </section>
+
+      <Dialog open={Boolean(selected)} onOpenChange={(open) => !open && setSelected(null)}>
+        <DialogContent className="import-dialog history-dialog" closeLabel={t("Close")}>
+          {selected && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{t(HISTORY_LABELS[selected.kind])} · {selected.jobTitle || t("Untitled application")}</DialogTitle>
+                <DialogDescription>
+                  {[selected.company, formatDateTime(selected.createdAt, locale)].filter(Boolean).join(" · ")}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="history-detail">
+                {selected.kind === "match_report" && (
+                  selected.matchReport
+                    ? <JobMatchReport report={selected.matchReport} analyzing={false} error="" outdated={false} canAnalyze={false} hasOffer onAnalyze={() => {}} readOnly />
+                    : <p>{t("This result could not be displayed.")}</p>
+                )}
+                {selected.kind === "tailored_cv" && (
+                  selected.tailoredCv ? (
+                    <div className="history-cv">
+                      <strong>{selected.tailoredCv.title}</strong>
+                      {selected.tailoredCv.summary && <p>{selected.tailoredCv.summary}</p>}
+                      {selected.tailoredCv.experiences.map((item) => (
+                        <section key={item.id}>
+                          <h4>{roles.get(item.id) || t("Experience no longer in your profile")}</h4>
+                          <p>{item.description}</p>
+                        </section>
+                      ))}
+                      {selected.tailoredCv.skills.length > 0 && <p><strong>{t("Skills")}: </strong>{selected.tailoredCv.skills.join(" · ")}</p>}
+                    </div>
+                  ) : <p>{t("This result could not be displayed.")}</p>
+                )}
+                {selected.kind === "letter" && <pre className="history-letter">{selected.letterText}</pre>}
+                {selected.jobOffer && (
+                  <details className="source-text">
+                    <summary>{t("Job offer at that time")}</summary>
+                    <pre>{selected.jobOffer}</pre>
+                  </details>
+                )}
+              </div>
+              <DialogFooter className="form-actions">
+                <button className="button button-quiet" onClick={() => { const id = selected.id; setSelected(null); onDelete(id); }} type="button">
+                  <X size={15} /> {t("Delete entry")}
+                </button>
+                <button className="button button-primary" onClick={() => { const id = selected.applicationId; setSelected(null); onOpenApplication(id); }} type="button">
+                  {t("Open the application")} <ArrowRight size={15} />
+                </button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
 // Saved job applications: switch between them, start a new one, or delete the open one.
 function ApplicationBar({
   applications,
@@ -3077,6 +3309,7 @@ function JobMatchReport({
   canAnalyze,
   hasOffer,
   onAnalyze,
+  readOnly,
 }: {
   report: JobMatch | null;
   analyzing: boolean;
@@ -3085,9 +3318,11 @@ function JobMatchReport({
   canAnalyze: boolean;
   hasOffer: boolean;
   onAnalyze: () => void;
+  /** History view: shows a saved report without the analyze action. */
+  readOnly?: boolean;
 }) {
   const { t } = usePreferences();
-  const analyzeButton = (
+  const analyzeButton = readOnly ? null : (
     <button className="button button-primary small-button" disabled={!canAnalyze} onClick={onAnalyze} type="button">
       {analyzing ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
       {analyzing ? t("Analyzing with AI…") : report ? t("Analyze again") : t("Analyze my match")}

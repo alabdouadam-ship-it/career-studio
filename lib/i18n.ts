@@ -72,7 +72,6 @@ export const french: Record<string, string> = {
   "Your application could not be saved. Please try again.": "Votre candidature n’a pas pu être enregistrée. Réessayez.",
   "The application could not be deleted. Please try again.": "La candidature n’a pas pu être supprimée. Réessayez.",
   "This application could not be opened.": "Impossible d’ouvrir cette candidature.",
-  "Delete this application, its documents, and its match report?": "Supprimer cette candidature, ses documents et son rapport d’adéquation ?",
   "This skill is already in your profile.": "Cette compétence figure déjà dans votre profil.",
   "Delete all your career data and applications? This cannot be undone.": "Supprimer toutes vos données professionnelles et vos candidatures ? Cette action est irréversible.",
   "Cloud workspace": "Espace en ligne", "Saved to your account": "Enregistré dans votre compte",
@@ -98,6 +97,18 @@ export const french: Record<string, string> = {
   "Your career data could not be loaded.": "Vos données professionnelles n’ont pas pu être chargées.",
   "Check your connection and try again. Nothing was deleted.": "Vérifiez votre connexion et réessayez. Aucune donnée n’a été supprimée.",
   "Try again": "Réessayer le chargement",
+  "History": "Historique", "YOUR WORK": "VOTRE ACTIVITÉ",
+  "Every match analysis, tailored CV, and motivation letter, with its date and the offer it was made for.": "Chaque analyse d’adéquation, CV adapté et lettre de motivation, avec sa date et l’offre concernée.",
+  "All": "Tout", "Search": "Rechercher", "Job title or company": "Poste ou entreprise", "Match analysis": "Analyse d’adéquation",
+  "Basic template (AI unavailable)": "Modèle simple (IA indisponible)", "No entry matches these filters": "Aucune entrée ne correspond à ces filtres",
+  "No history yet": "Aucun historique pour le moment", "Clear filters": "Effacer les filtres",
+  "Analyze a job offer or generate a CV or letter in Create documents; each result is recorded here.": "Analysez une offre ou générez un CV ou une lettre dans Créer des documents : chaque résultat est enregistré ici.",
+  "This result could not be displayed.": "Ce résultat ne peut pas être affiché.", "Experience no longer in your profile": "Expérience retirée de votre profil",
+  "Job offer at that time": "Offre à ce moment-là", "Delete entry": "Supprimer l’entrée", "Open the application": "Ouvrir la candidature",
+  "Delete this history entry?": "Supprimer cette entrée de l’historique ?", "This history entry could not be opened.": "Impossible d’ouvrir cette entrée de l’historique.",
+  "Delete this application, its documents, its match report, and its history?": "Supprimer cette candidature, ses documents, son rapport d’adéquation et son historique ?",
+  "The history entry could not be saved. Please try again.": "L’entrée de l’historique n’a pas pu être enregistrée. Réessayez.",
+  "The history entry could not be deleted. Please try again.": "L’entrée de l’historique n’a pas pu être supprimée. Réessayez.",
   "experience": "expérience", "education": "formation", "skill": "compétence", "credential": "certification"
 };
 
