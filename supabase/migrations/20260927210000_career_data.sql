@@ -130,12 +130,14 @@ create table public.credentials (
 );
 create index credentials_user_position_idx on public.credentials (user_id, position);
 
--- Interests, hobbies, and habits.
-create table public.interests (
+-- Hobbies, interests, and habits.
+create table public.hobbies (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  kind text not null default 'interest' check (kind in ('interest', 'hobby', 'habit')),
+  kind text not null default 'hobby' check (kind in ('interest', 'hobby', 'habit')),
   name text not null check (char_length(btrim(name)) between 1 and 200),
+  details text not null default '' check (char_length(details) <= 2000),
+  show_on_cv boolean not null default false,
   notes text not null default '' check (char_length(notes) <= 4000),
   position integer not null default 0,
   source_import_id uuid,
@@ -143,7 +145,7 @@ create table public.interests (
   updated_at timestamptz not null default now(),
   foreign key (source_import_id, user_id) references public.cv_imports (id, user_id) on delete set null (source_import_id)
 );
-create index interests_user_position_idx on public.interests (user_id, position);
+create index hobbies_user_position_idx on public.hobbies (user_id, position);
 
 -- One row per job application: target, owner instructions, generated
 -- documents, and the AI match report. *_key columns fingerprint the inputs a
@@ -178,7 +180,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['career_profiles', 'experiences', 'education', 'skills', 'credentials', 'interests', 'applications'] loop
+  foreach t in array array['career_profiles', 'experiences', 'education', 'skills', 'credentials', 'hobbies', 'applications'] loop
     execute format(
       'create trigger %I before update on public.%I for each row execute function public.set_updated_at()',
       t || '_set_updated_at', t
@@ -192,7 +194,7 @@ do $$
 declare
   t text;
 begin
-  foreach t in array array['cv_imports', 'career_profiles', 'experiences', 'education', 'skills', 'experience_skills', 'credentials', 'interests', 'applications'] loop
+  foreach t in array array['cv_imports', 'career_profiles', 'experiences', 'education', 'skills', 'experience_skills', 'credentials', 'hobbies', 'applications'] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on table public.%I from anon', t);
     execute format('grant select, insert, update, delete on table public.%I to authenticated', t);
@@ -285,13 +287,15 @@ begin
     notes = excluded.notes, position = excluded.position
   where c.user_id = uid;
 
-  insert into public.interests as i (id, user_id, kind, name, notes, position, source_import_id)
-  select r.id, uid, coalesce(r.kind, 'interest'), btrim(r.name), coalesce(r.notes, ''), coalesce(r.position, 0), r.source_import_id
-  from jsonb_to_recordset(coalesce(payload -> 'interests', '[]'::jsonb))
-    as r(id uuid, kind text, name text, notes text, position integer, source_import_id uuid)
+  insert into public.hobbies as h (id, user_id, kind, name, details, show_on_cv, notes, position, source_import_id)
+  select r.id, uid, coalesce(r.kind, 'hobby'), btrim(r.name), coalesce(r.details, ''), coalesce(r.show_on_cv, false),
+    coalesce(r.notes, ''), coalesce(r.position, 0), r.source_import_id
+  from jsonb_to_recordset(coalesce(payload -> 'hobbies', '[]'::jsonb))
+    as r(id uuid, kind text, name text, details text, show_on_cv boolean, notes text, position integer, source_import_id uuid)
   on conflict (id) do update set
-    kind = excluded.kind, name = excluded.name, notes = excluded.notes, position = excluded.position
-  where i.user_id = uid;
+    kind = excluded.kind, name = excluded.name, details = excluded.details, show_on_cv = excluded.show_on_cv,
+    notes = excluded.notes, position = excluded.position
+  where h.user_id = uid;
 
   -- Replace the skill links of each listed experience.
   delete from public.experience_skills es
@@ -312,8 +316,8 @@ begin
     and id = any (array(select jsonb_array_elements_text(coalesce(payload #> '{deletes,skills}', '[]'::jsonb))::uuid));
   delete from public.credentials where user_id = uid
     and id = any (array(select jsonb_array_elements_text(coalesce(payload #> '{deletes,credentials}', '[]'::jsonb))::uuid));
-  delete from public.interests where user_id = uid
-    and id = any (array(select jsonb_array_elements_text(coalesce(payload #> '{deletes,interests}', '[]'::jsonb))::uuid));
+  delete from public.hobbies where user_id = uid
+    and id = any (array(select jsonb_array_elements_text(coalesce(payload #> '{deletes,hobbies}', '[]'::jsonb))::uuid));
 end;
 $$;
 
@@ -337,7 +341,7 @@ begin
   delete from public.education where user_id = uid;
   delete from public.skills where user_id = uid;
   delete from public.credentials where user_id = uid;
-  delete from public.interests where user_id = uid;
+  delete from public.hobbies where user_id = uid;
   delete from public.cv_imports where user_id = uid;
   update public.career_profiles set
     name = '', title = '', email = '', phone = '', location = '', website = '', linkedin = '', summary = ''

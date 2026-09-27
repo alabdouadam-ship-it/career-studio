@@ -69,70 +69,23 @@ import { extractDocumentText } from "@/lib/document-text";
 import { accountInitials, type AccountIdentity } from "@/lib/account";
 import Image from "next/image";
 import { savedCount, type Locale } from "@/lib/i18n";
-import { addExperienceSkills, parseExperienceSkills } from "@/lib/experience-skills";
-
-type Profile = {
-  name: string;
-  title: string;
-  email: string;
-  phone: string;
-  location: string;
-  website: string;
-  linkedin: string;
-  summary: string;
-};
-
-type Experience = {
-  id: string;
-  role: string;
-  company: string;
-  location: string;
-  startDate: string;
-  endDate: string;
-  current: boolean;
-  description: string;
-  skills?: string[];
-};
-
-type Education = {
-  id: string;
-  qualification: string;
-  institution: string;
-  location: string;
-  startDate: string;
-  endDate: string;
-  details: string;
-};
-
-type Skill = {
-  id: string;
-  name: string;
-  category: string;
-};
-
-type Credential = {
-  id: string;
-  name: string;
-  issuer: string;
-  type: string;
-  issueDate: string;
-  expiryDate: string;
-  credentialId: string;
-  url: string;
-};
-
-type Hobby = { id: string; name: string; details: string; showOnCv: boolean };
-
-type CareerData = {
-  profile: Profile;
-  experiences: Experience[];
-  education: Education[];
-  skills: Skill[];
-  credentials: Credential[];
-  hobbies: Hobby[];
-  importedText: string;
-  importedFileName: string;
-};
+import { parseExperienceSkills } from "@/lib/experience-skills";
+import {
+  EMPTY_DATA,
+  EMPTY_PROFILE,
+  type CareerChanges,
+  type CareerData,
+  type Credential,
+  type Education,
+  type Experience,
+  type Hobby,
+  type Profile,
+  type Skill,
+} from "@/lib/career/types";
+import { newId } from "@/lib/career/ids";
+import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertInList } from "@/lib/career/changes";
+import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
+import { useCareerSync } from "@/hooks/use-career-sync";
 
 type ViewKey =
   | "overview"
@@ -165,35 +118,15 @@ type ImportedDraft = {
   education: Education[];
   skills: Skill[];
   credentials: Credential[];
+  hobbies: Hobby[];
+  /** CV text the AI could not attach to any record. */
+  unassignedText: string;
 };
 
 type GeneratedDoc = "cv" | "letter";
 
-const STORAGE_KEY = "career-studio-workspace-v1";
 // Keeps the extraction request within the AI endpoint's context limit.
 const AI_IMPORT_LIMIT = 55000;
-
-const EMPTY_PROFILE: Profile = {
-  name: "",
-  title: "",
-  email: "",
-  phone: "",
-  location: "",
-  website: "",
-  linkedin: "",
-  summary: "",
-};
-
-const EMPTY_DATA: CareerData = {
-  profile: EMPTY_PROFILE,
-  experiences: [],
-  education: [],
-  skills: [],
-  credentials: [],
-  hobbies: [],
-  importedText: "",
-  importedFileName: "",
-};
 
 const NAV_ITEMS = [
   { id: "overview", label: "Overview", icon: House },
@@ -328,35 +261,6 @@ const SECTION_HEADING_PATTERNS: Array<[string, RegExp]> = [
   ["languages", /^(languages|langues)$/i],
   ["projects", /^(projects|selected projects|projets)$/i],
 ];
-
-function newId() {
-  return globalThis.crypto?.randomUUID?.() ?? String(Date.now() + Math.random());
-}
-
-function normalizeWorkspace(value: unknown): CareerData {
-  if (!value || typeof value !== "object") return EMPTY_DATA;
-  const raw = value as Partial<CareerData>;
-  const profile =
-    raw.profile && typeof raw.profile === "object" ? raw.profile : {};
-  return {
-    profile: { ...EMPTY_PROFILE, ...profile },
-    experiences: Array.isArray(raw.experiences)
-      ? raw.experiences.map((item) => ({ ...item, skills: parseExperienceSkills(item.skills) }))
-      : [],
-    education: Array.isArray(raw.education) ? raw.education : [],
-    skills: Array.isArray(raw.skills) ? raw.skills : [],
-    credentials: Array.isArray(raw.credentials) ? raw.credentials : [],
-    hobbies: Array.isArray(raw.hobbies) ? raw.hobbies.filter((item) => item && typeof item.name === "string").map((item) => ({
-      id: typeof item.id === "string" ? item.id : newId(),
-      name: item.name,
-      details: typeof item.details === "string" ? item.details : "",
-      showOnCv: item.showOnCv === true,
-    })) : [],
-    importedText: typeof raw.importedText === "string" ? raw.importedText : "",
-    importedFileName:
-      typeof raw.importedFileName === "string" ? raw.importedFileName : "",
-  };
-}
 
 function cleanLine(line: string) {
   return line
@@ -543,6 +447,8 @@ function parseResumeText(fileName: string, text: string): ImportedDraft {
     credentials: credentials.map((name) => ({
       id: newId(), name, issuer: "", type: "Certificate", issueDate: "", expiryDate: "", credentialId: "", url: "",
     })),
+    hobbies: [],
+    unassignedText: "",
   };
 }
 
@@ -563,7 +469,7 @@ async function extractProfileWithAI(fileName: string, text: string, locale: Loca
     profile: { ...EMPTY_PROFILE, ...data.profile },
     experience: data.experiences
       .filter((item) => item.role || item.company)
-      .map((item) => ({ id: newId(), ...item, endDate: item.current ? "" : item.endDate })),
+      .map((item) => ({ id: newId(), ...item, endDate: item.current ? "" : item.endDate, skills: parseExperienceSkills(item.skills) })),
     education: data.education
       .filter((item) => item.qualification || item.institution)
       .map((item) => ({ id: newId(), ...item })),
@@ -578,10 +484,15 @@ async function extractProfileWithAI(fileName: string, text: string, locale: Loca
     credentials: data.credentials
       .filter((item) => item.name)
       .map((item) => ({ id: newId(), ...item, type: item.type || "Certificate" })),
+    // Imported hobbies stay off the CV until the user chooses to show them.
+    hobbies: data.hobbies
+      .filter((item) => item.name)
+      .map((item) => ({ id: newId(), ...item, showOnCv: false })),
+    unassignedText: data.unassignedText,
   };
   const found =
     Object.values(draft.profile).some(Boolean) ||
-    draft.experience.length + draft.education.length + draft.skills.length + draft.credentials.length > 0;
+    draft.experience.length + draft.education.length + draft.skills.length + draft.credentials.length + draft.hobbies.length > 0;
   if (!found) throw new Error("AI returned an unusable response. Please try again.");
   return draft;
 }
@@ -610,6 +521,7 @@ function careerFacts(workspace: CareerData) {
     education: workspace.education,
     skills: workspace.skills,
     credentials: workspace.credentials,
+    hobbies: workspace.hobbies,
   };
 }
 
@@ -772,13 +684,14 @@ function makeLetter(
     .join("\n");
 }
 
-export default function CareerWorkspace({ userId, account }: { userId: string; account: AccountIdentity }) {
+export default function CareerWorkspace({ account, initialData }: { account: AccountIdentity; initialData: CareerData }) {
   const { t, locale } = usePreferences();
-  const storageKey = `${STORAGE_KEY}:${userId}`;
   const [view, setView] = useState<ViewKey>("overview");
-  const [workspace, setWorkspace] = useState<CareerData>(EMPTY_DATA);
-  const [hydrated, setHydrated] = useState(false);
-  const [saveStatus, setSaveStatus] = useState("Loading browser storage");
+  // Loaded on the server from Supabase; every change is saved back through Server Actions.
+  const [workspace, setWorkspace] = useState<CareerData>(initialData);
+  const sync = useCareerSync<CareerChanges>(saveCareerChanges);
+  const saveStatus =
+    sync.state === "saving" ? "Saving…" : sync.state === "error" ? sync.error : "All changes saved";
   const [activeForm, setActiveForm] = useState<{
     section: RecordSection;
     item: Record<string, unknown> | null;
@@ -790,6 +703,7 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
     education: true,
     skills: true,
     credentials: true,
+    hobbies: true,
   });
   const [importing, setImporting] = useState(false);
   const [importStage, setImportStage] = useState<"" | "reading" | "sorting">("");
@@ -820,41 +734,6 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
   const [printMode, setPrintMode] = useState<PrintMode>("both");
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
-  const backupInput = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      try {
-        const saved = window.localStorage.getItem(storageKey);
-        const loaded = saved ? normalizeWorkspace(JSON.parse(saved)) : EMPTY_DATA;
-        // A new workspace (or one without name and email) starts with the Google
-        // account's name and email; saved values are never overwritten.
-        if (!loaded.profile.name && !loaded.profile.email) {
-          setWorkspace({ ...loaded, profile: { ...loaded.profile, name: account.fullName, email: account.email } });
-        } else if (saved) {
-          setWorkspace(loaded);
-        }
-        setSaveStatus(saved ? "Saved in this browser" : "Ready to save locally");
-      } catch {
-        setSaveStatus("Browser storage is unavailable");
-      }
-      setHydrated(true);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [storageKey, account.fullName, account.email]);
-
-  useEffect(() => {
-    if (!hydrated) return;
-    const timer = window.setTimeout(() => {
-      try {
-        window.localStorage.setItem(storageKey, JSON.stringify(workspace));
-        setSaveStatus("Saved in this browser");
-      } catch {
-        setSaveStatus("Storage is full — download a backup");
-      }
-    }, 120);
-    return () => window.clearTimeout(timer);
-  }, [workspace, hydrated, storageKey]);
 
   // The mobile navigation drawer closes with Escape.
   useEffect(() => {
@@ -939,6 +818,7 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
         education: draft.education.length > 0,
         skills: draft.skills.length > 0,
         credentials: draft.credentials.length > 0,
+        hobbies: draft.hobbies.length > 0,
       });
       setImportDraft(draft);
     } catch (error) {
@@ -952,35 +832,72 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
     }
   }
 
+  // Adds the selected imported records that are not already in the profile and
+  // saves them with the CV text in one transaction. Every new record is linked
+  // to this import; experience skills are created and linked too.
   function applyImport() {
     if (!importDraft) return;
-    setWorkspace((current) => {
-      // Imported contact details fill only empty fields; existing entries are kept.
-      const profile = { ...current.profile };
-      if (importSelection.contact) {
-        for (const key of Object.keys(profile) as Array<keyof Profile>) {
-          if (!profile[key].trim() && importDraft.profile[key]) profile[key] = importDraft.profile[key];
-        }
+    const current = workspace;
+    const importId = newId();
+    const fromImport = <T extends object>(items: T[]) => items.map((item) => ({ ...item, sourceImportId: importId }));
+    const added = <T extends { id: string }>(before: T[], after: T[]) => after.slice(before.length);
+    const positioned = <T extends object>(before: unknown[], items: T[]) =>
+      items.map((item, index) => ({ ...item, position: before.length + index }));
+
+    // Imported contact details fill only empty fields; existing entries are kept.
+    const profile = { ...current.profile };
+    if (importSelection.contact) {
+      for (const key of Object.keys(profile) as Array<keyof Profile>) {
+        if (!profile[key].trim() && importDraft.profile[key]) profile[key] = importDraft.profile[key];
       }
-      return {
-        ...current,
-        profile,
-        experiences: importSelection.experience
-          ? mergeNew(current.experiences, importDraft.experience, (item) => recordKey(item.role, item.company, item.startDate))
-          : current.experiences,
-        education: importSelection.education
-          ? mergeNew(current.education, importDraft.education, (item) => recordKey(item.qualification, item.institution, item.startDate))
-          : current.education,
-        skills: importSelection.skills
-          ? mergeNew(current.skills, importDraft.skills, (item) => recordKey(item.name))
-          : current.skills,
-        credentials: importSelection.credentials
-          ? mergeNew(current.credentials, importDraft.credentials, (item) => recordKey(item.name, item.issuer))
-          : current.credentials,
-        importedText: importDraft.text,
-        importedFileName: importDraft.fileName,
+    }
+    const pick = <T,>(selected: boolean, list: T[], incoming: T[], key: (item: T) => string) =>
+      selected ? mergeNew(list, incoming, key) : list;
+    const skills = pick(importSelection.skills, current.skills, fromImport(importDraft.skills), (item) => recordKey(item.name));
+    const education = pick(importSelection.education, current.education, fromImport(importDraft.education), (item) => recordKey(item.qualification, item.institution, item.startDate));
+    const credentials = pick(importSelection.credentials, current.credentials, fromImport(importDraft.credentials), (item) => recordKey(item.name, item.issuer));
+    const hobbies = pick(importSelection.hobbies, current.hobbies, fromImport(importDraft.hobbies), (item) => recordKey(item.name));
+    const newExperiences = importSelection.experience
+      ? added(current.experiences, mergeNew(current.experiences, fromImport(importDraft.experience), (item) => recordKey(item.role, item.company, item.startDate)))
+      : [];
+
+    const changes: CareerChanges = {
+      cvImport: {
+        id: importId,
+        fileName: importDraft.fileName.slice(0, 300),
+        method: importDraft.method,
+        extractedText: importDraft.text.slice(0, 500000),
+        unassignedText: importDraft.unassignedText.slice(0, 100000),
+      },
+      profile,
+      skills: positioned(current.skills, added(current.skills, skills)),
+      education: positioned(current.education, added(current.education, education)),
+      credentials: positioned(current.credentials, added(current.credentials, credentials)),
+      hobbies: positioned(current.hobbies, added(current.hobbies, hobbies)),
+      experiences: [],
+      experienceSkills: [],
+    };
+    // Experiences go through the same path as the form, which adds their skills to the profile.
+    let next: CareerData = { ...current, profile, skills, education, credentials, hobbies };
+    for (const experience of newExperiences) {
+      const result = saveExperienceChanges(next, experience, newId);
+      const createdSkills = (result.changes.skills ?? []).map((skill) => ({ ...skill, sourceImportId: importId }));
+      changes.skills = [...(changes.skills ?? []), ...createdSkills];
+      changes.experiences = [...(changes.experiences ?? []), ...(result.changes.experiences ?? [])];
+      changes.experienceSkills = [...(changes.experienceSkills ?? []), ...(result.changes.experienceSkills ?? [])];
+      next = {
+        ...next,
+        skills: [...next.skills, ...createdSkills],
+        experiences: [...next.experiences, experience],
       };
+    }
+    setWorkspace({
+      ...next,
+      importedText: importDraft.text,
+      importedFileName: importDraft.fileName,
+      unassignedText: importDraft.unassignedText,
     });
+    sync.save(changes);
     setImportDraft(null);
     setView("overview");
   }
@@ -996,93 +913,81 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
     event.preventDefault();
     if (!activeForm) return;
     const form = new FormData(event.currentTarget);
+    const text = (name: string, fallback = "") => String(form.get(name) ?? fallback).trim();
     const id = String(activeForm.item?.id ?? newId());
+    // Editing keeps the record's link to the CV it was imported from.
+    const meta = {
+      id,
+      notes: text("notes"),
+      sourceImportId: typeof activeForm.item?.sourceImportId === "string" ? activeForm.item.sourceImportId : null,
+    };
     if (activeForm.section === "experience") {
       const item: Experience = {
-        id,
-        role: String(form.get("role") ?? "").trim(),
-        company: String(form.get("company") ?? "").trim(),
-        location: String(form.get("location") ?? "").trim(),
-        startDate: String(form.get("startDate") ?? "").trim(),
-        endDate: String(form.get("endDate") ?? "").trim(),
+        ...meta,
+        role: text("role"),
+        company: text("company"),
+        location: text("location"),
+        startDate: text("startDate"),
+        endDate: text("endDate"),
         current: form.get("current") === "on",
-        description: String(form.get("description") ?? "").trim(),
+        description: text("description"),
         skills: parseExperienceSkills(form.get("experienceSkills")),
       };
-      setWorkspace((current) => ({
-        ...current,
-        experiences: [
-          ...current.experiences.filter((entry) => entry.id !== item.id),
-          item,
-        ],
-        skills: addExperienceSkills(current.skills, item.skills ?? [], newId),
-      }));
+      const { changes, skills } = saveExperienceChanges(workspace, item, newId);
+      setWorkspace((current) => ({ ...current, experiences: upsertInList(current.experiences, item), skills }));
+      sync.save(changes);
       setView("experience");
     } else if (activeForm.section === "education") {
       const item: Education = {
-        id,
-        qualification: String(form.get("qualification") ?? "").trim(),
-        institution: String(form.get("institution") ?? "").trim(),
-        location: String(form.get("location") ?? "").trim(),
-        startDate: String(form.get("startDate") ?? "").trim(),
-        endDate: String(form.get("endDate") ?? "").trim(),
-        details: String(form.get("details") ?? "").trim(),
+        ...meta,
+        qualification: text("qualification"),
+        institution: text("institution"),
+        location: text("location"),
+        startDate: text("startDate"),
+        endDate: text("endDate"),
+        details: text("details"),
       };
-      setWorkspace((current) => ({
-        ...current,
-        education: [
-          ...current.education.filter((entry) => entry.id !== item.id),
-          item,
-        ],
-      }));
+      setWorkspace((current) => ({ ...current, education: upsertInList(current.education, item) }));
+      sync.save(saveRecordChanges(workspace, "education", item));
       setView("education");
     } else if (activeForm.section === "skill") {
-      const item: Skill = {
-        id,
-        name: String(form.get("name") ?? "").trim(),
-        category: String(form.get("category") ?? "").trim(),
-      };
-      setWorkspace((current) => ({
-        ...current,
-        skills: [
-          ...current.skills.filter((entry) => entry.id !== item.id),
-          item,
-        ],
-      }));
+      const item: Skill = { ...meta, name: text("name"), category: text("category") };
+      if (!item.name) return;
+      // One profile skill per name (case-insensitive), as enforced by the database.
+      const duplicate = workspace.skills.some((entry) => entry.id !== id && entry.name.toLocaleLowerCase() === item.name.toLocaleLowerCase());
+      if (duplicate) {
+        window.alert(t("This skill is already in your profile."));
+        return;
+      }
+      setWorkspace((current) => ({ ...current, skills: upsertInList(current.skills, item) }));
+      sync.save(saveRecordChanges(workspace, "skills", item));
       setView("skills");
     } else if (activeForm.section === "hobby") {
+      const kind = text("kind", "hobby");
       const item: Hobby = {
-        id,
-        name: String(form.get("name") ?? "").trim(),
-        details: String(form.get("details") ?? "").trim(),
+        ...meta,
+        name: text("name"),
+        details: text("details"),
         showOnCv: form.get("showOnCv") === "on",
+        kind: kind === "interest" || kind === "habit" ? kind : "hobby",
       };
       if (!item.name) return;
-      setWorkspace((current) => ({
-        ...current,
-        hobbies: current.hobbies.some((entry) => entry.id === id)
-          ? current.hobbies.map((entry) => entry.id === id ? item : entry)
-          : [...current.hobbies, item],
-      }));
+      setWorkspace((current) => ({ ...current, hobbies: upsertInList(current.hobbies, item) }));
+      sync.save(saveRecordChanges(workspace, "hobbies", item));
       setView("hobbies");
     } else {
       const item: Credential = {
-        id,
-        name: String(form.get("name") ?? "").trim(),
-        issuer: String(form.get("issuer") ?? "").trim(),
-        type: String(form.get("type") ?? "Certificate").trim(),
-        issueDate: String(form.get("issueDate") ?? "").trim(),
-        expiryDate: String(form.get("expiryDate") ?? "").trim(),
-        credentialId: String(form.get("credentialId") ?? "").trim(),
-        url: String(form.get("url") ?? "").trim(),
+        ...meta,
+        name: text("name"),
+        issuer: text("issuer"),
+        type: text("type", "Certificate"),
+        issueDate: text("issueDate"),
+        expiryDate: text("expiryDate"),
+        credentialId: text("credentialId"),
+        url: text("url"),
       };
-      setWorkspace((current) => ({
-        ...current,
-        credentials: [
-          ...current.credentials.filter((entry) => entry.id !== item.id),
-          item,
-        ],
-      }));
+      setWorkspace((current) => ({ ...current, credentials: upsertInList(current.credentials, item) }));
+      sync.save(saveRecordChanges(workspace, "credentials", item));
       setView("credentials");
     }
     setActiveForm(null);
@@ -1090,31 +995,20 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
 
   function removeRecord(section: RecordSection, id: string) {
     if (!window.confirm(t("Remove this item from your career profile?"))) return;
+    const key = ({ experience: "experiences", education: "education", skill: "skills", credential: "credentials", hobby: "hobbies" } as const)[section];
     setWorkspace((current) => {
-      if (section === "hobby") return { ...current, hobbies: current.hobbies.filter((item) => item.id !== id) };
-      if (section === "experience") {
-        return {
-          ...current,
-          experiences: current.experiences.filter((item) => item.id !== id),
-        };
+      const next = { ...current, [key]: (current[key] as Array<{ id: string }>).filter((item) => item.id !== id) };
+      // Deleting a profile skill also removes it from experiences (the database cascades the links).
+      if (key === "skills") {
+        const removed = current.skills.find((item) => item.id === id)?.name.toLocaleLowerCase();
+        next.experiences = current.experiences.map((item) => ({
+          ...item,
+          skills: (item.skills ?? []).filter((name) => name.toLocaleLowerCase() !== removed),
+        }));
       }
-      if (section === "education") {
-        return {
-          ...current,
-          education: current.education.filter((item) => item.id !== id),
-        };
-      }
-      if (section === "skill") {
-        return {
-          ...current,
-          skills: current.skills.filter((item) => item.id !== id),
-        };
-      }
-      return {
-        ...current,
-        credentials: current.credentials.filter((item) => item.id !== id),
-      };
+      return next as CareerData;
     });
+    sync.save(deleteRecordChanges(key, id));
   }
 
   // Generates the requested documents with AI. A job-specific CV is only
@@ -1183,35 +1077,27 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
 
   function exportBackup() {
     const blob = new Blob(
-      [JSON.stringify({ format: "career-studio-backup-v1", workspace }, null, 2)],
+      [JSON.stringify({ format: "career-studio-backup-v2", exportedAt: new Date().toISOString(), workspace }, null, 2)],
       { type: "application/json" },
     );
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "career-studio-backup.json";
+    anchor.download = "career-studio-profile-" + new Date().toISOString().slice(0, 10) + ".json";
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
-  async function restoreBackup(event: FormEvent<HTMLInputElement>) {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
-    if (!file) return;
-    try {
-      const raw = JSON.parse(await file.text()) as {
-        format?: string;
-        workspace?: unknown;
-      };
-      const data = raw.workspace ?? raw;
-      const restored = normalizeWorkspace(data);
-      setWorkspace(restored);
-      setSaveStatus("Backup restored");
-    } catch {
-      setSaveStatus("That backup file could not be read");
-    } finally {
-      input.value = "";
+  // Deletes all career data and applications in the database after confirmation.
+  async function clearWorkspace() {
+    if (!window.confirm(t("Delete all your career data and applications? This cannot be undone."))) return;
+    sync.reset();
+    const result = await clearCareerData();
+    if (!result.ok) {
+      window.alert(t(result.error));
+      return;
     }
+    setWorkspace(EMPTY_DATA);
   }
 
   function fieldValue(name: string) {
@@ -1284,8 +1170,8 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
             <div className="storage-note">
               <span className="storage-dot" />
               <div>
-                <strong>{hydrated ? t("Local workspace") : t("Preparing workspace")}</strong>
-                <span>{t("Career details stay in this browser")}</span>
+                <strong>{t("Cloud workspace")}</strong>
+                <span>{t("Saved to your account")}</span>
               </div>
             </div>
             <button
@@ -1330,9 +1216,12 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
               </div>
             </div>
             <div className="topbar-actions">
-              <div className="save-indicator" aria-live="polite">
-                <Save size={15} />
+              <div className={"save-indicator" + (sync.state === "error" ? " save-error" : "")} aria-live="polite">
+                {sync.state === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
                 <span>{t(saveStatus)}</span>
+                {sync.state === "error" && (
+                  <button className="text-button" onClick={sync.retry} type="button">{t("Retry")}</button>
+                )}
               </div>
               <button
                 className="button button-outline top-import-button"
@@ -1377,9 +1266,11 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
             {view === "profile" && (
               <ProfileView
                 profile={workspace.profile}
-                onChange={(profile) =>
-                  setWorkspace((current) => ({ ...current, profile }))
-                }
+                onChange={(profile) => {
+                  setWorkspace((current) => ({ ...current, profile }));
+                  // Typing is coalesced into one save shortly after the last keystroke.
+                  sync.saveDebounced("profile", { profile });
+                }}
               />
             )}
 
@@ -1467,6 +1358,7 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
                         <div>
                           <strong>{skill.name}</strong>
                           {skill.category && <span>{skill.category}</span>}
+                          {skill.notes && <span className="skill-notes" title={skill.notes}>{skill.notes}</span>}
                         </div>
                         <button
                           aria-label={t("Edit ") + skill.name}
@@ -1553,6 +1445,7 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
                             <RecordActions label={item.name} onEdit={() => openForm("hobby", item)} onRemove={() => removeRecord("hobby", item.id)} />
                           </div>
                           {item.details && <p className="record-description">{item.details}</p>}
+                          <RecordNotes notes={item.notes} />
                           <div className="record-date">{t(item.showOnCv ? "Shown on your CV" : "Not shown on your CV")}</div>
                         </div>
                       </article>
@@ -1617,15 +1510,7 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
                 saveStatus={saveStatus}
                 importedFileName={workspace.importedFileName}
                 onExport={exportBackup}
-                onRestore={() => backupInput.current?.click()}
-                onClear={() => {
-                  if (window.confirm(t("Delete all career data saved in this browser?"))) {
-                    setWorkspace(EMPTY_DATA);
-                    setSaveStatus("Career data cleared");
-                  }
-                }}
-                backupInput={backupInput}
-                onRestoreFile={restoreBackup}
+                onClear={clearWorkspace}
               />
             )}
           </main>
@@ -1805,6 +1690,13 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
                   <FormField label={t("Hobby or interest")} required>
                     <input autoFocus name="name" defaultValue={fieldValue("name")} placeholder={t("e.g. Hiking, photography, or playing guitar")} required maxLength={120} />
                   </FormField>
+                  <FormField label={t("Type")}>
+                    <select name="kind" defaultValue={fieldValue("kind") || "hobby"}>
+                      <option value="hobby">{t("Hobby")}</option>
+                      <option value="interest">{t("Interest")}</option>
+                      <option value="habit">{t("Habit")}</option>
+                    </select>
+                  </FormField>
                   <FormField label={t("Details (optional)")}>
                     <textarea name="details" defaultValue={fieldValue("details")} placeholder={t("What do you enjoy about this activity?")} rows={3} maxLength={2000} />
                   </FormField>
@@ -1872,6 +1764,19 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
                   </FormField>
                 </>
               )}
+              {/* Text attached to this item, e.g. CV details that fit no other field. */}
+              <FormField
+                label={t("Notes (optional)")}
+                help={activeForm.item?.sourceImportId ? t("Includes details from your imported CV that belong to this item.") : undefined}
+              >
+                <textarea
+                  defaultValue={fieldValue("notes")}
+                  maxLength={activeForm.section === "skill" || activeForm.section === "hobby" ? 4000 : 10000}
+                  name="notes"
+                  placeholder={t("Context, level, results, or anything else about this item.")}
+                  rows={3}
+                />
+              </FormField>
               <DialogFooter className="form-actions">
                 <button
                   className="button button-quiet"
@@ -1990,6 +1895,12 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
                     [item.name, item.issuer, item.issueDate].filter(Boolean).join(" · "),
                   )),
                 },
+                {
+                  key: "hobbies" as const,
+                  title: t("Hobbies & interests"),
+                  count: importDraft.hobbies.length,
+                  lines: importDraft.hobbies.map((item) => item.name).join(" · "),
+                },
               ].map((item) => (
                 <label className="check-row import-check import-section" key={item.key}>
                   <input
@@ -2009,6 +1920,12 @@ export default function CareerWorkspace({ userId, account }: { userId: string; a
                   </span>
                 </label>
               ))}
+              {importDraft.unassignedText && (
+                <details className="source-text" open>
+                  <summary>{t("Text not attached to any item")}</summary>
+                  <pre>{importDraft.unassignedText}</pre>
+                </details>
+              )}
               <details className="source-text">
                 <summary>{t("View extracted CV text")}</summary>
                 <pre>{importDraft.text}</pre>
@@ -2414,6 +2331,7 @@ function ExperienceCard({
         </div>
         {(item.startDate || item.endDate || item.current) && <div className="record-date">{humanDate(item.startDate, item.endDate, item.current, locale)}</div>}
         {item.description && <p className="record-description">{item.description}</p>}
+        <RecordNotes notes={item.notes} />
         {!!item.skills?.length && (
           <div className="experience-skills">
             <span className="field-label">{t("Skills used in this experience")}</span>
@@ -2448,6 +2366,7 @@ function EducationCard({
         </div>
         {(item.startDate || item.endDate) && <div className="record-date">{humanDate(item.startDate, item.endDate, false, locale)}</div>}
         {item.details && <p className="record-description">{item.details}</p>}
+        <RecordNotes notes={item.notes} />
       </div>
     </article>
   );
@@ -2480,8 +2399,21 @@ function CredentialCard({
           {item.credentialId && <span>ID {item.credentialId}</span>}
           {item.url && <a href={item.url} rel="noreferrer" target="_blank"><LinkIcon size={13} /> {t("Verify")}</a>}
         </div>
+        <RecordNotes notes={item.notes} />
       </div>
     </article>
+  );
+}
+
+// Notes attached to a record, such as CV details that fit no other field.
+function RecordNotes({ notes }: { notes?: string }) {
+  const { t } = usePreferences();
+  if (!notes?.trim()) return null;
+  return (
+    <div className="record-notes">
+      <span className="field-label">{t("Notes")}</span>
+      <p>{notes}</p>
+    </div>
   );
 }
 
@@ -3356,23 +3288,17 @@ function SettingsView({
   saveStatus,
   importedFileName,
   onExport,
-  onRestore,
   onClear,
-  backupInput,
-  onRestoreFile,
 }: {
   saveStatus: string;
   importedFileName: string;
   onExport: () => void;
-  onRestore: () => void;
   onClear: () => void;
-  backupInput: React.RefObject<HTMLInputElement | null>;
-  onRestoreFile: (event: FormEvent<HTMLInputElement>) => void;
 }) {
   const { t } = usePreferences();
   return (
     <div className="view-stack">
-      <PageHeading eyebrow={t("WORKSPACE PREFERENCES")} title={t("Settings & privacy")} description={t("Choose how to keep a copy of your career profile and understand where it is stored.")} />
+      <PageHeading eyebrow={t("WORKSPACE PREFERENCES")} title={t("Settings & privacy")} description={t("See where your career profile is stored and download a copy of it.")} />
       <div className="settings-grid">
         <section className="panel settings-card">
           <h2>{t("Appearance")}</h2>
@@ -3381,26 +3307,24 @@ function SettingsView({
         </section>
         <section className="panel settings-card">
           <div className="settings-card-icon"><Save size={19} /></div>
-          <div className="eyebrow">{t("LOCAL STORAGE")}</div>
-          <h2>{t("Your data stays in this browser")}</h2>
-          <p>{t("Career Studio stores profile details and extracted CV text in this browser on this device. The CV file itself is not kept.")}</p>
+          <div className="eyebrow">{t("CLOUD STORAGE")}</div>
+          <h2>{t("Your data is saved to your account")}</h2>
+          <p>{t("Career Studio stores your profile, the text of imported CVs, and your applications in its database, linked to your Google account and visible only to you. The CV file itself is not kept.")}</p>
           <div className="settings-status"><span className="storage-dot" />{t(saveStatus)}</div>
           {importedFileName && <div className="settings-import-file"><FileText size={15} /> {t("Last CV imported:")}{importedFileName}</div>}
           <div className="settings-actions">
-            <button className="button button-primary" onClick={onExport} type="button"><ArrowDownToLine size={16} /> {t("Download backup")}</button>
-            <button className="button button-outline" onClick={onRestore} type="button"><RotateCcw size={16} /> {t("Restore backup")}</button>
-            <input accept=".json,application/json" className="visually-hidden" onChange={onRestoreFile} ref={backupInput} type="file" />
+            <button className="button button-primary" onClick={onExport} type="button"><ArrowDownToLine size={16} /> {t("Download my profile (JSON)")}</button>
           </div>
           <div className="settings-warning">
             <CircleHelp size={16} />
-            <span>{t("Clearing browser data removes this profile. Download a backup before switching devices or clearing storage.")}</span>
+            <span>{t("Your data follows your account on every device. The download is a copy for your own records.")}</span>
           </div>
         </section>
         <section className="panel settings-card delete-card">
           <div className="settings-card-icon delete-icon"><X size={19} /></div>
           <div className="eyebrow">{t("RESET")}</div>
           <h2>{t("Clear this workspace")}</h2>
-          <p>{t("Remove all career details and extracted CV text saved in this browser. This cannot be undone unless you have a backup.")}</p>
+          <p>{t("Permanently delete your career details, imported CV text, and applications from your account. Your sign-in stays active.")}</p>
           <button className="button button-danger-outline" onClick={onClear} type="button">{t("Delete all saved data")}</button>
         </section>
       </div>

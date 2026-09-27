@@ -19,19 +19,27 @@ export const extractedProfileSchema = z.object({
     name: text(200), title: text(200), email: text(200), phone: text(80),
     location: text(200), website: text(300), linkedin: text(300), summary: text(4000),
   })),
+  // "notes" on every record: CV text that explains this item but fits no other field.
   experiences: list(z.object({
     role: text(200), company: text(200), location: text(200),
     startDate: text(60), endDate: text(60), current: flag, description: text(6000),
+    skills: list(text(120), 60), notes: text(4000),
   }), 80),
   education: list(z.object({
     qualification: text(300), institution: text(200), location: text(200),
-    startDate: text(60), endDate: text(60), details: text(3000),
+    startDate: text(60), endDate: text(60), details: text(3000), notes: text(4000),
   }), 60),
-  skills: list(z.object({ name: text(120), category: text(80) }), 300),
+  skills: list(z.object({ name: text(120), category: text(80), notes: text(2000) }), 300),
   credentials: list(z.object({
     name: text(300), issuer: text(200), type: text(80), issueDate: text(60),
-    expiryDate: text(60), credentialId: text(120), url: text(500),
+    expiryDate: text(60), credentialId: text(120), url: text(500), notes: text(4000),
   }), 80),
+  hobbies: list(z.object({
+    kind: z.preprocess((value) => (["interest", "hobby", "habit"].includes(value as string) ? value : "hobby"), z.enum(["hobby", "interest", "habit"])),
+    name: text(200), details: text(2000), notes: text(2000),
+  }), 60),
+  // CV text that could not be attached to any record.
+  unassignedText: text(20000),
 });
 export type ExtractedProfile = z.infer<typeof extractedProfileSchema>;
 
