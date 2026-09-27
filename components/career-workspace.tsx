@@ -76,6 +76,7 @@ import {
   EMPTY_PROFILE,
   type CareerChanges,
   type CareerData,
+  type CvImportSummary,
   type Credential,
   type Education,
   type Experience,
@@ -105,6 +106,10 @@ import {
 import { deleteHistoryEntry, loadHistoryEntry, recordHistory } from "@/app/actions/history";
 import { historySummaryOf, type HistoryEntry, type HistoryInput, type HistoryKind, type HistorySummary } from "@/lib/career/history";
 import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertInList } from "@/lib/career/changes";
+import { applyImportPlan, buildImportPlan, profileHasRecords, type ImportPlan } from "@/lib/career/import-merge";
+import { ImportReview } from "@/components/import-review";
+import { CvImportsPanel } from "@/components/cv-imports-panel";
+import { deleteCvImport } from "@/app/actions/imports";
 import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
 import { useCareerSync } from "@/hooks/use-career-sync";
 
@@ -520,22 +525,6 @@ async function extractProfileWithAI(fileName: string, text: string, locale: Loca
   return draft;
 }
 
-// Short multi-line preview for the import review dialog.
-function previewLines(lines: string[], limit = 6) {
-  const shown = lines.filter(Boolean).slice(0, limit).join("\n");
-  return lines.length > limit ? shown + "\n+" + (lines.length - limit) : shown;
-}
-
-function recordKey(...parts: string[]) {
-  return parts.map((part) => part.trim().toLocaleLowerCase()).join("|");
-}
-
-// Adds imported records that are not already in the profile.
-function mergeNew<T>(current: T[], incoming: T[], key: (item: T) => string) {
-  const known = new Set(current.map(key));
-  return [...current, ...incoming.filter((item) => !known.has(key(item)) && known.add(key(item)))];
-}
-
 // Career facts sent to AI for documents; imported raw text is not a confirmed fact.
 function careerFacts(workspace: CareerData) {
   return {
@@ -726,12 +715,14 @@ export default function CareerWorkspace({
   initialApplications,
   initialApplication,
   initialHistory,
+  initialImports,
 }: {
   account: AccountIdentity;
   initialData: CareerData;
   initialApplications: ApplicationSummary[];
   initialApplication: Application;
   initialHistory: HistorySummary[];
+  initialImports: CvImportSummary[];
 }) {
   const { t, locale } = usePreferences();
   const [view, setView] = useState<ViewKey>("overview");
@@ -744,14 +735,11 @@ export default function CareerWorkspace({
     item: Record<string, unknown> | null;
   } | null>(null);
   const [importDraft, setImportDraft] = useState<ImportedDraft | null>(null);
-  const [importSelection, setImportSelection] = useState({
-    contact: true,
-    experience: true,
-    education: true,
-    skills: true,
-    credentials: true,
-    hobbies: true,
-  });
+  const [importSelection, setImportSelection] = useState({ contact: true });
+  // Per-item choices for the CV being imported (see lib/career/import-merge.ts).
+  const [importPlan, setImportPlan] = useState<ImportPlan | null>(null);
+  // Every CV imported into this account; the files themselves are not stored.
+  const [cvImports, setCvImports] = useState(initialImports);
   const [importing, setImporting] = useState(false);
   const [importStage, setImportStage] = useState<"" | "reading" | "sorting">("");
   const [importError, setImportError] = useState("");
@@ -1093,14 +1081,15 @@ export default function CareerWorkspace({
         };
       }
       draft.imageOnlyPages = document.imageOnlyPages;
-      setImportSelection({
-        contact: Object.values(draft.profile).some(Boolean),
-        experience: draft.experience.length > 0,
-        education: draft.education.length > 0,
-        skills: draft.skills.length > 0,
-        credentials: draft.credentials.length > 0,
-        hobbies: draft.hobbies.length > 0,
-      });
+      setImportSelection({ contact: Object.values(draft.profile).some(Boolean) });
+      // Every CV item is compared with the profile; merge is the default mode.
+      setImportPlan(buildImportPlan(workspace, {
+        experiences: draft.experience,
+        education: draft.education,
+        skills: draft.skills,
+        credentials: draft.credentials,
+        hobbies: draft.hobbies,
+      }, "merge"));
       setImportDraft(draft);
     } catch (error) {
       const message =
@@ -1113,36 +1102,22 @@ export default function CareerWorkspace({
     }
   }
 
-  // Adds the selected imported records that are not already in the profile and
-  // saves them with the CV text in one transaction. Every new record is linked
-  // to this import; experience skills are created and linked too.
+  // Applies the reviewed import plan (merge, replace, or start from scratch)
+  // and saves everything with the CV text in one transaction. Contact details
+  // and the summary are only filled where empty, in every mode.
   function applyImport() {
-    if (!importDraft) return;
+    if (!importDraft || !importPlan) return;
     const current = workspace;
     const importId = newId();
-    const fromImport = <T extends object>(items: T[]) => items.map((item) => ({ ...item, sourceImportId: importId }));
-    const added = <T extends { id: string }>(before: T[], after: T[]) => after.slice(before.length);
-    const positioned = <T extends object>(before: unknown[], items: T[]) =>
-      items.map((item, index) => ({ ...item, position: before.length + index }));
-
-    // Imported contact details fill only empty fields; existing entries are kept.
     const profile = { ...current.profile };
     if (importSelection.contact) {
       for (const key of Object.keys(profile) as Array<keyof Profile>) {
         if (!profile[key].trim() && importDraft.profile[key]) profile[key] = importDraft.profile[key];
       }
     }
-    const pick = <T,>(selected: boolean, list: T[], incoming: T[], key: (item: T) => string) =>
-      selected ? mergeNew(list, incoming, key) : list;
-    const skills = pick(importSelection.skills, current.skills, fromImport(importDraft.skills), (item) => recordKey(item.name));
-    const education = pick(importSelection.education, current.education, fromImport(importDraft.education), (item) => recordKey(item.qualification, item.institution, item.startDate));
-    const credentials = pick(importSelection.credentials, current.credentials, fromImport(importDraft.credentials), (item) => recordKey(item.name, item.issuer));
-    const hobbies = pick(importSelection.hobbies, current.hobbies, fromImport(importDraft.hobbies), (item) => recordKey(item.name));
-    const newExperiences = importSelection.experience
-      ? added(current.experiences, mergeNew(current.experiences, fromImport(importDraft.experience), (item) => recordKey(item.role, item.company, item.startDate)))
-      : [];
-
-    const changes: CareerChanges = {
+    const { records, changes } = applyImportPlan(current, importPlan, importId, newId);
+    sync.save({
+      ...changes,
       cvImport: {
         id: importId,
         fileName: importDraft.fileName.slice(0, 300),
@@ -1151,35 +1126,18 @@ export default function CareerWorkspace({
         unassignedText: importDraft.unassignedText.slice(0, 100000),
       },
       profile,
-      skills: positioned(current.skills, added(current.skills, skills)),
-      education: positioned(current.education, added(current.education, education)),
-      credentials: positioned(current.credentials, added(current.credentials, credentials)),
-      hobbies: positioned(current.hobbies, added(current.hobbies, hobbies)),
-      experiences: [],
-      experienceSkills: [],
-    };
-    // Experiences go through the same path as the form, which adds their skills to the profile.
-    let next: CareerData = { ...current, profile, skills, education, credentials, hobbies };
-    for (const experience of newExperiences) {
-      const result = saveExperienceChanges(next, experience, newId);
-      const createdSkills = (result.changes.skills ?? []).map((skill) => ({ ...skill, sourceImportId: importId }));
-      changes.skills = [...(changes.skills ?? []), ...createdSkills];
-      changes.experiences = [...(changes.experiences ?? []), ...(result.changes.experiences ?? [])];
-      changes.experienceSkills = [...(changes.experienceSkills ?? []), ...(result.changes.experienceSkills ?? [])];
-      next = {
-        ...next,
-        skills: [...next.skills, ...createdSkills],
-        experiences: [...next.experiences, experience],
-      };
-    }
+    });
     setWorkspace({
-      ...next,
+      ...current,
+      ...records,
+      profile,
       importedText: importDraft.text,
       importedFileName: importDraft.fileName,
       unassignedText: importDraft.unassignedText,
     });
-    sync.save(changes);
+    setCvImports((list) => [{ id: importId, fileName: importDraft.fileName, method: importDraft.method, createdAt: new Date().toISOString() }, ...list]);
     setImportDraft(null);
+    setImportPlan(null);
     setView("overview");
   }
 
@@ -1197,10 +1155,12 @@ export default function CareerWorkspace({
     const text = (name: string, fallback = "") => String(form.get(name) ?? fallback).trim();
     const id = String(activeForm.item?.id ?? newId());
     // Editing keeps the record's link to the CV it was imported from.
+    // Saving the form marks the record as edited, which protects it from "Replace" on a later CV import.
     const meta = {
       id,
       notes: text("notes"),
       sourceImportId: typeof activeForm.item?.sourceImportId === "string" ? activeForm.item.sourceImportId : null,
+      edited: true,
     };
     if (activeForm.section === "experience") {
       const item: Experience = {
@@ -1380,6 +1340,45 @@ export default function CareerWorkspace({
     URL.revokeObjectURL(url);
   }
 
+  // Profile items still linked to each CV import (shown in Settings).
+  const importItemCounts = new Map<string, number>();
+  for (const record of [...workspace.experiences, ...workspace.education, ...workspace.skills, ...workspace.credentials, ...workspace.hobbies]) {
+    if (record.sourceImportId) importItemCounts.set(record.sourceImportId, (importItemCounts.get(record.sourceImportId) ?? 0) + 1);
+  }
+
+  // Deletes a CV import; optionally also the items it created that were never edited.
+  async function removeCvImport(id: string, removeUneditedItems: boolean) {
+    const result = await deleteCvImport({ id, removeUnedited: removeUneditedItems });
+    if (!result.ok) {
+      window.alert(t(result.error));
+      return;
+    }
+    setWorkspace((current) => {
+      const removed = (record: { sourceImportId?: string | null; edited?: boolean }) =>
+        removeUneditedItems && record.sourceImportId === id && !record.edited;
+      // Remaining items keep their data and lose their link to the import, as in the database.
+      const unlink = <T extends { sourceImportId?: string | null; edited?: boolean }>(list: T[]) =>
+        list.filter((record) => !removed(record)).map((record) => (record.sourceImportId === id ? { ...record, sourceImportId: null } : record));
+      const removedSkills = new Set(current.skills.filter(removed).map((skill) => skill.name.toLocaleLowerCase()));
+      const remaining = cvImports.filter((item) => item.id !== id);
+      const wasLatest = cvImports[0]?.id === id;
+      return {
+        ...current,
+        experiences: unlink(current.experiences).map((item) => ({
+          ...item,
+          skills: (item.skills ?? []).filter((name) => !removedSkills.has(name.toLocaleLowerCase())),
+        })),
+        education: unlink(current.education),
+        skills: unlink(current.skills),
+        credentials: unlink(current.credentials),
+        hobbies: unlink(current.hobbies),
+        // The text of the previous import is loaded again on the next visit.
+        ...(wasLatest ? { importedText: "", unassignedText: "", importedFileName: remaining[0]?.fileName ?? "" } : {}),
+      };
+    });
+    setCvImports((list) => list.filter((item) => item.id !== id));
+  }
+
   // Deletes all career data and applications in the database after confirmation.
   async function clearWorkspace() {
     if (!window.confirm(t("Delete all your career data and applications? This cannot be undone."))) return;
@@ -1393,6 +1392,7 @@ export default function CareerWorkspace({
     applicationSync.reset();
     setApplications([]);
     setHistory([]);
+    setCvImports([]);
     showApplication(emptyApplication(newId()));
   }
 
@@ -1838,6 +1838,7 @@ export default function CareerWorkspace({
                 importedFileName={workspace.importedFileName}
                 onExport={exportBackup}
                 onClear={clearWorkspace}
+                importsPanel={<CvImportsPanel imports={cvImports} itemCounts={importItemCounts} onDelete={removeCvImport} />}
               />
             )}
           </main>
@@ -2191,62 +2192,13 @@ export default function CareerWorkspace({
                   </span>
                 </label>
               </div>
-              {[
-                {
-                  key: "experience" as const,
-                  title: t("Experience"),
-                  count: importDraft.experience.length,
-                  lines: previewLines(importDraft.experience.map((item) =>
-                    [item.role, item.company, humanDate(item.startDate, item.endDate, item.current, locale)].filter(Boolean).join(" · "),
-                  )),
-                },
-                {
-                  key: "education" as const,
-                  title: t("Education"),
-                  count: importDraft.education.length,
-                  lines: previewLines(importDraft.education.map((item) =>
-                    [item.qualification, item.institution, humanDate(item.startDate, item.endDate, false, locale)].filter(Boolean).join(" · "),
-                  )),
-                },
-                {
-                  key: "skills" as const,
-                  title: t("Skills"),
-                  count: importDraft.skills.length,
-                  lines: importDraft.skills.map((item) => item.name).join(" · "),
-                },
-                {
-                  key: "credentials" as const,
-                  title: t("Certificates"),
-                  count: importDraft.credentials.length,
-                  lines: previewLines(importDraft.credentials.map((item) =>
-                    [item.name, item.issuer, item.issueDate].filter(Boolean).join(" · "),
-                  )),
-                },
-                {
-                  key: "hobbies" as const,
-                  title: t("Hobbies & interests"),
-                  count: importDraft.hobbies.length,
-                  lines: importDraft.hobbies.map((item) => item.name).join(" · "),
-                },
-              ].map((item) => (
-                <label className="check-row import-check import-section" key={item.key}>
-                  <input
-                    checked={importSelection[item.key]}
-                    disabled={item.count === 0}
-                    onChange={(event) =>
-                      setImportSelection((current) => ({
-                        ...current,
-                        [item.key]: event.currentTarget.checked,
-                      }))
-                    }
-                    type="checkbox"
-                  />
-                  <span>
-                    <strong>{item.title} <em>{item.count}</em></strong>
-                    <small>{item.lines || t("No section detected")}</small>
-                  </span>
-                </label>
-              ))}
+              {importPlan && (
+                <ImportReview
+                  onChange={setImportPlan}
+                  plan={importPlan}
+                  showModes={profileHasRecords(workspace)}
+                />
+              )}
               {importDraft.unassignedText && (
                 <details className="source-text" open>
                   <summary>{t("Text not attached to any item")}</summary>
@@ -4013,11 +3965,13 @@ function SettingsView({
   importedFileName,
   onExport,
   onClear,
+  importsPanel,
 }: {
   saveStatus: string;
   importedFileName: string;
   onExport: () => void;
   onClear: () => void;
+  importsPanel: ReactNode;
 }) {
   const { t } = usePreferences();
   return (
@@ -4044,6 +3998,7 @@ function SettingsView({
             <span>{t("Your data follows your account on every device. The download is a copy for your own records.")}</span>
           </div>
         </section>
+        {importsPanel}
         <section className="panel settings-card delete-card">
           <div className="settings-card-icon delete-icon"><X size={19} /></div>
           <div className="eyebrow">{t("RESET")}</div>

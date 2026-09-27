@@ -112,12 +112,24 @@ pnpm db:push       # applies them
 | `career_profiles` | One row per user: contact details and summary |
 | `experiences`, `education`, `skills`, `credentials`, `hobbies` | Granular records; each has `notes` (CV text about that item) and `source_import_id` (the CV it came from) |
 | `experience_skills` | Skills used in each experience |
-| `cv_imports` | Raw text of each imported CV and any text not attached to a record |
+| `cv_imports` | Date, file name, raw text of each imported CV, and any text not attached to a record |
 | `applications` | Job target, vision fields, tailored CV, letter, match report |
 
 Multi-record changes (CV import, experience with new skills, deletions) go
 through `save_career_records(jsonb)` in one transaction; `clear_career_data()`
-empties an account. Both run with the caller's rights, so RLS still applies.
+empties an account, and `delete_cv_import(uuid, boolean)` removes one import
+(optionally with the items it created that were never edited).
+
+Importing a CV into a profile that already has data opens a review
+(`lib/career/import-merge.ts`): each CV item is matched to the profile and
+marked new, same, updated, possibly the same, or only in the profile. Three
+modes set the default choices: **merge** (default; nothing removed),
+**replace** (also removes unedited items from earlier CVs), and **start from
+scratch** (keeps only this CV). Every choice can be changed per item; contact
+details and the summary are only filled where empty. Records carry
+`edited_at` (set when saved from a form), which protects them from replacement.
+Settings lists every import with its date and file name; the file itself is
+never stored, only its extracted text. Both run with the caller's rights, so RLS still applies.
 Server Actions in `app/actions/` validate every change with zod first.
 
 Read [CODEX_HANDOFF.md](./CODEX_HANDOFF.md) for the source map, known edge cases,

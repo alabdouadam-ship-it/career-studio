@@ -20,6 +20,16 @@ type RecordMeta = {
   id: string;
   notes?: string;
   sourceImportId?: string | null;
+  /** True once the user changed the record by hand (it is then protected from CV replacement). */
+  edited?: boolean;
+};
+
+/** A CV import as listed in Settings; the file itself is never stored. */
+export type CvImportSummary = {
+  id: string;
+  fileName: string;
+  method: "ai" | "rules";
+  createdAt: string;
 };
 
 export type Experience = RecordMeta & {

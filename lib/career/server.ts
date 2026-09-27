@@ -1,9 +1,24 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { careerDataFromRows } from "./rows";
-import type { CareerData } from "./types";
+import { careerDataFromRows, cvImportSummaryFromRow } from "./rows";
+import type { CareerData, CvImportSummary } from "./types";
 import { APPLICATION_COLUMNS, APPLICATION_SUMMARY_COLUMNS, applicationFromRow, summaryFromRow, type Application, type ApplicationSummary } from "./applications";
 import { HISTORY_SUMMARY_COLUMNS, historySummaryFromRow, type HistorySummary } from "./history";
+
+// Every CV import (newest first): date, file name, and method. Texts load on demand.
+export async function loadCvImports(supabase: SupabaseClient, userId: string): Promise<CvImportSummary[]> {
+  const { data, error } = await supabase
+    .from("cv_imports")
+    .select("id, file_name, method, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(200);
+  if (error) {
+    console.error(`CV imports could not be loaded (${error.code ?? "unknown"}).`);
+    return [];
+  }
+  return (data ?? []).flatMap((row) => cvImportSummaryFromRow(row) ?? []);
+}
 
 // The most recent history entries (newest first); details load on demand.
 // History is secondary: if it cannot load (e.g. its migration is not applied
@@ -61,17 +76,24 @@ type Seed = { name: string; email: string };
 export async function loadCareerData(supabase: SupabaseClient, userId: string, seed: Seed): Promise<CareerData> {
   const byUser = <T extends string>(table: T, columns: string) =>
     supabase.from(table).select(columns).eq("user_id", userId);
-  const [profile, experiences, education, skills, credentials, hobbies, experienceSkills, latestImport] = await Promise.all([
+  const load = (meta: string) => Promise.all([
     byUser("career_profiles", "name, title, email, phone, location, website, linkedin, summary").maybeSingle(),
-    byUser("experiences", "id, role, company, location, start_date, end_date, is_current, description, notes, position, source_import_id").order("position"),
-    byUser("education", "id, qualification, institution, location, start_date, end_date, details, notes, position, source_import_id").order("position"),
-    byUser("skills", "id, name, category, notes, position, source_import_id").order("position"),
-    byUser("credentials", "id, name, issuer, type, issue_date, expiry_date, credential_id, url, notes, position, source_import_id").order("position"),
-    byUser("hobbies", "id, kind, name, details, show_on_cv, notes, position, source_import_id").order("position"),
+    byUser("experiences", `id, role, company, location, start_date, end_date, is_current, description, ${meta}`).order("position"),
+    byUser("education", `id, qualification, institution, location, start_date, end_date, details, ${meta}`).order("position"),
+    byUser("skills", `id, name, category, ${meta}`).order("position"),
+    byUser("credentials", `id, name, issuer, type, issue_date, expiry_date, credential_id, url, ${meta}`).order("position"),
+    byUser("hobbies", `id, kind, name, details, show_on_cv, ${meta}`).order("position"),
     byUser("experience_skills", "experience_id, skill_id, position").order("position"),
     byUser("cv_imports", "file_name, extracted_text, unassigned_text").order("created_at", { ascending: false }).limit(1).maybeSingle(),
   ]);
-  const failed = [profile, experiences, education, skills, credentials, hobbies, experienceSkills, latestImport].find((result) => result.error);
+  let results = await load("notes, position, source_import_id, edited_at");
+  // Until the cv_reimport migration is applied, edited_at is missing (Postgres 42703).
+  if (results.some((result) => result.error?.code === "42703")) {
+    console.error("edited_at is missing; apply the latest Supabase migration.");
+    results = await load("notes, position, source_import_id");
+  }
+  const [profile, experiences, education, skills, credentials, hobbies, experienceSkills, latestImport] = results;
+  const failed = results.find((result) => result.error);
   if (failed?.error) throw new Error(`Career data could not be loaded (${failed.error.code ?? "unknown"}).`);
 
   let profileRow: unknown = profile.data;
