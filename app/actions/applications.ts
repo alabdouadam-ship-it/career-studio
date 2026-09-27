@@ -4,10 +4,9 @@ import { z } from "zod";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
 import { applicationNameSchema } from "@/lib/ai/schemas";
+import { loadApplicationRow } from "@/lib/career/server";
 import {
-  APPLICATION_COLUMNS,
   MAX_APPLICATION_NAME,
-  applicationFromRow,
   applicationInputSchema,
   applicationToRow,
   cleanApplicationName,
@@ -119,8 +118,7 @@ export async function loadApplication(id: string): Promise<Application | null> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
   const auth = await session();
   if (!auth) return null;
-  const { data } = await auth.supabase.from("applications").select(APPLICATION_COLUMNS).eq("id", id).maybeSingle();
-  return applicationFromRow(data);
+  return loadApplicationRow(auth.supabase, id);
 }
 
 export async function deleteApplication(id: string): Promise<SaveResult> {

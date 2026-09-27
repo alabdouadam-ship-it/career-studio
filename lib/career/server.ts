@@ -2,7 +2,15 @@ import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { careerDataFromRows, cvImportSummaryFromRow } from "./rows";
 import type { CareerData, CvImportSummary } from "./types";
-import { APPLICATION_COLUMNS, APPLICATION_SUMMARY_COLUMNS, applicationFromRow, summaryFromRow, type Application, type ApplicationSummary } from "./applications";
+import {
+  APPLICATION_COLUMNS,
+  APPLICATION_SUMMARY_COLUMNS,
+  applicationFromRow,
+  legacyApplicationColumns,
+  summaryFromRow,
+  type Application,
+  type ApplicationSummary,
+} from "./applications";
 import { HISTORY_SUMMARY_COLUMNS, historySummaryFromRow, type HistorySummary } from "./history";
 
 // Every CV import (newest first): date, file name, and method. Texts load on demand.
@@ -43,9 +51,8 @@ export async function loadApplications(
   supabase: SupabaseClient,
   userId: string,
 ): Promise<{ summaries: ApplicationSummary[]; latest: Application | null }> {
-  // Until the application_name migration is applied the name column is missing
-  // (Postgres 42703); load without it so the workspace still opens.
-  const withoutName = (columns: string) => columns.replace(/\bname, /, "");
+  // Until the latest application migrations are applied, their columns are
+  // missing (Postgres 42703); load without them so the workspace still opens.
   const list = async (columns: string) => supabase
     .from("applications")
     .select(columns)
@@ -53,20 +60,22 @@ export async function loadApplications(
     .order("updated_at", { ascending: false })
     .limit(200);
   let listed = await list(APPLICATION_SUMMARY_COLUMNS);
-  const nameMissing = listed.error?.code === "42703";
-  if (nameMissing) {
-    console.error("applications.name is missing; apply the latest Supabase migration.");
-    listed = await list(withoutName(APPLICATION_SUMMARY_COLUMNS));
+  if (listed.error?.code === "42703") {
+    console.error("Application columns are missing; apply the latest Supabase migrations.");
+    listed = await list(legacyApplicationColumns(APPLICATION_SUMMARY_COLUMNS));
   }
   if (listed.error) throw new Error(`Applications could not be loaded (${listed.error.code ?? "unknown"}).`);
   const summaries = ((listed.data ?? []) as unknown[]).flatMap((row) => summaryFromRow(row) ?? []);
   if (!summaries.length) return { summaries, latest: null };
-  const latest = await supabase
-    .from("applications")
-    .select(nameMissing ? withoutName(APPLICATION_COLUMNS) : APPLICATION_COLUMNS)
-    .eq("id", summaries[0].id)
-    .maybeSingle();
-  return { summaries, latest: applicationFromRow(latest.data) };
+  return { summaries, latest: await loadApplicationRow(supabase, summaries[0].id) };
+}
+
+/** One full application; falls back to the older columns until the latest migrations are applied. */
+export async function loadApplicationRow(supabase: SupabaseClient, id: string): Promise<Application | null> {
+  const select = (columns: string) => supabase.from("applications").select(columns).eq("id", id).maybeSingle();
+  let result = await select(APPLICATION_COLUMNS);
+  if (result.error?.code === "42703") result = await select(legacyApplicationColumns(APPLICATION_COLUMNS));
+  return applicationFromRow(result.data);
 }
 
 type Seed = { name: string; email: string };

@@ -23,6 +23,8 @@ export type Application = {
   includeImportedText: boolean;
   cvTheme: (typeof CV_THEMES)[number];
   cvStructure: (typeof CV_STRUCTURES)[number];
+  /** Adds a QR code for the LinkedIn profile to the CV. */
+  showLinkedinQr: boolean;
   tailoredCv: TailoredCv | null;
   tailoredCvKey: string;
   letterText: string;
@@ -47,7 +49,7 @@ export function cleanApplicationName(value: string) {
 export function emptyApplication(id: string): Application {
   return {
     id, name: "", jobTitle: "", company: "", jobOffer: "", cvInstructions: "", letterInstructions: "",
-    includeCv: true, includeLetter: true, includeImportedText: false, cvTheme: "cobalt", cvStructure: "single",
+    includeCv: true, includeLetter: true, includeImportedText: false, cvTheme: "cobalt", cvStructure: "single", showLinkedinQr: false,
     tailoredCv: null, tailoredCvKey: "", letterText: "", letterGenerated: false, letterKey: "", matchReport: null, matchKey: "",
   };
 }
@@ -77,6 +79,7 @@ const applicationRow = z.object({
   include_imported_text: z.preprocess((value) => value === true, z.boolean()),
   cv_theme: oneOf(CV_THEMES, "cobalt"),
   cv_structure: oneOf(CV_STRUCTURES, "single"),
+  show_linkedin_qr: z.preprocess((value) => value === true, z.boolean()),
   tailored_cv: storedJson(tailoredCvSchema),
   tailored_cv_key: str,
   letter_text: str,
@@ -87,7 +90,15 @@ const applicationRow = z.object({
 });
 
 export const APPLICATION_COLUMNS =
-  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key";
+  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key, show_linkedin_qr";
+
+/**
+ * Columns added by later migrations (name, show_linkedin_qr) removed, so the
+ * workspace still loads when those migrations are not applied yet.
+ */
+export function legacyApplicationColumns(columns: string) {
+  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "");
+}
 
 export function applicationFromRow(row: unknown): Application | null {
   const parsed = applicationRow.safeParse(row);
@@ -97,7 +108,7 @@ export function applicationFromRow(row: unknown): Application | null {
     id: r.id, name: r.name, jobTitle: r.job_title, company: r.company, jobOffer: r.job_offer,
     cvInstructions: r.cv_instructions, letterInstructions: r.letter_instructions,
     includeCv: r.include_cv, includeLetter: r.include_letter, includeImportedText: r.include_imported_text,
-    cvTheme: r.cv_theme, cvStructure: r.cv_structure,
+    cvTheme: r.cv_theme, cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr,
     tailoredCv: r.tailored_cv, tailoredCvKey: r.tailored_cv_key,
     letterText: r.letter_text, letterGenerated: r.letter_generated, letterKey: r.letter_key,
     matchReport: r.match_report, matchKey: r.match_key,
@@ -121,7 +132,7 @@ export const applicationInputSchema = z.object({
   jobTitle: z.string().max(300), company: z.string().max(300), jobOffer: z.string().max(60000),
   cvInstructions: z.string().max(3000), letterInstructions: z.string().max(3000),
   includeCv: z.boolean(), includeLetter: z.boolean(), includeImportedText: z.boolean(),
-  cvTheme: z.enum(CV_THEMES), cvStructure: z.enum(CV_STRUCTURES),
+  cvTheme: z.enum(CV_THEMES), cvStructure: z.enum(CV_STRUCTURES), showLinkedinQr: z.boolean().default(false),
   tailoredCv: tailoredCvSchema.nullable(), tailoredCvKey: key,
   letterText: z.string().max(30000), letterGenerated: z.boolean(), letterKey: key,
   matchReport: jobMatchSchema.nullable(), matchKey: key,
@@ -132,7 +143,7 @@ export function applicationToRow(app: z.infer<typeof applicationInputSchema>) {
     id: app.id, name: app.name, job_title: app.jobTitle, company: app.company, job_offer: app.jobOffer,
     cv_instructions: app.cvInstructions, letter_instructions: app.letterInstructions,
     include_cv: app.includeCv, include_letter: app.includeLetter, include_imported_text: app.includeImportedText,
-    cv_theme: app.cvTheme, cv_structure: app.cvStructure,
+    cv_theme: app.cvTheme, cv_structure: app.cvStructure, show_linkedin_qr: app.showLinkedinQr,
     tailored_cv: app.tailoredCv, tailored_cv_key: app.tailoredCvKey,
     letter_text: app.letterText, letter_generated: app.letterGenerated, letter_key: app.letterKey,
     match_report: app.matchReport, match_key: app.matchKey,

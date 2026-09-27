@@ -118,6 +118,8 @@ import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertIn
 import { applyImportPlan, buildImportPlan, profileHasRecords, type ImportPlan } from "@/lib/career/import-merge";
 import { ImportReview } from "@/components/import-review";
 import { CvImportsPanel } from "@/components/cv-imports-panel";
+import { QrCode } from "@/components/qr-code";
+import { linkedinHref, shortLink, toHref } from "@/lib/links";
 import { deleteCvImport } from "@/app/actions/imports";
 import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
 import { useCareerSync } from "@/hooks/use-career-sync";
@@ -771,6 +773,7 @@ export default function CareerWorkspace({
   const [includeImportedText, setIncludeImportedText] = useState(initialApplication.includeImportedText);
   const [theme, setTheme] = useState<string>(initialApplication.cvTheme);
   const [structure, setStructure] = useState<string>(initialApplication.cvStructure);
+  const [showLinkedinQr, setShowLinkedinQr] = useState(initialApplication.showLinkedinQr);
   const [generated, setGenerated] = useState(initialApplication.letterGenerated);
   const [letterDraft, setLetterDraft] = useState(initialApplication.letterText);
   const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(initialApplication.tailoredCv);
@@ -833,6 +836,7 @@ export default function CareerWorkspace({
     includeCv, includeLetter, includeImportedText,
     cvTheme: CV_THEMES.find((value) => value === theme) ?? "cobalt",
     cvStructure: CV_STRUCTURES.find((value) => value === structure) ?? "single",
+    showLinkedinQr,
     tailoredCv, tailoredCvKey: cvSnapshot,
     letterText: letterDraft, letterGenerated: generated, letterKey: letterSnapshot,
     matchReport: jobMatch, matchKey: jobMatchSnapshot,
@@ -894,6 +898,7 @@ export default function CareerWorkspace({
     setIncludeImportedText(app.includeImportedText);
     setTheme(app.cvTheme);
     setStructure(app.cvStructure);
+    setShowLinkedinQr(app.showLinkedinQr);
     setTailoredCv(app.tailoredCv);
     setCvSnapshot(app.tailoredCvKey);
     setLetterDraft(app.letterText);
@@ -1808,6 +1813,7 @@ export default function CareerWorkspace({
                 includeImportedText={includeImportedText}
                 theme={theme}
                 structure={structure}
+                showLinkedinQr={showLinkedinQr}
                 generated={generated}
                 generating={generating}
                 notices={generationNotices}
@@ -1829,6 +1835,7 @@ export default function CareerWorkspace({
                 onIncludeImportedTextChange={setIncludeImportedText}
                 onThemeChange={setTheme}
                 onStructureChange={setStructure}
+                onShowLinkedinQrChange={setShowLinkedinQr}
                 onGenerate={generateDocuments}
                 onDismissNotice={(notice) =>
                   setGenerationNotices((current) => current.filter((item) => item !== notice))
@@ -2283,6 +2290,7 @@ export default function CareerWorkspace({
               importedText={workspace.importedText}
               theme={theme}
               structure={structure}
+              linkedinQr={showLinkedinQr}
               tailored={tailoredCv}
             />
           </div>
@@ -2484,7 +2492,14 @@ function ProfileView({
             <FormField label={t("Website")}>
               <input onChange={(event) => update("website", event.target.value)} placeholder="yourwebsite.com" value={profile.website} />
             </FormField>
-            <FormField label="LinkedIn">
+            <FormField
+              label="LinkedIn"
+              help={profile.linkedin.trim()
+                ? linkedinHref(profile.linkedin)
+                  ? t("Shown on your CV as a clickable link: ") + shortLink(linkedinHref(profile.linkedin) ?? "")
+                  : t("This is not a valid web address.")
+                : t("Your profile address or just your handle, e.g. adele-martin.")}
+            >
               <input onChange={(event) => update("linkedin", event.target.value)} placeholder="linkedin.com/in/you" value={profile.linkedin} />
             </FormField>
             <div className="field-spacer" />
@@ -2758,6 +2773,7 @@ function CreateDocumentsView({
   includeImportedText,
   theme,
   structure,
+  showLinkedinQr,
   generated,
   generating,
   notices,
@@ -2779,6 +2795,7 @@ function CreateDocumentsView({
   onIncludeImportedTextChange,
   onThemeChange,
   onStructureChange,
+  onShowLinkedinQrChange,
   onGenerate,
   onDismissNotice,
   onLetterChange,
@@ -2802,6 +2819,7 @@ function CreateDocumentsView({
   includeImportedText: boolean;
   theme: string;
   structure: string;
+  showLinkedinQr: boolean;
   generated: boolean;
   generating: GeneratedDoc[];
   notices: string[];
@@ -2823,6 +2841,7 @@ function CreateDocumentsView({
   onIncludeImportedTextChange: (value: boolean) => void;
   onThemeChange: (value: string) => void;
   onStructureChange: (value: string) => void;
+  onShowLinkedinQrChange: (value: boolean) => void;
   onGenerate: (docs: GeneratedDoc[]) => void;
   onDismissNotice: (notice: string) => void;
   onLetterChange: (value: string) => void;
@@ -3040,6 +3059,18 @@ function CreateDocumentsView({
                         </SelectContent>
                       </Select>
                     </label>
+                    <label className="check-row imported-text-check">
+                      <input
+                        checked={showLinkedinQr && Boolean(linkedinHref(profile.linkedin))}
+                        disabled={!linkedinHref(profile.linkedin)}
+                        onChange={(event) => onShowLinkedinQrChange(event.currentTarget.checked)}
+                        type="checkbox"
+                      />
+                      <span>
+                        {t("Show a QR code for my LinkedIn profile")}
+                        <small>{linkedinHref(profile.linkedin) ? shortLink(linkedinHref(profile.linkedin) ?? "") : t("Add your LinkedIn address in your personal profile first.")}</small>
+                      </span>
+                    </label>
                     {workspace.importedText && (
                       <label className="check-row imported-text-check">
                         <input checked={includeImportedText} onChange={(event) => onIncludeImportedTextChange(event.currentTarget.checked)} type="checkbox" />
@@ -3089,6 +3120,7 @@ function CreateDocumentsView({
                   importedText={workspace.importedText}
                   theme={theme}
                   structure={structure}
+                  linkedinQr={showLinkedinQr}
                   tailored={tailoredCv}
                 />
                 {!cvReady && <div className="preview-empty-note">{t("Add your profile details or import a CV to fill this preview.")}</div>}
@@ -3867,6 +3899,7 @@ function ResumeDocument({
   importedText,
   theme,
   structure,
+  linkedinQr,
   tailored,
 }: {
   profile: Profile;
@@ -3879,6 +3912,8 @@ function ResumeDocument({
   importedText: string;
   theme: string;
   structure: string;
+  /** Show a QR code for the LinkedIn profile next to the contact details. */
+  linkedinQr?: boolean;
   /** Job-specific wording and selection; dates, roles, and employers still come from the profile. */
   tailored?: TailoredCv | null;
 }) {
@@ -3894,13 +3929,16 @@ function ResumeDocument({
     });
     skills = tailored.skills.flatMap((name) => skillsByName.get(name.toLocaleLowerCase()) ?? []);
   }
+  // Web links show a short label and stay clickable in the saved PDF.
+  const websiteHref = toHref(profile.website);
+  const linkedin = linkedinHref(profile.linkedin);
   const contacts = [
     profile.email && { icon: <Mail size={13} />, value: profile.email },
     profile.phone && { icon: <Phone size={13} />, value: profile.phone },
     profile.location && { icon: <MapPin size={13} />, value: profile.location },
-    profile.website && { icon: <LinkIcon size={13} />, value: profile.website },
-    profile.linkedin && { icon: <LinkIcon size={13} />, value: profile.linkedin },
-  ].filter(Boolean) as Array<{ icon: ReactNode; value: string }>;
+    profile.website && { icon: <LinkIcon size={13} />, value: websiteHref ? shortLink(websiteHref) : profile.website, href: websiteHref },
+    profile.linkedin && { icon: <LinkIcon size={13} />, value: linkedin ? shortLink(linkedin) : profile.linkedin, href: linkedin },
+  ].filter(Boolean) as Array<{ icon: ReactNode; value: string; href?: string | null }>;
   const categorizedSkills = new Map<string, string[]>();
   for (const skill of skills) {
     const category = skill.category || t("Skills");
@@ -3915,10 +3953,21 @@ function ResumeDocument({
           <h1>{profile.name || t("[Your name]")}</h1>
           <div className="resume-title">{profile.title || t("Professional title")}</div>
         </div>
+        {linkedinQr && linkedin && (
+          <a className="resume-qr" href={linkedin} rel="noreferrer" target="_blank">
+            <QrCode label={t("QR code of my LinkedIn profile")} value={linkedin} />
+            <small>LinkedIn</small>
+          </a>
+        )}
         {contacts.length > 0 && (
           <div className="resume-contact-list">
             {contacts.map((contact, index) => (
-              <div key={index}>{contact.icon}<span>{contact.value}</span></div>
+              <div key={index}>
+                {contact.icon}
+                {contact.href
+                  ? <a href={contact.href} rel="noreferrer" target="_blank">{contact.value}</a>
+                  : <span>{contact.value}</span>}
+              </div>
             ))}
           </div>
         )}

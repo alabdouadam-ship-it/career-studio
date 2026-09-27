@@ -8,6 +8,7 @@ import {
   cleanApplicationName,
   emptyApplication,
   hasApplicationContent,
+  legacyApplicationColumns,
   summaryFromRow,
 } from "../lib/career/applications.ts";
 
@@ -25,6 +26,18 @@ test("applications round-trip between the app and database rows", () => {
   assert.equal(row.job_title, "Data engineer");
   assert.equal(row.cv_theme, "ocean");
   assert.deepEqual(applicationFromRow({ ...row, updated_at: "2026-09-27" }), app);
+});
+
+test("the LinkedIn QR setting is stored per application and older rows default to off", () => {
+  const row = applicationToRow(applicationInputSchema.parse({ ...emptyApplication(ID), showLinkedinQr: true }));
+  assert.equal(row.show_linkedin_qr, true);
+  assert.equal(applicationFromRow(row)?.showLinkedinQr, true);
+  assert.equal(applicationFromRow({ id: ID })?.showLinkedinQr, false, "a row without the column (before the migration)");
+  assert.equal(
+    legacyApplicationColumns("id, name, job_title, match_key, show_linkedin_qr"),
+    "id, job_title, match_key",
+    "the fallback drops columns added by later migrations",
+  );
 });
 
 test("stored rows are normalized and unusable AI results are dropped", () => {
