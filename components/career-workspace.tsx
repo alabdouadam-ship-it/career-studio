@@ -1706,6 +1706,7 @@ export default function CareerWorkspace({
             {view === "history" && (
               <HistoryView
                 entries={history}
+                applications={applicationList}
                 experiences={workspace.experiences}
                 onOpenApplication={openHistoryApplication}
                 onDelete={removeHistoryEntry}
@@ -3036,41 +3037,108 @@ function formatDateTime(value: string, locale: Locale) {
   return date.toLocaleString(locale === "fr" ? "fr-FR" : "en-GB", { dateStyle: "medium", timeStyle: "short" });
 }
 
-// Dated list of every match analysis, tailored CV, and letter, with filters.
-// Selecting a line shows the offer and the result as they were at that time.
+// One line per offer (application), with everything done for it: match
+// analysis, tailored CV, letter. Buttons open the latest version; older
+// versions stay available in the detail window.
+type OfferLine = {
+  applicationId: string;
+  jobTitle: string;
+  company: string;
+  /** Latest activity; empty for the application being edited that has no result yet. */
+  lastActivity: string;
+  byKind: Record<HistoryKind, HistorySummary[]>;
+};
+
+function buildOfferLines(entries: HistorySummary[], applications: ApplicationSummary[]): OfferLine[] {
+  const lines = new Map<string, OfferLine>();
+  const line = (id: string, jobTitle: string, company: string) => {
+    let found = lines.get(id);
+    if (!found) {
+      found = { applicationId: id, jobTitle, company, lastActivity: "", byKind: { match_report: [], tailored_cv: [], letter: [] } };
+      lines.set(id, found);
+    }
+    return found;
+  };
+  // Current titles come from the applications; entries keep the title they had at the time.
+  for (const app of applications) {
+    line(app.id, app.jobTitle, app.company).lastActivity = app.updatedAt;
+  }
+  for (const entry of [...entries].sort((a, b) => b.createdAt.localeCompare(a.createdAt))) {
+    const found = line(entry.applicationId, entry.jobTitle, entry.company);
+    found.byKind[entry.kind].push(entry);
+    if (found.lastActivity && entry.createdAt > found.lastActivity) found.lastActivity = entry.createdAt;
+    if (!found.jobTitle && !found.company) Object.assign(found, { jobTitle: entry.jobTitle, company: entry.company });
+  }
+  // The application being edited (no date yet) first, then the most recent activity.
+  return [...lines.values()].sort((a, b) =>
+    !a.lastActivity ? -1 : !b.lastActivity ? 1 : b.lastActivity.localeCompare(a.lastActivity),
+  );
+}
+
 function HistoryView({
   entries,
+  applications,
   experiences,
   onOpenApplication,
   onDelete,
   onCreate,
 }: {
   entries: HistorySummary[];
+  applications: ApplicationSummary[];
   experiences: Experience[];
   onOpenApplication: (applicationId: string) => void;
   onDelete: (id: string) => void;
   onCreate: () => void;
 }) {
   const { t, locale } = usePreferences();
-  const [kind, setKind] = useState<HistoryKind | "all">("all");
+  // Optional filters: show only offers that have all the selected results.
+  const [required, setRequired] = useState<HistoryKind[]>([]);
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<HistoryEntry | null>(null);
+  const [selected, setSelected] = useState<{ entry: HistoryEntry; versions: HistorySummary[] } | null>(null);
   const [loadingId, setLoadingId] = useState("");
   const [loadError, setLoadError] = useState("");
   const search = query.trim().toLocaleLowerCase();
-  const visible = entries.filter((entry) =>
-    (kind === "all" || entry.kind === kind) &&
-    (!search || [entry.jobTitle, entry.company].join(" ").toLocaleLowerCase().includes(search)),
+  const allLines = buildOfferLines(entries, applications);
+  const visible = allLines.filter((item) =>
+    required.every((kind) => item.byKind[kind].length > 0) &&
+    (!search || [item.jobTitle, item.company].join(" ").toLocaleLowerCase().includes(search)),
   );
   const roles = new Map(experiences.map((item) => [item.id, [item.role, item.company].filter(Boolean).join(" · ")]));
+  const filters: Array<{ kind: HistoryKind; label: string }> = [
+    { kind: "match_report", label: "Analyzed" },
+    { kind: "tailored_cv", label: "With a tailored CV" },
+    { kind: "letter", label: "With a letter" },
+  ];
 
-  async function open(id: string) {
+  async function open(id: string, versions: HistorySummary[]) {
     setLoadingId(id);
     setLoadError("");
     const entry = await loadHistoryEntry(id).catch(() => null);
     setLoadingId("");
-    if (entry) setSelected(entry);
+    if (entry) setSelected({ entry, versions });
     else setLoadError("This history entry could not be opened.");
+  }
+
+  function resultButton(kind: HistoryKind, versions: HistorySummary[]) {
+    const latest = versions[0];
+    if (!latest) return null;
+    const icon = kind === "match_report" ? <Sparkles size={14} /> : kind === "tailored_cv" ? <FileText size={14} /> : <Mail size={14} />;
+    const label = kind === "match_report" ? "Analysis" : kind === "tailored_cv" ? "CV" : "Letter";
+    return (
+      <button
+        className={"button button-outline small-button history-result-button" + (kind === "match_report" && latest.score !== null ? " match-" + matchBand(latest.score) : "")}
+        disabled={loadingId === latest.id}
+        key={kind}
+        onClick={() => open(latest.id, versions)}
+        title={t(HISTORY_LABELS[kind]) + " · " + formatDateTime(latest.createdAt, locale)}
+        type="button"
+      >
+        {loadingId === latest.id ? <LoaderCircle className="spin" size={14} /> : icon}
+        {t(label)}
+        {kind === "match_report" && latest.score !== null && <strong>{latest.score}/100</strong>}
+        {versions.length > 1 && <span className="history-count">×{versions.length}</span>}
+      </button>
+    );
   }
 
   return (
@@ -3078,58 +3146,56 @@ function HistoryView({
       <PageHeading
         eyebrow={t("YOUR WORK")}
         title={t("History")}
-        description={t("Every match analysis, tailored CV, and motivation letter, with its date and the offer it was made for.")}
+        description={t("One line per job offer, with the date and everything you did for it: match analysis, tailored CV, and motivation letter.")}
       />
       <section className="panel history-panel">
         <div className="history-filters">
-          <label className="application-picker">
-            <span className="field-label">{t("Type")}</span>
-            <select onChange={(event) => setKind(event.target.value as HistoryKind | "all")} value={kind}>
-              <option value="all">{t("All")}</option>
-              {(Object.keys(HISTORY_LABELS) as HistoryKind[]).map((value) => (
-                <option key={value} value={value}>{t(HISTORY_LABELS[value])}</option>
-              ))}
-            </select>
-          </label>
-          <label className="application-picker">
-            <span className="field-label">{t("Search")}</span>
-            <input onChange={(event) => setQuery(event.target.value)} placeholder={t("Job title or company")} type="search" value={query} />
+          <div className="history-chips" role="group" aria-label={t("Show only offers")}>
+            {filters.map((filter) => (
+              <button
+                aria-pressed={required.includes(filter.kind)}
+                key={filter.kind}
+                onClick={() => setRequired((current) => current.includes(filter.kind) ? current.filter((kind) => kind !== filter.kind) : [...current, filter.kind])}
+                type="button"
+              >
+                {t(filter.label)}
+              </button>
+            ))}
+          </div>
+          <label className="history-search">
+            <span className="visually-hidden">{t("Search")}</span>
+            <input onChange={(event) => setQuery(event.target.value)} placeholder={t("Search a job title or company")} type="search" value={query} />
           </label>
         </div>
         {loadError && <p className="inline-error" role="alert">{t(loadError)}</p>}
         {visible.length ? (
           <ul className="history-list">
-            {visible.map((entry) => (
-              <li className="history-item" key={entry.id}>
-                <button className="history-open" disabled={loadingId === entry.id} onClick={() => open(entry.id)} type="button">
-                  <span className={"history-kind history-kind-" + entry.kind}>
-                    {entry.kind === "match_report" ? <Sparkles size={15} /> : entry.kind === "tailored_cv" ? <FileText size={15} /> : <Mail size={15} />}
-                    {t(HISTORY_LABELS[entry.kind])}
-                  </span>
-                  <span className="history-job">
-                    <strong>{entry.jobTitle || t("Untitled application")}</strong>
-                    {entry.company && <span>{entry.company}</span>}
-                  </span>
-                  <span className="history-result">
-                    {entry.kind === "match_report" && entry.score !== null && (
-                      <span className={"history-score match-" + matchBand(entry.score)}>{entry.score}/100</span>
-                    )}
-                    {entry.verdict && <VerdictBadge verdict={entry.verdict} />}
-                    {entry.method === "template" && <span className="history-note">{t("Basic template (AI unavailable)")}</span>}
-                  </span>
-                  <time className="history-date" dateTime={entry.createdAt}>{formatDateTime(entry.createdAt, locale)}</time>
-                  {loadingId === entry.id ? <LoaderCircle className="spin" size={16} /> : <ChevronRight size={16} />}
-                </button>
-              </li>
-            ))}
+            {visible.map((item) => {
+              const report = item.byKind.match_report[0];
+              return (
+                <li className="history-line" key={item.applicationId}>
+                  <div className="history-offer">
+                    <strong>{item.jobTitle || t("Untitled application")}</strong>
+                    <span>{[item.company, item.lastActivity ? formatDateTime(item.lastActivity, locale) : t("In progress")].filter(Boolean).join(" · ")}</span>
+                  </div>
+                  {report?.verdict && <VerdictBadge verdict={report.verdict} />}
+                  <div className="history-actions">
+                    {(Object.keys(item.byKind) as HistoryKind[]).map((kind) => resultButton(kind, item.byKind[kind]))}
+                    <button className="button button-quiet small-button" onClick={() => onOpenApplication(item.applicationId)} type="button">
+                      {t("Open")} <ArrowRight size={14} />
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
         ) : (
           <EmptyState
             icon={<HistoryIcon size={21} />}
-            title={entries.length ? t("No entry matches these filters") : t("No history yet")}
-            detail={t("Analyze a job offer or generate a CV or letter in Create documents; each result is recorded here.")}
-            action={entries.length ? t("Clear filters") : t("Open document studio")}
-            onAction={entries.length ? () => { setKind("all"); setQuery(""); } : onCreate}
+            title={allLines.length ? t("No offer matches these filters") : t("No history yet")}
+            detail={t("Analyze a job offer or generate a CV or letter in Create documents; each offer then appears here with its results.")}
+            action={allLines.length ? t("Clear filters") : t("Open document studio")}
+            onAction={allLines.length ? () => { setRequired([]); setQuery(""); } : onCreate}
           />
         )}
       </section>
@@ -3139,45 +3205,63 @@ function HistoryView({
           {selected && (
             <>
               <DialogHeader>
-                <DialogTitle>{t(HISTORY_LABELS[selected.kind])} · {selected.jobTitle || t("Untitled application")}</DialogTitle>
+                <DialogTitle>{t(HISTORY_LABELS[selected.entry.kind])} · {selected.entry.jobTitle || t("Untitled application")}</DialogTitle>
                 <DialogDescription>
-                  {[selected.company, formatDateTime(selected.createdAt, locale)].filter(Boolean).join(" · ")}
+                  {[selected.entry.company, formatDateTime(selected.entry.createdAt, locale)].filter(Boolean).join(" · ")}
+                  {selected.entry.method === "template" && " · " + t("Basic template (AI unavailable)")}
                 </DialogDescription>
               </DialogHeader>
+              {selected.versions.length > 1 && (
+                <div className="history-versions" role="group" aria-label={t("Versions")}>
+                  <span className="field-label">{t("Versions")}</span>
+                  {selected.versions.map((version) => (
+                    <button
+                      aria-pressed={version.id === selected.entry.id}
+                      disabled={loadingId === version.id}
+                      key={version.id}
+                      onClick={() => version.id !== selected.entry.id && open(version.id, selected.versions)}
+                      type="button"
+                    >
+                      {formatDateTime(version.createdAt, locale)}
+                      {version.score !== null && ` · ${version.score}/100`}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="history-detail">
-                {selected.kind === "match_report" && (
-                  selected.matchReport
-                    ? <JobMatchReport report={selected.matchReport} analyzing={false} error="" outdated={false} canAnalyze={false} hasOffer onAnalyze={() => {}} readOnly />
+                {selected.entry.kind === "match_report" && (
+                  selected.entry.matchReport
+                    ? <JobMatchReport report={selected.entry.matchReport} analyzing={false} error="" outdated={false} canAnalyze={false} hasOffer onAnalyze={() => {}} readOnly />
                     : <p>{t("This result could not be displayed.")}</p>
                 )}
-                {selected.kind === "tailored_cv" && (
-                  selected.tailoredCv ? (
+                {selected.entry.kind === "tailored_cv" && (
+                  selected.entry.tailoredCv ? (
                     <div className="history-cv">
-                      <strong>{selected.tailoredCv.title}</strong>
-                      {selected.tailoredCv.summary && <p>{selected.tailoredCv.summary}</p>}
-                      {selected.tailoredCv.experiences.map((item) => (
+                      <strong>{selected.entry.tailoredCv.title}</strong>
+                      {selected.entry.tailoredCv.summary && <p>{selected.entry.tailoredCv.summary}</p>}
+                      {selected.entry.tailoredCv.experiences.map((item) => (
                         <section key={item.id}>
                           <h4>{roles.get(item.id) || t("Experience no longer in your profile")}</h4>
                           <p>{item.description}</p>
                         </section>
                       ))}
-                      {selected.tailoredCv.skills.length > 0 && <p><strong>{t("Skills")}: </strong>{selected.tailoredCv.skills.join(" · ")}</p>}
+                      {selected.entry.tailoredCv.skills.length > 0 && <p><strong>{t("Skills")}: </strong>{selected.entry.tailoredCv.skills.join(" · ")}</p>}
                     </div>
                   ) : <p>{t("This result could not be displayed.")}</p>
                 )}
-                {selected.kind === "letter" && <pre className="history-letter">{selected.letterText}</pre>}
-                {selected.jobOffer && (
+                {selected.entry.kind === "letter" && <pre className="history-letter">{selected.entry.letterText}</pre>}
+                {selected.entry.jobOffer && (
                   <details className="source-text">
                     <summary>{t("Job offer at that time")}</summary>
-                    <pre>{selected.jobOffer}</pre>
+                    <pre>{selected.entry.jobOffer}</pre>
                   </details>
                 )}
               </div>
               <DialogFooter className="form-actions">
-                <button className="button button-quiet" onClick={() => { const id = selected.id; setSelected(null); onDelete(id); }} type="button">
-                  <X size={15} /> {t("Delete entry")}
+                <button className="button button-quiet" onClick={() => { const id = selected.entry.id; setSelected(null); onDelete(id); }} type="button">
+                  <X size={15} /> {t("Delete this version")}
                 </button>
-                <button className="button button-primary" onClick={() => { const id = selected.applicationId; setSelected(null); onOpenApplication(id); }} type="button">
+                <button className="button button-primary" onClick={() => { const id = selected.entry.applicationId; setSelected(null); onOpenApplication(id); }} type="button">
                   {t("Open the application")} <ArrowRight size={15} />
                 </button>
               </DialogFooter>
