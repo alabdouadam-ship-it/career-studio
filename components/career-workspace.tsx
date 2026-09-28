@@ -797,6 +797,16 @@ export default function CareerWorkspace({
     sync.retry();
     applicationSync.retry();
   };
+  // A rejected change is on screen but not in the database; resending cannot
+  // help, so the way out is reloading the saved data.
+  const rejectedChanges = sync.rejected + applicationSync.rejected;
+  const rejectedReason = sync.rejectedReason || applicationSync.rejectedReason;
+  const reloadSavedData = () => {
+    if (!window.confirm(t("Reload your saved data? Changes that were not saved will be lost."))) return;
+    sync.discardRejected();
+    applicationSync.discardRejected();
+    window.location.reload();
+  };
   const [switchingApplication, setSwitchingApplication] = useState(false);
   // Dated record of match analyses, tailored CVs, and letters (newest first).
   const [history, setHistory] = useState(initialHistory);
@@ -1536,8 +1546,10 @@ export default function CareerWorkspace({
             <div className="topbar-actions">
               <div className={"save-indicator" + (syncState === "error" ? " save-error" : "")} aria-live="polite">
                 {syncState === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
-                <span>{t(saveStatus)}</span>
-                {syncState === "error" && (
+                <span title={rejectedChanges ? t(rejectedReason) : undefined}>{t(saveStatus)}</span>
+                {rejectedChanges > 0 ? (
+                  <button className="text-button" onClick={reloadSavedData} type="button">{t("Reload saved data")}</button>
+                ) : syncState === "error" && (
                   <button className="text-button" onClick={retrySync} type="button">{t("Retry")}</button>
                 )}
               </div>
