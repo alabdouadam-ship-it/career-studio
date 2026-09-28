@@ -1222,6 +1222,26 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
   margin-top: 14px;
 }
 
+.suggestion-field { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.suggestion-field > input:not([type="hidden"]) {
+  width: 100%; padding: 11px 12px; border: 1px solid var(--ui-line-e4e8f0, #e4e8f0);
+  border-radius: 8px; background: var(--ui-bg-fff, #fff); color: inherit; font: inherit;
+}
+.suggestion-field > input:focus-visible, .suggestion-option:focus-visible, .suggestion-tags button:focus-visible {
+  outline: 2px solid var(--ui-bg-5873df, #5873df); outline-offset: 2px;
+}
+.suggestion-options, .suggestion-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.suggestion-option, .suggestion-tags li {
+  border: 1px solid var(--ui-line-e4e8f0, #e4e8f0); border-radius: 8px;
+  background: var(--ui-bg-fff, #fff); color: inherit; padding: 6px 9px;
+  font-size: 12px; overflow-wrap: anywhere; max-width: 100%;
+}
+.suggestion-option { cursor: pointer; text-align: left; }
+.suggestion-option:hover { border-color: var(--ui-bg-5873df, #5873df); }
+.suggestion-tags { list-style: none; margin: 0; padding: 0; }
+.suggestion-tags li { display: flex; align-items: center; gap: 8px; }
+.suggestion-tags button { border: 0; background: transparent; color: inherit; cursor: pointer; font-size: 18px; padding: 0 4px; }
+
 .experience-skills ul {
   display: flex;
   flex-wrap: wrap;
@@ -3956,4 +3976,36 @@ html[data-ui-theme="dark"] .studio-doc-done { color: #5fd08e; }
   /* Links keep their text colour on paper; the PDF keeps them clickable. */
   .resume-contact-list a { color: inherit !important; text-decoration: none !important; }
   .resume-qr svg { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+}
+
+
+/* Save problems and form validation */
+.form-error {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid #f1c3bf;
+  border-radius: 8px;
+  color: #8f1f17;
+  background: #fdf0ef;
+  font-size: 13px;
+  line-height: 1.45;
+}
+html[data-ui-theme="dark"] .form-error { border-color: #7a3431; color: #ffb4ab; background: #3a1d1d; }
+.save-rejected-trigger { color: inherit; font-weight: 700; }
+.save-rejected { display: grid; gap: 10px; width: min(360px, calc(100vw - 32px)); font-size: 12px; }
+.save-rejected > p { margin: 0; line-height: 1.45; }
+.save-rejected ul { display: grid; gap: 8px; max-height: 260px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.save-rejected li { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.save-rejected li > span { display: grid; min-width: 0; gap: 2px; }
+.save-rejected li strong { overflow-wrap: anywhere; }
+.save-rejected li small { color: var(--muted-foreground); }
+.save-rejected > .button { justify-self: start; }
+.suggestion-pending {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  align-items: center;
+  margin: 4px 0 0;
+  color: var(--ui-fg-81652a, #81652a);
+  font-size: 12px;
 }

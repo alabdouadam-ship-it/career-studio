@@ -80,6 +80,8 @@ import { accountInitials, type AccountIdentity } from "@/lib/account";
 import Image from "next/image";
 import { savedCount, type Locale } from "@/lib/i18n";
 import { parseExperienceSkills } from "@/lib/experience-skills";
+import { SuggestionInput } from "@/components/suggestion-input";
+import { skillSuggestions, hobbySuggestions } from "@/lib/suggestions";
 import {
   EMPTY_DATA,
   EMPTY_PROFILE,
@@ -116,6 +118,8 @@ import { deleteHistoryEntry, loadHistoryEntry, recordHistory } from "@/app/actio
 import { historySummaryOf, type HistoryEntry, type HistoryInput, type HistoryKind, type HistorySummary } from "@/lib/career/history";
 import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertInList } from "@/lib/career/changes";
 import { applyImportPlan, buildImportPlan, profileHasRecords, type ImportPlan } from "@/lib/career/import-merge";
+import { changesProblem, type ChangesProblem } from "@/lib/career/validate";
+import { REJECTED_MESSAGE, type RejectedChange } from "@/lib/save-queue";
 import { ImportReview } from "@/components/import-review";
 import { CvImportsPanel } from "@/components/cv-imports-panel";
 import { QrCode } from "@/components/qr-code";
@@ -137,6 +141,19 @@ type ViewKey =
   | "settings";
 
 type RecordSection = "experience" | "education" | "skill" | "credential" | "hobby";
+type ListKey = "experiences" | "education" | "skills" | "credentials" | "hobbies";
+const SECTION_LIST: Record<RecordSection, ListKey> = {
+  experience: "experiences", education: "education", skill: "skills", credential: "credentials", hobby: "hobbies",
+};
+const LIST_SECTION = Object.fromEntries(Object.entries(SECTION_LIST).map(([section, list]) => [list, section])) as Record<ListKey, RecordSection>;
+// Form labels for validation messages, by field name in the saved data.
+const FIELD_LABELS: Record<string, string> = {
+  role: "Job title", company: "Company", location: "Location", startDate: "From", endDate: "To",
+  description: "What you did", notes: "Notes (optional)", qualification: "Degree or qualification",
+  institution: "School or institution", details: "Details", name: "Name", category: "Category (optional)",
+  issuer: "Issued by", type: "Type", issueDate: "Issue date", expiryDate: "Expiry date",
+  credentialId: "Credential ID (optional)", url: "Verification link (optional)",
+};
 type OutputTab = "cv" | "letter";
 /** Steps of the document studio: the offer (and its analysis), the documents to create, review and export. */
 type StudioStep = "offer" | "documents" | "review";
@@ -712,6 +729,11 @@ function makeLetter(
     .join("\n");
 }
 
+/** Current values of a form, to tell whether the user changed anything. */
+function formSnapshot(form: HTMLFormElement) {
+  return JSON.stringify([...new FormData(form).entries()].map(([name, value]) => [name, typeof value === "string" ? value : value.name]));
+}
+
 // Application saves, deletions, and history entries share one queue so they
 // reach the database in order (an entry needs its application to exist).
 type ApplicationOperation =
@@ -750,6 +772,19 @@ export default function CareerWorkspace({
     item: Record<string, unknown> | null;
   } | null>(null);
   const [importDraft, setImportDraft] = useState<ImportedDraft | null>(null);
+  // Entry form: validation message, and the values it opened with (to detect changes).
+  const [formError, setFormError] = useState("");
+  const [importReviewError, setImportReviewError] = useState("");
+  const recordFormRef = useRef<HTMLFormElement>(null);
+  const recordFormSnapshot = useRef("");
+  useEffect(() => {
+    if (!activeForm) return;
+    // After the form and its fields (including suggestion tags) have rendered.
+    const frame = window.requestAnimationFrame(() => {
+      if (recordFormRef.current) recordFormSnapshot.current = formSnapshot(recordFormRef.current);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeForm]);
   const [importSelection, setImportSelection] = useState({ contact: true });
   // Per-item choices for the CV being imported (see lib/career/import-merge.ts).
   const [importPlan, setImportPlan] = useState<ImportPlan | null>(null);
@@ -799,8 +834,23 @@ export default function CareerWorkspace({
   };
   // A rejected change is on screen but not in the database; resending cannot
   // help, so the way out is reloading the saved data.
-  const rejectedChanges = sync.rejected + applicationSync.rejected;
-  const rejectedReason = sync.rejectedReason || applicationSync.rejectedReason;
+  const rejectedChanges: RejectedChange[] = [...sync.rejected, ...applicationSync.rejected];
+  // Where a refused record can be corrected: its form, the profile, or the application.
+  // The record on screen still holds the refused version, so the user edits it and saves again.
+  function rejectedTarget(key: string): (() => void) | null {
+    const [kind, id] = key.split(":");
+    if (kind === "profile") return () => setView("profile");
+    if (kind === "application") return () => void openHistoryApplication(id);
+    if (kind in LIST_SECTION && id) {
+      const list = workspace[kind as ListKey] as Array<{ id: string }>;
+      const item = list.find((entry) => entry.id === id);
+      if (item) return () => openForm(LIST_SECTION[kind as ListKey], item as Record<string, unknown>);
+    }
+    return null;
+  }
+  function fixRejected(key: string) {
+    rejectedTarget(key)?.();
+  }
   const reloadSavedData = () => {
     if (!window.confirm(t("Reload your saved data? Changes that were not saved will be lost."))) return;
     sync.discardRejected();
@@ -865,7 +915,12 @@ export default function CareerWorkspace({
     const app = JSON.parse(applicationJson) as Application;
     if (!hasApplicationContent(app)) return;
     lastApplicationJson.current = applicationJson;
-    saveApplicationDebounced("application:" + app.id, { kind: "save", app }, 1000);
+    saveApplicationDebounced("application:" + app.id, { kind: "save", app }, {
+      delay: 1000,
+      label: t("Application") + " · " + (applicationLabel(app) || t("Untitled application")),
+    });
+    // t only changes with the language; the label is informational.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applicationId, applicationJson, saveApplicationDebounced]);
 
   const applicationList: ApplicationSummary[] = hasApplicationContent(currentApplication)
@@ -876,7 +931,10 @@ export default function CareerWorkspace({
   // `app` is the application as it was when the work started, plus the new result.
   function recordHistoryEntry(app: Application, entry: HistoryInput) {
     setHistory((current) => [historySummaryOf(entry, app, new Date().toISOString()), ...current]);
-    applicationSync.save({ kind: "history", app, entry });
+    applicationSync.save({ kind: "history", app, entry }, {
+      key: "history:" + entry.id,
+      label: t("History") + " · " + (applicationLabel(app) || t("Untitled application")),
+    });
   }
 
   async function removeHistoryEntry(id: string) {
@@ -955,7 +1013,7 @@ export default function CareerWorkspace({
     const id = applicationId;
     applicationSync.cancel("application:" + id);
     // Deleting an application that was never stored is a harmless no-op.
-    applicationSync.save({ kind: "delete", id });
+    applicationSync.save({ kind: "delete", id }, { key: "application:" + id, label: t("Delete this application") });
     setApplications((list) => list.filter((item) => item.id !== id));
     // The database removes the application's history entries with it.
     setHistory((list) => list.filter((item) => item.applicationId !== id));
@@ -1146,7 +1204,7 @@ export default function CareerWorkspace({
       }
     }
     const { records, changes } = applyImportPlan(current, importPlan, importId, newId);
-    sync.save({
+    const batch: CareerChanges = {
       ...changes,
       cvImport: {
         id: importId,
@@ -1156,7 +1214,15 @@ export default function CareerWorkspace({
         unassignedText: importDraft.unassignedText.slice(0, 100000),
       },
       profile,
-    });
+    };
+    // Checked like the server does: the review stays open instead of showing unsaved items.
+    const problem = changesProblem(batch);
+    if (problem) {
+      setImportReviewError(describeProblem(problem));
+      return;
+    }
+    setImportReviewError("");
+    sync.save(batch, { key: "import:" + importId, label: t("CV import") + " · " + importDraft.fileName });
     setWorkspace({
       ...current,
       ...records,
@@ -1175,14 +1241,33 @@ export default function CareerWorkspace({
     section: RecordSection,
     item?: Record<string, unknown> | Experience | Education | Skill | Credential,
   ) {
+    setFormError("");
     setActiveForm({ section, item: item ? { ...item } : null });
   }
 
+  // Closing a changed form asks first, so typed work is never lost silently.
+  function closeForm() {
+    const form = recordFormRef.current;
+    if (form && formSnapshot(form) !== recordFormSnapshot.current && !window.confirm(t("Discard your changes to this item?"))) return;
+    setFormError("");
+    setActiveForm(null);
+  }
+
+  // Validates the record like the server does. On a problem the form stays
+  // open with a message; nothing is shown as saved that would be refused.
   function saveRecord(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!activeForm) return;
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     const text = (name: string, fallback = "") => String(form.get(name) ?? fallback).trim();
+    // A tag being typed but not added is not saved silently: the user adds or discards it.
+    const pending = [...form.entries()].find(([name, value]) => name.endsWith(":pending") && String(value).trim());
+    if (pending) {
+      setFormError(t("Add or discard the skill you started typing: ") + String(pending[1]).trim());
+      formElement.querySelector<HTMLInputElement>("[data-pending-input]")?.focus();
+      return;
+    }
     const id = String(activeForm.item?.id ?? newId());
     // Editing keeps the record's link to the CV it was imported from.
     // Saving the form marks the record as edited, which protects it from "Replace" on a later CV import.
@@ -1192,6 +1277,11 @@ export default function CareerWorkspace({
       sourceImportId: typeof activeForm.item?.sourceImportId === "string" ? activeForm.item.sourceImportId : null,
       edited: true,
     };
+    let key: ListKey;
+    let label: string;
+    let changes: CareerChanges;
+    let apply: (current: CareerData) => CareerData;
+    let nextView: ViewKey;
     if (activeForm.section === "experience") {
       const item: Experience = {
         ...meta,
@@ -1202,12 +1292,14 @@ export default function CareerWorkspace({
         endDate: text("endDate"),
         current: form.get("current") === "on",
         description: text("description"),
-        skills: parseExperienceSkills(form.get("experienceSkills")),
+        skills: parseExperienceSkills(form.getAll("experienceSkills")),
       };
-      const { changes, skills } = saveExperienceChanges(workspace, item, newId);
-      setWorkspace((current) => ({ ...current, experiences: upsertInList(current.experiences, item), skills }));
-      sync.save(changes);
-      setView("experience");
+      const result = saveExperienceChanges(workspace, item, newId);
+      key = "experiences";
+      label = t("Experience") + " · " + ([item.role, item.company].filter(Boolean).join(", ") || t("Untitled role"));
+      changes = result.changes;
+      apply = (current) => ({ ...current, experiences: upsertInList(current.experiences, item), skills: result.skills });
+      nextView = "experience";
     } else if (activeForm.section === "education") {
       const item: Education = {
         ...meta,
@@ -1218,21 +1310,24 @@ export default function CareerWorkspace({
         endDate: text("endDate"),
         details: text("details"),
       };
-      setWorkspace((current) => ({ ...current, education: upsertInList(current.education, item) }));
-      sync.save(saveRecordChanges(workspace, "education", item));
-      setView("education");
+      key = "education";
+      label = t("Education") + " · " + (item.qualification || t("Untitled qualification"));
+      changes = saveRecordChanges(workspace, "education", item);
+      apply = (current) => ({ ...current, education: upsertInList(current.education, item) });
+      nextView = "education";
     } else if (activeForm.section === "skill") {
       const item: Skill = { ...meta, name: text("name"), category: text("category") };
-      if (!item.name) return;
       // One profile skill per name (case-insensitive), as enforced by the database.
       const duplicate = workspace.skills.some((entry) => entry.id !== id && entry.name.toLocaleLowerCase() === item.name.toLocaleLowerCase());
       if (duplicate) {
-        window.alert(t("This skill is already in your profile."));
+        setFormError(t("This skill is already in your profile."));
         return;
       }
-      setWorkspace((current) => ({ ...current, skills: upsertInList(current.skills, item) }));
-      sync.save(saveRecordChanges(workspace, "skills", item));
-      setView("skills");
+      key = "skills";
+      label = t("Skill") + " · " + item.name;
+      changes = saveRecordChanges(workspace, "skills", item);
+      apply = (current) => ({ ...current, skills: upsertInList(current.skills, item) });
+      nextView = "skills";
     } else if (activeForm.section === "hobby") {
       const kind = text("kind", "hobby");
       const item: Hobby = {
@@ -1242,10 +1337,11 @@ export default function CareerWorkspace({
         showOnCv: form.get("showOnCv") === "on",
         kind: kind === "interest" || kind === "habit" ? kind : "hobby",
       };
-      if (!item.name) return;
-      setWorkspace((current) => ({ ...current, hobbies: upsertInList(current.hobbies, item) }));
-      sync.save(saveRecordChanges(workspace, "hobbies", item));
-      setView("hobbies");
+      key = "hobbies";
+      label = t("Hobby") + " · " + item.name;
+      changes = saveRecordChanges(workspace, "hobbies", item);
+      apply = (current) => ({ ...current, hobbies: upsertInList(current.hobbies, item) });
+      nextView = "hobbies";
     } else {
       const item: Credential = {
         ...meta,
@@ -1257,16 +1353,36 @@ export default function CareerWorkspace({
         credentialId: text("credentialId"),
         url: text("url"),
       };
-      setWorkspace((current) => ({ ...current, credentials: upsertInList(current.credentials, item) }));
-      sync.save(saveRecordChanges(workspace, "credentials", item));
-      setView("credentials");
+      key = "credentials";
+      label = t("Certificate") + " · " + (item.name || t("Untitled credential"));
+      changes = saveRecordChanges(workspace, "credentials", item);
+      apply = (current) => ({ ...current, credentials: upsertInList(current.credentials, item) });
+      nextView = "credentials";
     }
+    const problem = changesProblem(changes);
+    if (problem) {
+      setFormError(describeProblem(problem));
+      formElement.querySelector<HTMLElement>(`[name="${problem.field}"]`)?.focus();
+      return;
+    }
+    setWorkspace(apply);
+    sync.save(changes, { key: `${key}:${id}`, label });
+    setView(nextView);
+    setFormError("");
     setActiveForm(null);
+  }
+
+  function describeProblem(problem: ChangesProblem) {
+    const field = t(FIELD_LABELS[problem.field] ?? problem.field);
+    if (problem.kind === "too_long") return t("This field is too long: ") + field + " (" + t("max. ") + (problem.max ?? 0).toLocaleString(locale) + ")";
+    if (problem.kind === "required") return t("This field is required: ") + field;
+    return t("This field is not valid: ") + field;
   }
 
   function removeRecord(section: RecordSection, id: string) {
     if (!window.confirm(t("Remove this item from your career profile?"))) return;
-    const key = ({ experience: "experiences", education: "education", skill: "skills", credential: "credentials", hobby: "hobbies" } as const)[section];
+    const key = SECTION_LIST[section];
+    const removedItem = (workspace[key] as Array<{ id: string; name?: string; role?: string; qualification?: string }>).find((item) => item.id === id);
     setWorkspace((current) => {
       const next = { ...current, [key]: (current[key] as Array<{ id: string }>).filter((item) => item.id !== id) };
       // Deleting a profile skill also removes it from experiences (the database cascades the links).
@@ -1279,7 +1395,11 @@ export default function CareerWorkspace({
       }
       return next as CareerData;
     });
-    sync.save(deleteRecordChanges(key, id));
+    // Same key as the record's saves: deleting it clears an earlier rejection of that record.
+    sync.save(deleteRecordChanges(key, id), {
+      key: `${key}:${id}`,
+      label: t("Remove ") + (removedItem?.name ?? removedItem?.role ?? removedItem?.qualification ?? ""),
+    });
   }
 
   // Generates the requested documents with AI. A job-specific CV is only
@@ -1546,10 +1666,37 @@ export default function CareerWorkspace({
             <div className="topbar-actions">
               <div className={"save-indicator" + (syncState === "error" ? " save-error" : "")} aria-live="polite">
                 {syncState === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
-                <span title={rejectedChanges ? t(rejectedReason) : undefined}>{t(saveStatus)}</span>
-                {rejectedChanges > 0 ? (
-                  <button className="text-button" onClick={reloadSavedData} type="button">{t("Reload saved data")}</button>
-                ) : syncState === "error" && (
+                {rejectedChanges.length > 0 ? (
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <button className="text-button save-rejected-trigger" type="button">
+                        {t("Not saved: ") + rejectedChanges.length}
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="save-rejected">
+                      <p>{t(REJECTED_MESSAGE)}</p>
+                      <ul>
+                        {rejectedChanges.map((item) => (
+                          <li key={item.key}>
+                            <span>
+                              <strong>{item.label || t("A change")}</strong>
+                              <small>{t(item.reason)}</small>
+                            </span>
+                            {rejectedTarget(item.key) && (
+                              <button className="button button-outline small-button" onClick={() => fixRejected(item.key)} type="button">
+                                <Pencil size={14} /> {t("Fix")}
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      <button className="button button-quiet small-button" onClick={reloadSavedData} type="button">
+                        <RotateCcw size={14} /> {t("Reload saved data")}
+                      </button>
+                    </PopoverContent>
+                  </Popover>
+                ) : <span>{t(saveStatus)}</span>}
+                {rejectedChanges.length > 0 ? null : syncState === "error" && (
                   <button className="text-button" onClick={retrySync} type="button">{t("Retry")}</button>
                 )}
               </div>
@@ -1599,7 +1746,7 @@ export default function CareerWorkspace({
                 onChange={(profile) => {
                   setWorkspace((current) => ({ ...current, profile }));
                   // Typing is coalesced into one save shortly after the last keystroke.
-                  sync.saveDebounced("profile", { profile });
+                  sync.saveDebounced("profile", { profile }, { label: t("Personal profile") });
                 }}
               />
             )}
@@ -1886,7 +2033,7 @@ export default function CareerWorkspace({
         </section>
       </div>
 
-      <Dialog open={Boolean(activeForm)} onOpenChange={(open) => !open && setActiveForm(null)}>
+      <Dialog open={Boolean(activeForm)} onOpenChange={(open) => !open && closeForm()}>
         <DialogContent className="record-dialog" closeLabel={t("Close")}>
           <DialogHeader>
             <DialogTitle>
@@ -1903,7 +2050,7 @@ export default function CareerWorkspace({
               {t("Saved to your career profile in your account.")}</DialogDescription>
           </DialogHeader>
           {activeForm && (
-            <form className="record-form" onSubmit={saveRecord}>
+            <form className="record-form" onSubmit={saveRecord} ref={recordFormRef}>
               {activeForm.section === "experience" && (
                 <>
                   <div className="form-grid">
@@ -1970,17 +2117,16 @@ export default function CareerWorkspace({
                       rows={5}
                     />
                   </FormField>
-                  <FormField
+                  <SuggestionInput
+                    key={String(activeForm.item?.id ?? "new-experience")}
+                    name="experienceSkills"
+                    multiple
+                    initial={parseExperienceSkills(activeForm.item?.skills)}
+                    catalog={skillSuggestions}
+                    existing={workspace.skills.map((skill) => skill.name)}
                     label={t("Skills used in this experience")}
-                    help={t("Separate skills with commas or new lines. They are added to your Skills section. Removing one here only removes it from this experience.")}
-                  >
-                    <textarea
-                      defaultValue={parseExperienceSkills(activeForm.item?.skills).join(", ")}
-                      name="experienceSkills"
-                      placeholder={t("e.g. Project management, Excel, Team leadership")}
-                      rows={3}
-                    />
-                  </FormField>
+                    help={t("Pick skills or type your own and press Enter. You can paste a comma-separated list. Skills are added to your profile; removing a tag only unlinks it from this experience.")}
+                  />
                 </>
               )}
               {activeForm.section === "education" && (
@@ -2036,15 +2182,7 @@ export default function CareerWorkspace({
               )}
               {activeForm.section === "skill" && (
                 <div className="form-grid">
-                  <FormField label={t("Skill")} required>
-                    <input
-                      autoFocus
-                      defaultValue={fieldValue("name")}
-                      name="name"
-                      placeholder={t("e.g. Stakeholder management")}
-                      required
-                    />
-                  </FormField>
+                  <SuggestionInput key={String(activeForm.item?.id ?? "new-skill")} name="name" label={t("Skill")} initial={fieldValue("name")} catalog={skillSuggestions} existing={workspace.skills.map((skill) => skill.name)} required />
                   <FormField label={t("Category (optional)")}>
                     <input
                       defaultValue={fieldValue("category")}
@@ -2056,9 +2194,7 @@ export default function CareerWorkspace({
               )}
               {activeForm.section === "hobby" && (
                 <>
-                  <FormField label={t("Hobby or interest")} required>
-                    <input autoFocus name="name" defaultValue={fieldValue("name")} placeholder={t("e.g. Hiking, photography, or playing guitar")} required maxLength={120} />
-                  </FormField>
+                  <SuggestionInput key={String(activeForm.item?.id ?? "new-hobby")} name="name" label={t("Hobby or interest")} initial={fieldValue("name")} catalog={hobbySuggestions} required />
                   <FormField label={t("Type")}>
                     <select name="kind" defaultValue={fieldValue("kind") || "hobby"}>
                       <option value="hobby">{t("Hobby")}</option>
@@ -2146,10 +2282,11 @@ export default function CareerWorkspace({
                   rows={3}
                 />
               </FormField>
+              {formError && <p className="form-error" role="alert">{formError}</p>}
               <DialogFooter className="form-actions">
                 <button
                   className="button button-quiet"
-                  onClick={() => setActiveForm(null)}
+                  onClick={closeForm}
                   type="button"
                 >
                   {t("Cancel")}</button>
@@ -2164,7 +2301,10 @@ export default function CareerWorkspace({
       <Dialog
         open={Boolean(importDraft)}
         onOpenChange={(open) => {
-          if (!open) setImportDraft(null);
+          if (!open) {
+            setImportDraft(null);
+            setImportReviewError("");
+          }
         }}
       >
         <DialogContent className="import-dialog" closeLabel={t("Close")}>
@@ -2256,6 +2396,7 @@ export default function CareerWorkspace({
                   : t("Headings and dates are recognized heuristically. Review imported items for accuracy; scanned PDFs without selectable text need manual entry.")}</p>
             </div>
           )}
+          {importReviewError && <p className="form-error" role="alert">{importReviewError}</p>}
           <DialogFooter className="form-actions">
             <button
               className="button button-quiet"
@@ -2574,7 +2715,7 @@ function RecordsView({
   onAdd: () => void;
   children: ReactNode;
 }) {
-  const { t } = usePreferences();
+  const { t, locale } = usePreferences();
   return (
     <div className="view-stack">
       <div className="page-heading records-heading">
@@ -2587,7 +2728,7 @@ function RecordsView({
       </div>
       <div className="records-subheading">
         <span className="section-icon">{icon}</span>
-        <strong>{count} {count === 1 ? "item" : "items"}</strong>
+        <strong>{count.toLocaleString(locale)} {t(count === 1 ? "item" : "items")}</strong>
         <span>{t("in your career profile")}</span>
       </div>
       {children}
@@ -3601,12 +3742,14 @@ function StudioHeader({
           return (
             <li key={item.id}>
               <button
+                // Named even when only the number or a check mark is visible (small screens).
+                aria-label={[`${index + 1}. ${t(item.label)}`, item.status, done && !current ? t("completed") : ""].filter(Boolean).join(", ")}
                 aria-current={current ? "step" : undefined}
                 className={"studio-step-button" + (current ? " current" : "") + (done ? " done" : "")}
                 onClick={() => onStepChange(item.id)}
                 type="button"
               >
-                <span className="studio-step-dot">{done && !current ? <Check size={13} /> : index + 1}</span>
+                <span aria-hidden="true" className="studio-step-dot">{done && !current ? <Check size={13} /> : index + 1}</span>
                 <span className="studio-step-label">{t(item.label)}</span>
                 {item.status && <span className="studio-step-status">{item.status}</span>}
               </button>

@@ -52,6 +52,11 @@ credentials are intentionally not included in the source archive.
 
 ## Current functionality
 
+- Searchable French/English suggestions for skills and hobbies, with custom
+  wording always available. Experience skills use removable tags and reuse
+  saved profile skills. The starter catalog spans multiple fields and can be
+  extended in `lib/suggestions.ts`; no AI call is needed for suggestions.
+
 - French (default) and English interface, with France/UK flag controls.
 - Five interface themes: Classic, Light, Blue, Green, and Dark, selected using
   colour swatches. Language and appearance persist in browser cookies and apply

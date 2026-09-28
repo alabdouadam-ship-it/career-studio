@@ -22,6 +22,7 @@ export function useCareerSync<T>(send: Sender<T>) {
 
   return {
     ...status,
+    rejectedCount: status.rejected.length,
     save: queue.save,
     saveDebounced: queue.saveDebounced,
     retry: queue.retry,

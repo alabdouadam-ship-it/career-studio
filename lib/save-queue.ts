@@ -4,13 +4,18 @@
 // - A batch that fails for a temporary reason (network, server) stays at the
 //   head of the queue and is resent on the next save or retry().
 // - A batch the server rejects for good (invalid input, a database rule) cannot
-//   succeed if resent. It is kept aside as "rejected", later batches are still
-//   sent, and the status stays in error until the user reloads the saved data:
-//   the screen shows an edit that is not in the database, so a later successful
-//   save must never hide that.
+//   succeed if resent. It is kept aside as "rejected" with the record it belongs
+//   to, later batches are still sent, and the status stays in error: the screen
+//   shows an edit that is not in the database, so a later unrelated save must
+//   never hide that. The rejection is cleared when the same record is saved (or
+//   deleted) successfully, or when the user reloads the saved data.
 
 export type SaveResult = { ok: true } | { ok: false; error: string; retryable: boolean };
 export type Sender<T> = (changes: T) => Promise<SaveResult>;
+
+/** What a batch saves: key identifies the record (e.g. "experiences:<id>"), label names it for the user. */
+export type SaveMeta = { key?: string; label?: string };
+export type RejectedChange = { key: string; label: string; reason: string };
 
 export type SaveStatus = {
   state: "saved" | "saving" | "error";
@@ -19,24 +24,25 @@ export type SaveStatus = {
   /** A temporary failure is waiting: retry() resends it. */
   retryable: boolean;
   /** Changes the server refused; they are shown on screen but not saved. */
-  rejected: number;
-  /** Why the most recent change was refused. */
-  rejectedReason: string;
+  rejected: RejectedChange[];
 };
 
 export const REJECTED_MESSAGE = "Some changes were rejected and are not saved. Reload to see your saved data.";
 const NETWORK_ERROR: SaveResult = { ok: false, error: "Your changes could not be saved. Please try again.", retryable: true };
 
-export const INITIAL_SAVE_STATUS: SaveStatus = { state: "saved", error: "", retryable: false, rejected: 0, rejectedReason: "" };
+export const INITIAL_SAVE_STATUS: SaveStatus = { state: "saved", error: "", retryable: false, rejected: [] };
+
+type Entry<T> = { changes: T; meta: SaveMeta };
 
 export class SaveQueue<T> {
-  private queue: T[] = [];
-  private rejectedChanges: Array<{ changes: T; error: string }> = [];
-  private timers = new Map<string, { timer: ReturnType<typeof setTimeout>; changes: T }>();
+  private queue: Entry<T>[] = [];
+  private rejectedChanges: RejectedChange[] = [];
+  private timers = new Map<string, { timer: ReturnType<typeof setTimeout>; entry: Entry<T> }>();
   private current: Promise<void> | null = null;
   private retryError = "";
   private readonly send: Sender<T>;
   private readonly onStatus: (status: SaveStatus) => void;
+  private anonymous = 0;
 
   constructor(send: Sender<T>, onStatus: (status: SaveStatus) => void = () => {}) {
     this.send = send;
@@ -44,14 +50,13 @@ export class SaveQueue<T> {
   }
 
   get status(): SaveStatus {
-    const rejected = this.rejectedChanges.length;
     const busy = this.current !== null || this.queue.length > 0 || this.timers.size > 0;
+    const rejected = [...this.rejectedChanges];
     return {
-      state: this.retryError || rejected ? "error" : busy ? "saving" : "saved",
-      error: rejected ? REJECTED_MESSAGE : this.retryError,
+      state: this.retryError || rejected.length ? "error" : busy ? "saving" : "saved",
+      error: rejected.length ? REJECTED_MESSAGE : this.retryError,
       retryable: Boolean(this.retryError),
       rejected,
-      rejectedReason: this.rejectedChanges.at(-1)?.error ?? "",
     };
   }
 
@@ -60,20 +65,22 @@ export class SaveQueue<T> {
     return this.queue.length > 0 || this.timers.size > 0 || this.rejectedChanges.length > 0;
   }
 
-  save = (changes: T) => {
-    this.queue.push(changes);
+  save = (changes: T, meta: SaveMeta = {}) => {
+    this.queue.push({ changes, meta });
     void this.flush();
   };
 
   /** Coalesces rapid changes under one key (e.g. typing in the profile form) into one save. */
-  saveDebounced = (key: string, changes: T, delay = 700) => {
+  saveDebounced = (key: string, changes: T, options: { delay?: number; label?: string } = {}) => {
     const pending = this.timers.get(key);
     if (pending) clearTimeout(pending.timer);
+    const entry = { changes, meta: { key, label: options.label } };
     const timer = setTimeout(() => {
       this.timers.delete(key);
-      this.save(changes);
-    }, delay);
-    this.timers.set(key, { timer, changes });
+      this.queue.push(entry);
+      void this.flush();
+    }, options.delay ?? 700);
+    this.timers.set(key, { timer, entry });
     this.emit();
   };
 
@@ -122,17 +129,25 @@ export class SaveQueue<T> {
     this.retryError = "";
     this.emit();
     while (this.queue.length) {
-      const result = await this.send(this.queue[0]).catch(() => NETWORK_ERROR);
+      const entry = this.queue[0];
+      const result = await this.send(entry.changes).catch(() => NETWORK_ERROR);
       if (result.ok) {
         this.queue.shift();
+        // A newer version of the same record is saved: its earlier rejection no longer applies.
+        if (entry.meta.key) this.rejectedChanges = this.rejectedChanges.filter((item) => item.key !== entry.meta.key);
       } else if (result.retryable) {
         this.retryError = result.error;
         return;
       } else {
         // Resending cannot succeed: keep it visible and continue with later changes.
-        this.rejectedChanges.push({ changes: this.queue.shift() as T, error: result.error });
-        this.emit();
+        this.queue.shift();
+        const key = entry.meta.key ?? `change:${++this.anonymous}`;
+        this.rejectedChanges = [
+          ...this.rejectedChanges.filter((item) => item.key !== key),
+          { key, label: entry.meta.label ?? "", reason: result.error },
+        ];
       }
+      this.emit();
     }
   }
 
