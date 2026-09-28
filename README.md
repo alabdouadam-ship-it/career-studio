@@ -170,3 +170,17 @@ header and Apache 2.0 license in `vendor/pdfjs.LICENSE`. Other dependencies
 retain their respective licenses in the installed packages.
 
 Framework reference: [Next.js installation documentation](https://nextjs.org/docs/app/getting-started/installation).
+
+### Application tracker
+
+Applications (formerly History) now has status filters and a tracker available from each application and the document studio. Statuses: Preparing, Applied, Interview, Offer, Rejected, Withdrawn. Notes and dated status events are saved explicitly; dates and event notes can be corrected. The latest added event determines the current status, even if an older event's date is later corrected. Existing applications start as Preparing without an invented status date.
+
+Apply `supabase/migrations/20260929090000_application_tracker.sql` with `npm run db:push` using an authorized Supabase account, or run that migration in the project's SQL editor. It requires the existing application-history migration's composite ownership key. Tracking is stored separately from document autosaves, protected by ownership RLS, with revision checks to reject stale saves. Failed saves keep the draft visible. Deleting an application also deletes its tracking data.
+
+If the database migration is missing, the rest of the site remains available and the tracker displays a migration message.
+
+### Profile cleanup
+
+The Profile cleanup / Nettoyage du profil screen groups missing details, possible duplicates, and date checks. Review opens the existing record editor; skill merges use the existing confirmation workflow. Nothing is automatically merged or deleted. Overlapping roles and future dates are review suggestions, since parallel or planned work can be valid. Year-only dates are compared conservatively; future certificate expiry is accepted.
+
+Migration `20260929100000_profile_cleanup.sql` stores each user's ignored findings under RLS. A dismissal stores only a SHA-256 digest of a canonical snapshot of the affected records, so editing those records makes the finding visible again; unrelated edits and record reordering do not. Show ignored suggestions allows restoring a dismissal. Failed preference saves leave the finding visible and display an error. Certificates and hobbies are not required for completeness.

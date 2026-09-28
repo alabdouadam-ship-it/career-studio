@@ -1,0 +1,83 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { usePreferences } from "@/components/preferences";
+import { loadTrackers, saveTracker } from "@/app/actions/tracker";
+import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, localToday, type Tracker, type TrackerEvent, type ApplicationStatus } from "@/lib/career/tracker";
+
+export function ApplicationTracker({ initial, title, onSaved, onClose }: { initial: Tracker; title: string; onSaved: (tracker: Tracker) => void; onClose: () => void }) {
+  const { t, locale } = usePreferences();
+  const [tracker, setTracker] = useState(initial);
+  const [notes, setNotes] = useState(initial.notes);
+  const [status, setStatus] = useState<ApplicationStatus>(initial.status);
+  const [date, setDate] = useState(localToday);
+  const [note, setNote] = useState("");
+  const [editing, setEditing] = useState<TrackerEvent | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const dirty = notes !== tracker.notes || note !== (editing?.note ?? "") || status !== (editing?.status ?? tracker.status) || date !== (editing?.date ?? localToday());
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => { if (dirty || busy) event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, busy]);
+  function close() {
+    if (!busy && (!dirty || window.confirm(t("Discard unsaved tracker changes?")))) onClose();
+  }
+  async function persist(withEvent: boolean) {
+    setBusy(true); setError(""); setSaved(false);
+    try {
+      const result = await saveTracker({ applicationId: tracker.application_id, revision: tracker.revision, notes,
+        event: withEvent ? { id: editing?.id ?? crypto.randomUUID(), status, date, note } : null, edit: Boolean(editing) });
+      if (!result.ok) { setError(result.error); return; }
+      setTracker(result.tracker); onSaved(result.tracker); setSaved(true);
+      if (withEvent) { setEditing(null); setNote(""); setDate(localToday()); setStatus(result.tracker.status); }
+    } catch { setError("The tracker could not be saved. Your draft is still open."); }
+    finally { setBusy(false); }
+  }
+  async function reload() {
+    if (dirty && !window.confirm(t("Discard unsaved tracker changes?"))) return;
+    setBusy(true);
+    try {
+      const result = await loadTrackers();
+      if (!result.ok) { setError(result.error); return; }
+      const next = result.trackers.find((item) => item.application_id === tracker.application_id) ?? emptyTracker(tracker.application_id);
+      setTracker(next); onSaved(next); setNotes(next.notes); setStatus(next.status); setEditing(null); setDate(localToday()); setNote(""); setError(""); setSaved(false);
+    } catch { setError("Application tracking data could not be read."); }
+    finally { setBusy(false); }
+  }
+  return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
+    <DialogContent className="record-dialog tracker-dialog" closeLabel={t("Close")}>
+      <DialogHeader><DialogTitle>{t("Application tracker")} · {title}</DialogTitle><DialogDescription>{t("Current status: ") + t(STATUS_LABELS[tracker.status])}</DialogDescription></DialogHeader>
+      <form onSubmit={(event) => { event.preventDefault(); void persist(true); }}>
+        <fieldset disabled={busy} className="tracker-fields">
+          <label className="form-field"><span className="field-label">{t("Application notes")}</span><textarea maxLength={10000} rows={4} value={notes} onChange={(event) => { setNotes(event.target.value); setSaved(false); }} /></label>
+          <button className="button button-outline small-button tracker-save-notes" type="button" onClick={() => void persist(false)}>{t("Save notes")}</button>
+          <h3 className="tracker-heading">{t(editing ? "Edit status event" : "Record a status")}</h3>
+          <div className="form-grid">
+            <label className="form-field"><span className="field-label">{t("Status")}</span><select disabled={Boolean(editing)} value={status} onChange={(event) => { setStatus(event.target.value as ApplicationStatus); setSaved(false); }}>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>
+            <label className="form-field"><span className="field-label">{t("Date")}</span><input type="date" required value={date} onChange={(event) => { setDate(event.target.value); setSaved(false); }} /></label>
+          </div>
+          <label className="form-field"><span className="field-label">{t("Event note (optional)")}</span><textarea maxLength={4000} rows={3} value={note} onChange={(event) => { setNote(event.target.value); setSaved(false); }} /></label>
+          <p>{t("The latest recorded event sets the current status. Editing a date does not change the status.")}</p>
+          <div className="form-actions tracker-actions"><button className="button button-primary" type="submit">{t(busy ? "Saving…" : editing ? "Save changes" : "Record status")}</button><button className="button button-quiet" type="button" onClick={close}>{t("Close")}</button></div>
+        </fieldset>
+      </form>
+      {error && <div role="alert" className="inline-error">{t(error)} <button className="button button-outline" disabled={busy} onClick={() => void reload()}>{t("Reload tracker")}</button></div>}
+      {saved && <p role="status">{t("Saved")}</p>}
+      <h3 className="tracker-heading">{t("Status history")}</h3>
+      {!tracker.events.length && <p>{t("No status events yet. Record your first step above.")}</p>}
+      <ol className="tracker-timeline">{[...tracker.events].reverse().map((event) => <li key={event.id}>
+        <span><strong>{t(STATUS_LABELS[event.status])}</strong> · <time dateTime={event.date}>{new Date(event.date + "T12:00:00Z").toLocaleDateString(locale)}</time></span>
+        {event.note && <p>{event.note}</p>}
+        <button className="button button-outline small-button" disabled={busy} onClick={() => {
+          if ((note !== (editing?.note ?? "") || date !== (editing?.date ?? localToday()) || status !== (editing?.status ?? tracker.status)) && !window.confirm(t("Discard unsaved tracker changes?"))) return;
+          setEditing(event); setStatus(event.status); setDate(event.date); setNote(event.note); setSaved(false);
+        }}>{t("Edit date and note")}</button>
+      </li>)}</ol>
+      {editing && <button className="button button-outline" disabled={busy} onClick={() => { if (dirty && !window.confirm(t("Discard unsaved tracker changes?"))) return; setEditing(null); setStatus(tracker.status); setDate(localToday()); setNote(""); }}>{t("Record another status")}</button>}
+    </DialogContent>
+  </Dialog>;
+}

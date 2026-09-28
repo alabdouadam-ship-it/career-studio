@@ -1,0 +1,25 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { APPLICATION_STATUSES, emptyTracker, trackerDate, trackerInput, trackerSchema } from "../lib/career/tracker.ts";
+
+const id = "00000000-0000-4000-8000-000000000001";
+const event = { id, status: "interview", date: "2026-09-28", note: "Second interview" };
+test("legacy applications start in preparing without inventing a historical date", () => {
+  assert.deepEqual(trackerSchema.parse(emptyTracker(id)), { application_id: id, status: "preparing", notes: "", events: [], revision: 0 });
+});
+test("calendar dates reject rollover and ambiguous date formats", () => {
+  for (const date of ["2026-02-29", "2026-02-30", "2026-13-01", "28/09/2026", "", "2026-09-28T00:00:00Z"]) assert.equal(trackerDate.safeParse(date).success, false, date);
+  assert.equal(trackerDate.safeParse("2024-02-29").success, true);
+});
+test("every supported status accepts notes and a dated event", () => {
+  for (const status of APPLICATION_STATUSES) assert.equal(trackerInput.safeParse({ applicationId: id, revision: 0, notes: "Follow up", event: { ...event, status }, edit: false }).success, true);
+});
+test("invalid identity, unknown status, missing revision, and oversized notes are rejected", () => {
+  const input = { applicationId: id, revision: 0, notes: "", event, edit: false };
+  for (const change of [{ applicationId: "someone-else" }, { revision: -1 }, { revision: undefined }, { notes: "x".repeat(10001) }, { event: { ...event, status: "unknown" } }, { event: { ...event, note: "x".repeat(4001) } }]) assert.equal(trackerInput.safeParse({ ...input, ...change }).success, false);
+});
+test("notes-only saves do not need a status event and history retains repeat interviews", () => {
+  assert.equal(trackerInput.safeParse({ applicationId: id, revision: 3, notes: "Call Friday", event: null, edit: false }).success, true);
+  const history = [{ ...event, status: "interview" }, { ...event, id: "00000000-0000-4000-8000-000000000002", date: "2026-10-01" }];
+  assert.equal(trackerSchema.parse({ ...emptyTracker(id), events: history, status: "interview", revision: 2 }).events.length, 2);
+});

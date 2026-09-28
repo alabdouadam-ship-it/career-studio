@@ -1,4 +1,7 @@
 "use client";
+import { flushSync } from "react-dom";
+import { measureCvPages } from "@/lib/measure-cv";
+import { preExportWarnings, type ExportWarning } from "@/lib/career/pre-export";
 
 import {
   useEffect,
@@ -72,6 +75,9 @@ import {
 } from "@/components/ui/select";
 import { signOut } from "@/app/auth/actions";
 import { usePreferences, PreferenceControls } from "@/components/preferences";
+import { ApplicationTracker } from "@/components/application-tracker";
+import { loadTrackers } from "@/app/actions/tracker";
+import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from "@/lib/career/tracker";
 import { requestAI } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
 import { extractDocumentText } from "@/lib/document-text";
@@ -121,6 +127,9 @@ import { changesProblem, type ChangesProblem } from "@/lib/career/validate";
 import { sortByRecent } from "@/lib/career/chronology";
 import { profilePrompts, type ProfilePrompt } from "@/lib/career/completion";
 import { mergeSkills, skillUsage } from "@/lib/career/skill-tools";
+import { ProfileCleanup } from "@/components/profile-cleanup";
+import { loadCleanupDismissals } from "@/app/actions/cleanup";
+import type { CleanupTarget } from "@/lib/career/cleanup";
 import { SkillsList } from "@/components/skills-list";
 import { ExperienceOrderChoice } from "@/components/experience-order";
 import { REJECTED_MESSAGE, type RejectedChange } from "@/lib/save-queue";
@@ -142,6 +151,7 @@ type ViewKey =
   | "hobbies"
   | "create"
   | "history"
+  | "cleanup"
   | "settings";
 
 type RecordSection = "experience" | "education" | "skill" | "credential" | "hobby";
@@ -200,7 +210,8 @@ const NAV_ITEMS = [
   { id: "credentials", label: "Certificates", icon: Award },
   { id: "hobbies", label: "Hobbies & interests", icon: Heart },
   { id: "create", label: "Create documents", icon: FileText },
-  { id: "history", label: "History", icon: HistoryIcon },
+  { id: "history", label: "Applications", icon: HistoryIcon },
+  { id: "cleanup", label: "Profile cleanup", icon: Sparkles },
 ] as const;
 
 const STOP_WORDS = new Set(
@@ -625,7 +636,8 @@ function sectionLabel(view: ViewKey) {
     credentials: "Certificates & diplomas",
     hobbies: "Hobbies & interests",
     create: "Create documents",
-    history: "History",
+    history: "Applications",
+    cleanup: "Profile cleanup",
     settings: "Settings & privacy",
   };
   return labels[view];
@@ -757,6 +769,8 @@ export default function CareerWorkspace({
   initialApplication,
   initialHistory,
   initialImports,
+  initialTracking,
+  initialCleanup,
 }: {
   account: AccountIdentity;
   initialData: CareerData;
@@ -764,9 +778,31 @@ export default function CareerWorkspace({
   initialApplication: Application;
   initialHistory: HistorySummary[];
   initialImports: CvImportSummary[];
+  initialTracking: Awaited<ReturnType<typeof loadTrackers>>;
+  initialCleanup: Awaited<ReturnType<typeof loadCleanupDismissals>>;
 }) {
   const { t, locale } = usePreferences();
   const [view, setView] = useState<ViewKey>("overview");
+  const [trackers, setTrackers] = useState<Record<string, Tracker>>(() => Object.fromEntries(initialTracking.ok ? initialTracking.trackers.map((item) => [item.application_id, item]) : []));
+  const [trackingError, setTrackingError] = useState(initialTracking.ok ? "" : initialTracking.error);
+  const [trackingId, setTrackingId] = useState<string | null>(null);
+  const [trackingBusy, setTrackingBusy] = useState(false);
+  async function openTracker(id: string) {
+    if (trackingBusy) return;
+    setTrackingBusy(true); setTrackingError("");
+    try {
+      if (id === applicationId) {
+        if (!hasApplicationContent(currentApplication)) { setTrackingError("Add a job title, a company, or a job offer first."); return; }
+        const saved = await saveApplication(currentApplication);
+        if (!saved.ok) { setTrackingError(saved.error); return; }
+      }
+      const result = await loadTrackers();
+      if (!result.ok) { setTrackingError(result.error); return; }
+      setTrackers(Object.fromEntries(result.trackers.map((item) => [item.application_id, item])));
+      setTrackingId(id);
+    } catch { setTrackingError("Application tracking data could not be read."); }
+    finally { setTrackingBusy(false); }
+  }
   // Loaded on the server from Supabase; every change is saved back through Server Actions.
   const [workspace, setWorkspace] = useState<CareerData>(initialData);
   const sync = useCareerSync<CareerChanges>(saveCareerChanges);
@@ -880,6 +916,8 @@ export default function CareerWorkspace({
   // Dated record of match analyses, tailored CVs, and letters (newest first).
   const [history, setHistory] = useState(initialHistory);
   const [printMode, setPrintMode] = useState<PrintMode>("both");
+  const [exportCheck, setExportCheck] = useState<{ mode: PrintMode; checking: boolean; warnings: ExportWarning[] } | null>(null);
+  const exportBusy = useRef(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
 
@@ -1409,7 +1447,7 @@ export default function CareerWorkspace({
   }
 
   // Opens what a profile suggestion is about, with the missing field focused.
-  function openPrompt(prompt: ProfilePrompt) {
+  function openPrompt(prompt: CleanupTarget) {
     if (prompt.section === "profile") {
       setView("profile");
       if (prompt.field) setFocusRequest(`[data-profile-field="${prompt.field}"]`);
@@ -1516,9 +1554,38 @@ export default function CareerWorkspace({
     setStudioStep("review");
   }
 
-  function printDocuments(mode: PrintMode) {
-    setPrintMode(mode);
-    window.setTimeout(() => window.print(), 120);
+  function finishPrint() {
+    setExportCheck(null);
+    // Let React remove the modal and its focus lock before opening print preview.
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => window.print()));
+  }
+
+  async function printDocuments(mode: PrintMode) {
+    if (exportBusy.current) return;
+    exportBusy.current = true;
+    flushSync(() => {
+      setPrintMode(mode);
+      setExportCheck({ mode, checking: true, warnings: [] });
+    });
+    try {
+      const area = document.getElementById("print-area");
+      const pages = mode !== "letter" && area ? await measureCvPages(area) : null;
+      const warnings = preExportWarnings({ mode, profile: workspace.profile, cvOutdated: isCvOutdated, letterOutdated: isLetterOutdated, cvPages: pages, letterText: letterDraft });
+      if (warnings.length) setExportCheck({ mode, checking: false, warnings });
+      else finishPrint();
+    } finally { exportBusy.current = false; }
+  }
+
+  function fixExportWarning(warning: ExportWarning) {
+    setExportCheck(null);
+    if (warning.action === "contact") {
+      setView("profile");
+      setFocusRequest(`[data-profile-field="${warning.field}"]`);
+    } else {
+      setView("create");
+      setStudioStep("review");
+      setOutputTab(warning.action);
+    }
   }
 
   function exportBackup() {
@@ -1973,6 +2040,7 @@ export default function CareerWorkspace({
                 offerStatus={jobMatch ? `${jobMatch.score}/100` : ""}
                 documentsStatus={[tailoredCv && t("CV"), generated && t("Letter")].filter(Boolean).join(" · ")}
               />
+              <div className="tracker-strip"><button className="button button-outline" disabled={trackingBusy} onClick={() => void openTracker(applicationId)}>{t("Application tracker")} · {t(STATUS_LABELS[trackers[applicationId]?.status ?? "preparing"])}</button></div>
               <CreateDocumentsView
                 key={applicationId}
                 step={studioStep}
@@ -2028,6 +2096,9 @@ export default function CareerWorkspace({
 
             {view === "history" && (
               <HistoryView
+                trackers={trackers}
+                onTrack={(id) => void openTracker(id)}
+                trackingBusy={trackingBusy}
                 entries={history}
                 applications={applicationList}
                 experiences={workspace.experiences}
@@ -2040,6 +2111,7 @@ export default function CareerWorkspace({
               />
             )}
 
+            <div hidden={view !== "cleanup"}><ProfileCleanup data={workspace} initial={initialCleanup} onReview={openPrompt} onSkills={() => setView("skills")} /></div>
             {view === "settings" && (
               <SettingsView
                 saveStatus={saveStatus}
@@ -2049,10 +2121,12 @@ export default function CareerWorkspace({
                 importsPanel={<CvImportsPanel imports={cvImports} itemCounts={importItemCounts} onDelete={removeCvImport} />}
               />
             )}
+            {(view === "history" || view === "create") && trackingError && <p className="inline-error" role="alert">{t(trackingError)}</p>}
           </main>
         </section>
       </div>
 
+      {trackingId && <ApplicationTracker key={trackingId} initial={trackers[trackingId] ?? emptyTracker(trackingId)} title={applicationLabel(applicationList.find((item) => item.id === trackingId) ?? { name: "", jobTitle: "", company: "" }) || t("Untitled application")} onSaved={(item) => setTrackers((current) => ({ ...current, [item.application_id]: item }))} onClose={() => setTrackingId(null)} />}
       <Dialog open={Boolean(activeForm)} onOpenChange={(open) => !open && closeForm()}>
         <DialogContent className="record-dialog" closeLabel={t("Close")}>
           <DialogHeader>
@@ -2444,6 +2518,25 @@ export default function CareerWorkspace({
         </div>
       )}
 
+      <Dialog open={exportCheck !== null} onOpenChange={(open) => { if (!open && !exportCheck?.checking) setExportCheck(null); }}>
+        <DialogContent className="record-dialog export-check-dialog" closeLabel={t("Close")} showCloseButton={!exportCheck?.checking}>
+          <DialogHeader>
+            <DialogTitle>{t("Before you export")}</DialogTitle>
+            <DialogDescription>{t("Review these suggestions, or export the document as it is.")}</DialogDescription>
+          </DialogHeader>
+          {exportCheck?.checking ? <p role="status">{t("Checking document length…")}</p> : <>
+            <ul className="export-check-list">{exportCheck?.warnings.map((warning) => <li key={warning.id}>
+              <div><strong>{t(warning.message)}</strong>{warning.pages && <p>{t("Estimated A4 pages: ") + warning.pages}</p>}</div>
+              <button className="button button-outline small-button" onClick={() => fixExportWarning(warning)}>{t(warning.action === "contact" ? "Edit contact details" : warning.action === "cv" ? "Review CV" : "Review letter")}</button>
+            </li>)}</ul>
+            <p className="export-check-note">{t("Page counts are estimates based on the A4 print layout. Check the final print preview; margins, scaling, and page breaks can change the result.")}</p>
+            <DialogFooter className="form-actions">
+              <button className="button button-quiet" onClick={() => setExportCheck(null)}>{t("Cancel")}</button>
+              <button className="button button-primary" onClick={finishPrint}>{t("Export anyway")}</button>
+            </DialogFooter>
+          </>}
+        </DialogContent>
+      </Dialog>
       <div
         className={"print-area " + printClass}
         data-print-mode={printMode}
@@ -2709,10 +2802,10 @@ function ProfileView({
               <input autoComplete="email" data-profile-field="email" onChange={(event) => update("email", event.target.value)} placeholder="you@example.com" type="email" value={profile.email} />
             </FormField>
             <FormField label={t("Phone")}>
-              <input autoComplete="tel" onChange={(event) => update("phone", event.target.value)} placeholder="+1 555 010 2040" type="tel" value={profile.phone} />
+              <input autoComplete="tel" data-profile-field="phone" onChange={(event) => update("phone", event.target.value)} placeholder="+1 555 010 2040" type="tel" value={profile.phone} />
             </FormField>
             <FormField label={t("Location")}>
-              <input autoComplete="address-level2" onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
+              <input autoComplete="address-level2" data-profile-field="location" onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
             </FormField>
             <FormField label={t("Website")}>
               <input onChange={(event) => update("website", event.target.value)} placeholder="yourwebsite.com" value={profile.website} />
@@ -3458,6 +3551,9 @@ function buildOfferLines(entries: HistorySummary[], applications: ApplicationSum
 }
 
 function HistoryView({
+  trackers,
+  onTrack,
+  trackingBusy,
   entries,
   applications,
   experiences,
@@ -3469,6 +3565,9 @@ function HistoryView({
   onNameWithAI,
 }: {
   entries: HistorySummary[];
+  trackers: Record<string, Tracker>;
+  onTrack: (id: string) => void;
+  trackingBusy: boolean;
   applications: ApplicationSummary[];
   experiences: Experience[];
   onOpenApplication: (applicationId: string) => void;
@@ -3496,7 +3595,9 @@ function HistoryView({
   const [loadError, setLoadError] = useState("");
   const search = query.trim().toLocaleLowerCase();
   const allLines = buildOfferLines(entries, applications);
+  const [statusFilter, setStatusFilter] = useState("all");
   const visible = allLines.filter((item) =>
+    (statusFilter === "all" || (trackers[item.applicationId]?.status ?? "preparing") === statusFilter) &&
     required.every((kind) => item.byKind[kind].length > 0) &&
     (!search || [item.name, item.jobTitle, item.company].join(" ").toLocaleLowerCase().includes(search)),
   );
@@ -3542,11 +3643,12 @@ function HistoryView({
     <div className="view-stack">
       <PageHeading
         eyebrow={t("YOUR WORK")}
-        title={t("History")}
-        description={t("One line per job offer, with the date and everything you did for it: match analysis, tailored CV, and motivation letter.")}
+        title={t("Applications")}
+        description={t("Track your applications, status dates, notes, and generated documents.")}
       />
       <section className="panel history-panel">
         <div className="history-filters">
+          <label>{t("Status")}<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">{t("All statuses")}</option>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>
           <div className="history-chips" role="group" aria-label={t("Show only offers")}>
             {filters.map((filter) => (
               <button
@@ -3622,6 +3724,7 @@ function HistoryView({
                   )}
                   {report?.verdict && <VerdictBadge verdict={report.verdict} />}
                   <div className="history-actions">
+                    <button className="button button-outline small-button" disabled={trackingBusy} onClick={() => onTrack(item.applicationId)} aria-label={t("Application tracker") + ": " + (applicationLabel(item) || t("Untitled application"))}>{t(STATUS_LABELS[trackers[item.applicationId]?.status ?? "preparing"])}</button>
                     {(Object.keys(item.byKind) as HistoryKind[]).map((kind) => resultButton(kind, item.byKind[kind]))}
                     <button className="button button-quiet small-button" onClick={() => onOpenApplication(item.applicationId)} type="button">
                       {t("Open")} <ArrowRight size={14} />
@@ -3637,7 +3740,7 @@ function HistoryView({
             title={allLines.length ? t("No offer matches these filters") : t("No history yet")}
             detail={t("Analyze a job offer or generate a CV or letter in Create documents; each offer then appears here with its results.")}
             action={allLines.length ? t("Clear filters") : t("Open document studio")}
-            onAction={allLines.length ? () => { setRequired([]); setQuery(""); } : onCreate}
+            onAction={allLines.length ? () => { setRequired([]); setQuery(""); setStatusFilter("all"); } : onCreate}
           />
         )}
       </section>

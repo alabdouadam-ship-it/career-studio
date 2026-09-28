@@ -4173,3 +4173,34 @@ html[data-ui-theme="dark"] .skills-duplicates { border-color: #6b5520; color: #f
   .studio-header-menus { flex-wrap: wrap; width: 100%; margin-left: 0; }
   .studio-new { flex: 1 1 auto; }
 }
+
+/* Application tracking shares theme colors with existing forms. */
+.tracker-dialog { max-height: 90dvh; overflow-y: auto; }
+.tracker-fields { display: grid; gap: 14px; border: 0; padding: 0; min-width: 0; }
+.tracker-fields p { margin: 0; color: var(--muted-foreground); font-size: 12px; }
+.tracker-save-notes { justify-self: start; }
+.tracker-heading { margin: 6px 0 0; color: var(--foreground); font-size: 14px; font-weight: 700; }
+.tracker-timeline { display: grid; gap: 12px; margin: 0; padding-left: 20px; font-size: 13px; }
+.tracker-timeline li { display: grid; gap: 6px; justify-items: start; }
+.tracker-timeline p { margin: 0; color: var(--muted-foreground); }
+.tracker-timeline p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tracker-strip { margin: 0 0 16px; }
+.tracker-actions { position: sticky; bottom: 0; background: var(--background); padding: 12px 0; z-index: 1; }
+
+.cleanup-panel { padding: 24px; }
+.cleanup-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; margin-bottom: 16px; }
+.cleanup-controls label { display: flex; align-items: center; gap: 8px; }
+.cleanup-controls .cleanup-filter { flex: 0 1 auto; width: min(100%, 260px); flex-direction: column; align-items: stretch; gap: 6px; }
+.cleanup-list { list-style: none; padding: 0; display: grid; gap: 16px; }
+.cleanup-list > li { border: 1px solid var(--border); border-radius: 12px; padding: 16px; overflow-wrap: anywhere; }
+.cleanup-targets { display: grid; gap: 8px; margin: 12px 0; }
+.cleanup-targets > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+@media (max-width: 640px) { .cleanup-controls { align-items: stretch; flex-direction: column; gap: 12px; } .cleanup-controls .cleanup-filter { width: 100%; } .cleanup-panel { padding: 16px; } }
+
+.export-check-dialog { max-height: 90dvh; overflow-y: auto; }
+.export-check-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.export-check-list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+.export-check-list li > div { flex: 1; }
+.export-check-list button { flex-shrink: 0; }
+.export-check-note { font-size: .85rem; color: var(--muted-foreground); }
+@media (max-width: 640px) { .export-check-list li { align-items: flex-start; flex-direction: column; } }

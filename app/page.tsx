@@ -1,3 +1,5 @@
+import { loadCleanupDismissals } from "@/app/actions/cleanup";
+import { loadTrackers } from "@/app/actions/tracker";
 import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
 import { emptyApplication } from "@/lib/career/applications";
@@ -17,11 +19,13 @@ export default async function Home() {
   // Name, email, and picture come from the verified session token (Google via Supabase).
   const account = accountFromClaims(data.claims);
   // Career data lives in Supabase; a new account's profile starts with the Google name and email.
-  const [career, applications, history, imports] = await Promise.all([
+  const [career, applications, history, imports, tracking, cleanup] = await Promise.all([
     loadCareerData(supabase, data.claims.sub, { name: account.fullName, email: account.email }),
     loadApplications(supabase, data.claims.sub),
     loadHistory(supabase, data.claims.sub),
     loadCvImports(supabase, data.claims.sub),
+    loadTrackers(),
+    loadCleanupDismissals(),
   ]);
   return (
     <CareerWorkspace
@@ -31,6 +35,8 @@ export default async function Home() {
       initialApplications={applications.summaries}
       initialHistory={history}
       initialImports={imports}
+      initialTracking={tracking}
+      initialCleanup={cleanup}
       // Without saved applications, a new one starts; it is stored once it has content.
       initialApplication={applications.latest ?? emptyApplication(randomUUID())}
     />
