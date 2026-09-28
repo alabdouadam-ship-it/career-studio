@@ -172,7 +172,37 @@ export const french: Record<string, string> = {
   "Delete this application, its documents, its match report, and its history?": "Supprimer cette candidature, ses documents, son rapport d’adéquation et son historique ?",
   "The history entry could not be saved. Please try again.": "L’entrée de l’historique n’a pas pu être enregistrée. Réessayez.",
   "The history entry could not be deleted. Please try again.": "L’entrée de l’historique n’a pas pu être supprimée. Réessayez.",
-  "experience": "expérience", "education": "formation", "skill": "compétence", "credential": "certification"
+  "experience": "expérience", "education": "formation", "skill": "compétence", "credential": "certification",
+  // Skills list: search, filters, duplicates.
+  "Possible duplicates: ": "Doublons possibles : ", "Review": "Examiner", "Search your skills": "Rechercher dans vos compétences",
+  "Category": "Catégorie", "All categories": "Toutes les catégories", "No category": "Sans catégorie", "Sort": "Tri",
+  "By category": "Par catégorie", "A to Z": "De A à Z", "Order saved": "Ordre d’enregistrement",
+  "Showing ": "Affichées : ", " of ": " sur ", "No skill matches your search.": "Aucune compétence ne correspond à votre recherche.",
+  "Review possible duplicates": "Examiner les doublons possibles",
+  "Choose the name to keep. Experiences using the other names will use it, and notes are combined. Nothing is merged until you confirm.": "Choisissez le nom à conserver. Les expériences qui utilisent les autres noms utiliseront celui-ci, et les notes sont regroupées. Rien n’est fusionné sans votre confirmation.",
+  "Name to keep": "Nom à conserver", "Used in experiences: ": "Utilisée dans des expériences : ", "Not used in an experience": "Utilisée dans aucune expérience",
+  "Merge": "Fusionner", "Keep separate": "Garder séparées", "Merge skills": "Fusion de compétences",
+  "More suggestions": "Plus de suggestions",
+  // Overview: actionable suggestions.
+  "suggestion": "suggestion", "suggestions": "suggestions", "Essentials complete": "L’essentiel est complet",
+  "To strengthen your CV:": "Pour renforcer votre CV :", "Show fewer": "Afficher moins", "Show all suggestions": "Afficher toutes les suggestions",
+  "Your CV essentials are filled in. Certificates and hobbies are optional.": "L’essentiel de votre CV est renseigné. Les certifications et les loisirs sont facultatifs.",
+  "Optional": "Facultatif", "Add what you enjoy outside work": "Ajoutez ce que vous aimez en dehors du travail",
+  "detail to add": "détail à compléter", "details to add": "détails à compléter",
+  "Add your full name": "Ajoutez votre nom complet", "Add an email address employers can use": "Ajoutez une adresse e-mail pour les recruteurs",
+  "Add a professional title": "Ajoutez un titre professionnel", "Write a short professional summary": "Rédigez une courte présentation professionnelle",
+  "Add your most recent job or internship": "Ajoutez votre poste ou stage le plus récent",
+  "Add a job title to this experience": "Ajoutez un intitulé de poste à cette expérience",
+  "Add an employer to this experience": "Ajoutez un employeur à cette expérience",
+  "Add dates to this experience": "Ajoutez des dates à cette expérience",
+  "Describe what you did in this experience": "Décrivez vos missions dans cette expérience",
+  "Add your highest diploma or training": "Ajoutez votre diplôme ou formation le plus élevé",
+  "Add the school to this qualification": "Ajoutez l’établissement de cette formation",
+  "Add a few skills to use in your CVs": "Ajoutez quelques compétences à utiliser dans vos CV",
+  // Tailored CV: experience order.
+  "Experience order": "Ordre des expériences", "Most relevant first": "Les plus pertinentes d’abord", "Most recent first": "Les plus récentes d’abord",
+  "Experiences are listed by date, the most recent first.": "Les expériences sont classées par date, de la plus récente à la plus ancienne.",
+  "The AI put the experiences closest to this offer first, so an older role can come before a newer one. You can also move them by hand.": "L’IA a placé en tête les expériences les plus proches de cette offre : un poste plus ancien peut donc précéder un poste plus récent. Vous pouvez aussi les déplacer à la main.",
 };
 
 const english = Object.fromEntries(Object.entries(french).map(([key, value]) => [value, key]));

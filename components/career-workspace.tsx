@@ -59,7 +59,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -119,6 +118,11 @@ import { historySummaryOf, type HistoryEntry, type HistoryInput, type HistoryKin
 import { deleteRecordChanges, saveExperienceChanges, saveRecordChanges, upsertInList } from "@/lib/career/changes";
 import { applyImportPlan, buildImportPlan, profileHasRecords, type ImportPlan } from "@/lib/career/import-merge";
 import { changesProblem, type ChangesProblem } from "@/lib/career/validate";
+import { sortByRecent } from "@/lib/career/chronology";
+import { profilePrompts, type ProfilePrompt } from "@/lib/career/completion";
+import { mergeSkills, skillUsage } from "@/lib/career/skill-tools";
+import { SkillsList } from "@/components/skills-list";
+import { ExperienceOrderChoice } from "@/components/experience-order";
 import { REJECTED_MESSAGE, type RejectedChange } from "@/lib/save-queue";
 import { ImportReview } from "@/components/import-review";
 import { CvImportsPanel } from "@/components/cv-imports-panel";
@@ -770,7 +774,19 @@ export default function CareerWorkspace({
   const [activeForm, setActiveForm] = useState<{
     section: RecordSection;
     item: Record<string, unknown> | null;
+    /** Field to focus when the form opens (from a profile suggestion). */
+    focus?: string;
   } | null>(null);
+  // Selector of a field to focus once the view showing it has rendered.
+  const [focusRequest, setFocusRequest] = useState("");
+  useEffect(() => {
+    if (!focusRequest) return;
+    const frame = window.requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(focusRequest)?.focus();
+      setFocusRequest("");
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusRequest, view]);
   const [importDraft, setImportDraft] = useState<ImportedDraft | null>(null);
   // Entry form: validation message, and the values it opened with (to detect changes).
   const [formError, setFormError] = useState("");
@@ -781,7 +797,10 @@ export default function CareerWorkspace({
     if (!activeForm) return;
     // After the form and its fields (including suggestion tags) have rendered.
     const frame = window.requestAnimationFrame(() => {
-      if (recordFormRef.current) recordFormSnapshot.current = formSnapshot(recordFormRef.current);
+      const form = recordFormRef.current;
+      if (!form) return;
+      recordFormSnapshot.current = formSnapshot(form);
+      if (activeForm.focus) form.querySelector<HTMLElement>(`[name="${activeForm.focus}"]`)?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
   }, [activeForm]);
@@ -1138,14 +1157,8 @@ export default function CareerWorkspace({
     }
   }
 
-  const completion = [
-    Boolean(workspace.profile.name),
-    Boolean(workspace.profile.email),
-    Boolean(workspace.profile.summary),
-    workspace.experiences.length > 0,
-    workspace.education.length > 0,
-    workspace.skills.length > 0,
-  ].filter(Boolean).length;
+  // Concrete next steps for the CV essentials (optional sections are not included).
+  const prompts = profilePrompts(workspace);
 
   async function handleImport(event: FormEvent<HTMLInputElement>) {
     const input = event.currentTarget;
@@ -1237,12 +1250,14 @@ export default function CareerWorkspace({
     setView("overview");
   }
 
+  /** focus: name of the field to focus instead of the first one. */
   function openForm(
     section: RecordSection,
     item?: Record<string, unknown> | Experience | Education | Skill | Credential,
+    focus?: string,
   ) {
     setFormError("");
-    setActiveForm({ section, item: item ? { ...item } : null });
+    setActiveForm({ section, item: item ? { ...item } : null, focus });
   }
 
   // Closing a changed form asks first, so typed work is never lost silently.
@@ -1379,6 +1394,32 @@ export default function CareerWorkspace({
     return t("This field is not valid: ") + field;
   }
 
+  // Merges reviewed duplicate skills into the one kept, in one save.
+  function mergeSkillRecords(keepId: string, mergeIds: string[]) {
+    const result = mergeSkills(workspace, keepId, mergeIds);
+    if (!result) return;
+    const problem = changesProblem(result.changes);
+    if (problem) {
+      window.alert(describeProblem(problem));
+      return;
+    }
+    setWorkspace((current) => mergeSkills(current, keepId, mergeIds)?.data ?? current);
+    const kept = result.data.skills.find((skill) => skill.id === keepId);
+    sync.save(result.changes, { key: `skills:${keepId}`, label: t("Merge skills") + " · " + (kept?.name ?? "") });
+  }
+
+  // Opens what a profile suggestion is about, with the missing field focused.
+  function openPrompt(prompt: ProfilePrompt) {
+    if (prompt.section === "profile") {
+      setView("profile");
+      if (prompt.field) setFocusRequest(`[data-profile-field="${prompt.field}"]`);
+      return;
+    }
+    const list = SECTION_LIST[prompt.section];
+    const item = prompt.recordId ? (workspace[list] as Array<{ id: string }>).find((entry) => entry.id === prompt.recordId) : undefined;
+    openForm(prompt.section, item as Record<string, unknown> | undefined, prompt.field);
+  }
+
   function removeRecord(section: RecordSection, id: string) {
     if (!window.confirm(t("Remove this item from your career profile?"))) return;
     const key = SECTION_LIST[section];
@@ -1439,6 +1480,8 @@ export default function CareerWorkspace({
       if (cvResult.status === "fulfilled" && cvResult.value) {
         try {
           next = sanitizeTailoredCv(tailoredCvSchema.parse(JSON.parse(cvResult.value.text)), workspace.experiences, workspace.skills);
+          // A new version keeps the experience order the user chose.
+          if (tailoredCv?.experienceOrder) next = { ...next, experienceOrder: tailoredCv.experienceOrder };
         } catch {
           notices.push("cv:AI returned an unusable response. Please try again.");
         }
@@ -1727,13 +1770,11 @@ export default function CareerWorkspace({
             {view === "overview" && (
               <OverviewView
                 workspace={workspace}
-                completion={completion}
+                prompts={prompts}
+                onPrompt={openPrompt}
                 importError={importError}
                 importedLabel={importedLabel}
-                onAddExperience={() => openForm("experience")}
-                onAddEducation={() => openForm("education")}
-                onAddSkill={() => openForm("skill")}
-                onAddCredential={() => openForm("credential")}
+                onAdd={(section) => openForm(section)}
                 onImport={() => importInput.current?.click()}
                 onNavigate={setView}
                 account={account}
@@ -1828,34 +1869,13 @@ export default function CareerWorkspace({
                 onAdd={() => openForm("skill")}
               >
                 {workspace.skills.length ? (
-                  <div className="skill-grid">
-                    {workspace.skills.map((skill) => (
-                      <div className="skill-chip" key={skill.id}>
-                        <span className="skill-dot" />
-                        <div>
-                          <strong>{skill.name}</strong>
-                          {skill.category && <span>{skill.category}</span>}
-                          {skill.notes && <span className="skill-notes" title={skill.notes}>{skill.notes}</span>}
-                        </div>
-                        <button
-                          aria-label={t("Edit ") + skill.name}
-                          className="mini-icon-button"
-                          onClick={() => openForm("skill", skill)}
-                          type="button"
-                        >
-                          <Pencil size={14} />
-                        </button>
-                        <button
-                          aria-label={t("Remove ") + skill.name}
-                          className="mini-icon-button remove-button"
-                          onClick={() => removeRecord("skill", skill.id)}
-                          type="button"
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <SkillsList
+                    skills={workspace.skills}
+                    usage={(name) => skillUsage(workspace, name)}
+                    onEdit={(skill) => openForm("skill", skill)}
+                    onRemove={(skill) => removeRecord("skill", skill.id)}
+                    onMerge={mergeSkillRecords}
+                  />
                 ) : (
                   <EmptyState
                     icon={<Sparkles size={21} />}
@@ -2463,32 +2483,40 @@ export default function CareerWorkspace({
   );
 }
 
+/** Suggestions shown before "Show all". */
+const VISIBLE_PROMPTS = 4;
+
 function OverviewView({
   workspace,
-  completion,
+  prompts,
+  onPrompt,
   importError,
   importedLabel,
-  onAddExperience,
-  onAddEducation,
-  onAddSkill,
-  onAddCredential,
+  onAdd,
   onImport,
   onNavigate,
   account,
 }: {
   workspace: CareerData;
-  completion: number;
+  prompts: ProfilePrompt[];
+  onPrompt: (prompt: ProfilePrompt) => void;
   importError: string;
   importedLabel: string;
-  onAddExperience: () => void;
-  onAddEducation: () => void;
-  onAddSkill: () => void;
-  onAddCredential: () => void;
+  onAdd: (section: RecordSection) => void;
   onImport: () => void;
   onNavigate: (view: ViewKey) => void;
   account: AccountIdentity;
 }) {
   const { t, locale } = usePreferences();
+  const [showAllPrompts, setShowAllPrompts] = useState(false);
+  const visiblePrompts = showAllPrompts ? prompts : prompts.slice(0, VISIBLE_PROMPTS);
+  const pending = (section: ProfilePrompt["section"]) => prompts.filter((prompt) => prompt.section === section).length;
+  // Saved count, plus what is left to complete in that section.
+  const rowDetail = (count: number, saved: string, empty: string, section: ProfilePrompt["section"]) => {
+    if (!count) return empty;
+    const left = pending(section);
+    return left ? saved + " · " + left.toLocaleString(locale) + " " + t(left === 1 ? "detail to add" : "details to add") : saved;
+  };
   // Google's given name is more reliable than splitting the name when the profile still uses it.
   const profileName = workspace.profile.name.trim();
   const firstName = profileName
@@ -2535,18 +2563,44 @@ function OverviewView({
               <div className="eyebrow">{t("PROFILE SETUP")}</div>
               <h2>{t("Build your career record")}</h2>
             </div>
-            <div className="completion-badge">
-              <span className="completion-number">{completion}/6</span>
-              <span>{t("core details")}</span>
+            <div className={"completion-badge" + (prompts.length ? "" : " complete")}>
+              {prompts.length
+                ? <><span className="completion-number">{prompts.length.toLocaleString(locale)}</span><span>{t(prompts.length === 1 ? "suggestion" : "suggestions")}</span></>
+                : <><Check size={14} /><span>{t("Essentials complete")}</span></>}
             </div>
           </div>
-          <div className="completion-track"><span style={{ width: (completion / 6) * 100 + "%" }} /></div>
+          {prompts.length > 0 ? (
+            <div className="profile-prompts">
+              <p className="profile-prompts-intro">{t("To strengthen your CV:")}</p>
+              <ul>
+                {visiblePrompts.map((prompt) => (
+                  <li key={prompt.id}>
+                    <button className="profile-prompt" onClick={() => onPrompt(prompt)} type="button">
+                      <span>
+                        {t(prompt.message)}
+                        {prompt.subject && <small>{prompt.subject}</small>}
+                      </span>
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {prompts.length > VISIBLE_PROMPTS && (
+                <button aria-expanded={showAllPrompts} className="text-button" onClick={() => setShowAllPrompts((value) => !value)} type="button">
+                  {showAllPrompts ? t("Show fewer") : t("Show all suggestions") + " (" + prompts.length.toLocaleString(locale) + ")"}
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="profile-prompts-intro">{t("Your CV essentials are filled in. Certificates and hobbies are optional.")}</p>
+          )}
           <div className="setup-list">
-            <SetupRow icon={<UserRound size={17} />} title={t("Personal profile")} detail={workspace.profile.name || t("Add your contact details and summary")} complete={Boolean(workspace.profile.name && workspace.profile.email)} onClick={() => onNavigate("profile")} />
-            <SetupRow icon={<BriefcaseBusiness size={17} />} title={t("Experience")} detail={workspace.experiences.length ? savedCount(locale, "roles", workspace.experiences.length) : t("Add past and current roles")} complete={workspace.experiences.length > 0} onClick={onAddExperience} />
-            <SetupRow icon={<GraduationCap size={17} />} title={t("Education")} detail={workspace.education.length ? savedCount(locale, "education", workspace.education.length) : t("Add degrees and study")} complete={workspace.education.length > 0} onClick={onAddEducation} />
-            <SetupRow icon={<Sparkles size={17} />} title={t("Skills")} detail={workspace.skills.length ? savedCount(locale, "skills", workspace.skills.length) : t("Keep a list of relevant strengths")} complete={workspace.skills.length > 0} onClick={onAddSkill} />
-            <SetupRow icon={<Award size={17} />} title={t("Certificates")} detail={workspace.credentials.length ? savedCount(locale, "credentials", workspace.credentials.length) : t("Add certificates and licences")} complete={workspace.credentials.length > 0} onClick={onAddCredential} />
+            <SetupRow icon={<UserRound size={17} />} title={t("Personal profile")} detail={workspace.profile.name || t("Add your contact details and summary")} complete={pending("profile") === 0} onOpen={() => onNavigate("profile")} />
+            <SetupRow icon={<BriefcaseBusiness size={17} />} title={t("Experience")} detail={rowDetail(workspace.experiences.length, savedCount(locale, "roles", workspace.experiences.length), t("Add past and current roles"), "experience")} complete={workspace.experiences.length > 0 && pending("experience") === 0} onOpen={() => onNavigate("experience")} onAdd={() => onAdd("experience")} addLabel={t("Add experience")} />
+            <SetupRow icon={<GraduationCap size={17} />} title={t("Education")} detail={rowDetail(workspace.education.length, savedCount(locale, "education", workspace.education.length), t("Add degrees and study"), "education")} complete={workspace.education.length > 0 && pending("education") === 0} onOpen={() => onNavigate("education")} onAdd={() => onAdd("education")} addLabel={t("Add education")} />
+            <SetupRow icon={<Sparkles size={17} />} title={t("Skills")} detail={workspace.skills.length ? savedCount(locale, "skills", workspace.skills.length) : t("Keep a list of relevant strengths")} complete={workspace.skills.length > 0} onOpen={() => onNavigate("skills")} onAdd={() => onAdd("skill")} addLabel={t("Add skill")} />
+            <SetupRow icon={<Award size={17} />} title={t("Certificates")} detail={workspace.credentials.length ? savedCount(locale, "credentials", workspace.credentials.length) : t("Add certificates and licences")} complete={workspace.credentials.length > 0} optional onOpen={() => onNavigate("credentials")} onAdd={() => onAdd("credential")} addLabel={t("Add credential")} />
+            <SetupRow icon={<Heart size={17} />} title={t("Hobbies & interests")} detail={workspace.hobbies.length ? workspace.hobbies.length.toLocaleString(locale) + " " + t(workspace.hobbies.length === 1 ? "item" : "items") : t("Add what you enjoy outside work")} complete={workspace.hobbies.length > 0} optional onOpen={() => onNavigate("hobbies")} onAdd={() => onAdd("hobby")} addLabel={t("Add hobby")} />
           </div>
         </div>
 
@@ -2580,28 +2634,46 @@ function OverviewView({
   );
 }
 
+// A section of the profile: the row opens its saved records, the + button adds one.
 function SetupRow({
   icon,
   title,
   detail,
   complete,
-  onClick,
+  optional,
+  onOpen,
+  onAdd,
+  addLabel,
 }: {
   icon: ReactNode;
   title: string;
   detail: string;
   complete: boolean;
-  onClick: () => void;
+  /** Optional sections never look incomplete. */
+  optional?: boolean;
+  onOpen: () => void;
+  onAdd?: () => void;
+  addLabel?: string;
 }) {
-
+  const { t } = usePreferences();
   return (
-    <button className="setup-row" onClick={onClick} type="button">
-      <span className={"setup-row-icon" + (complete ? " complete" : "")}>
-        {complete ? <Check size={15} /> : icon}
-      </span>
-      <span className="setup-row-copy"><strong>{title}</strong><small>{detail}</small></span>
-      <ChevronRight size={16} />
-    </button>
+    <div className="setup-row">
+      <button className="setup-row-open" onClick={onOpen} type="button">
+        <span className={"setup-row-icon" + (complete ? " complete" : optional ? " optional" : "")}>
+          {complete ? <Check size={15} /> : icon}
+        </span>
+        <span className="setup-row-copy">
+          <strong>{title}{optional && <em className="setup-row-optional">{t("Optional")}</em>}</strong>
+          <small>{detail}</small>
+        </span>
+        <ChevronRight size={16} />
+      </button>
+      {onAdd && (
+        <button aria-label={addLabel} className="mini-icon-button setup-row-add" onClick={onAdd} title={addLabel} type="button">
+          <Plus size={16} />
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -2628,13 +2700,13 @@ function ProfileView({
           </div>
           <div className="form-grid">
             <FormField label={t("Full name")} required>
-              <input autoComplete="name" onChange={(event) => update("name", event.target.value)} placeholder={t("Your full name")} value={profile.name} />
+              <input autoComplete="name" data-profile-field="name" onChange={(event) => update("name", event.target.value)} placeholder={t("Your full name")} value={profile.name} />
             </FormField>
             <FormField label={t("Professional title")}>
-              <input onChange={(event) => update("title", event.target.value)} placeholder={t("e.g. Operations manager")} value={profile.title} />
+              <input data-profile-field="title" onChange={(event) => update("title", event.target.value)} placeholder={t("e.g. Operations manager")} value={profile.title} />
             </FormField>
             <FormField label={t("Email")}>
-              <input autoComplete="email" onChange={(event) => update("email", event.target.value)} placeholder="you@example.com" type="email" value={profile.email} />
+              <input autoComplete="email" data-profile-field="email" onChange={(event) => update("email", event.target.value)} placeholder="you@example.com" type="email" value={profile.email} />
             </FormField>
             <FormField label={t("Phone")}>
               <input autoComplete="tel" onChange={(event) => update("phone", event.target.value)} placeholder="+1 555 010 2040" type="tel" value={profile.phone} />
@@ -2657,7 +2729,7 @@ function ProfileView({
             </FormField>
             <div className="field-spacer" />
             <FormField label={t("Professional summary")} help={t("A short introduction in your own words.")}>
-              <textarea onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={6} value={profile.summary} />
+              <textarea data-profile-field="summary" onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={6} value={profile.summary} />
             </FormField>
           </div>
           <div className="inline-save-state"><Check size={14} /> {t("Changes save automatically to your account.")}</div>
@@ -3261,6 +3333,14 @@ function CreateDocumentsView({
               </div>
             </div>
             <TabsContent value="cv" className="document-preview-wrap">
+              {tailoredCv && (
+                <div className="studio-order">
+                  <ExperienceOrderChoice
+                    value={tailoredCv.experienceOrder ?? "relevance"}
+                    onChange={(experienceOrder) => onTailoredCvChange({ ...tailoredCv, experienceOrder })}
+                  />
+                </div>
+              )}
               <div className="document-preview-scroll">
                 <ResumeDocument
                   profile={profile}
@@ -3711,6 +3791,9 @@ function StudioHeader({
           {naming ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
         </button>
         <div className="studio-header-menus">
+          <button className="button button-outline small-button studio-new" disabled={busy} onClick={onNew} type="button">
+            <Plus size={15} /> {t("New application")}
+          </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button className="button button-outline small-button" disabled={busy || others.length === 0} type="button">
@@ -3728,8 +3811,6 @@ function StudioHeader({
               <button aria-label={t("More actions")} className="button button-outline small-button" disabled={busy} title={t("More actions")} type="button">⋯</button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={onNew}><Plus size={15} /> {t("New application")}</DropdownMenuItem>
-              <DropdownMenuSeparator />
               <DropdownMenuItem disabled={!isSaved} onSelect={onDelete} variant="destructive"><X size={15} /> {t("Delete this application")}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
@@ -3953,12 +4034,17 @@ function TailoredCvEditor({
 }) {
   const { t, locale } = usePreferences();
   const byId = new Map(experiences.map((item) => [item.id, item]));
-  const shown = value.experiences.filter((entry) => byId.has(entry.id));
+  const order = value.experienceOrder ?? "relevance";
+  // By date, the list is shown sorted; the saved order (AI + manual moves) is kept for "most relevant first".
+  const kept = value.experiences.filter((entry) => byId.has(entry.id));
+  const shown = order === "recent"
+    ? sortByRecent(kept.map((entry) => ({ entry, ...byId.get(entry.id)! }))).map((item) => item.entry)
+    : kept;
   const hidden = experiences.filter((item) => !shown.some((entry) => entry.id === item.id));
   const selectedSkills = new Set(value.skills.map((name) => name.toLocaleLowerCase()));
 
-  function updateExperience(index: number, description: string) {
-    onChange({ ...value, experiences: shown.map((entry, position) => (position === index ? { ...entry, description } : entry)) });
+  function updateExperience(id: string, description: string) {
+    onChange({ ...value, experiences: kept.map((entry) => (entry.id === id ? { ...entry, description } : entry)) });
   }
   function moveExperience(index: number, offset: number) {
     const next = [...shown];
@@ -3985,6 +4071,7 @@ function TailoredCvEditor({
         </FormField>
         <div className="tailored-group">
           <strong>{t("Experience")}</strong>
+          <ExperienceOrderChoice value={order} onChange={(experienceOrder) => onChange({ ...value, experienceOrder })} />
           {shown.map((entry, index) => {
             const base = byId.get(entry.id)!;
             const label = [base.role || t("Untitled role"), base.company].filter(Boolean).join(" · ");
@@ -3996,14 +4083,19 @@ function TailoredCvEditor({
                     <small>{humanDate(base.startDate, base.endDate, base.current, locale)}</small>
                   </span>
                   <span className="tailored-experience-actions">
-                    <button aria-label={t("Move up: ") + label} className="mini-icon-button" disabled={index === 0} onClick={() => moveExperience(index, -1)} type="button">↑</button>
-                    <button aria-label={t("Move down: ") + label} className="mini-icon-button" disabled={index === shown.length - 1} onClick={() => moveExperience(index, 1)} type="button">↓</button>
-                    <button aria-label={t("Remove from this CV: ") + label} className="mini-icon-button remove-button" onClick={() => onChange({ ...value, experiences: shown.filter((_, position) => position !== index) })} type="button"><X size={14} /></button>
+                    {/* Sorted by date, the order is not set by hand. */}
+                    {order === "relevance" && (
+                      <>
+                        <button aria-label={t("Move up: ") + label} className="mini-icon-button" disabled={index === 0} onClick={() => moveExperience(index, -1)} type="button">↑</button>
+                        <button aria-label={t("Move down: ") + label} className="mini-icon-button" disabled={index === shown.length - 1} onClick={() => moveExperience(index, 1)} type="button">↓</button>
+                      </>
+                    )}
+                    <button aria-label={t("Remove from this CV: ") + label} className="mini-icon-button remove-button" onClick={() => onChange({ ...value, experiences: kept.filter((item) => item.id !== entry.id) })} type="button"><X size={14} /></button>
                   </span>
                 </div>
                 <textarea
                   aria-label={t("Description for this job: ") + label}
-                  onChange={(event) => updateExperience(index, event.target.value)}
+                  onChange={(event) => updateExperience(entry.id, event.target.value)}
                   rows={4}
                   value={entry.description}
                 />
@@ -4017,7 +4109,7 @@ function TailoredCvEditor({
                 <button
                   className="button button-quiet small-button"
                   key={item.id}
-                  onClick={() => onChange({ ...value, experiences: [...shown, { id: item.id, description: item.description }] })}
+                  onClick={() => onChange({ ...value, experiences: [...kept, { id: item.id, description: item.description }] })}
                   type="button"
                 >
                   <Plus size={14} /> {[item.role || t("Untitled role"), item.company].filter(Boolean).join(" · ")}
@@ -4082,6 +4174,7 @@ function ResumeDocument({
       const base = byId.get(entry.id);
       return base ? [{ ...base, description: entry.description || base.description }] : [];
     });
+    if (tailored.experienceOrder === "recent") experiences = sortByRecent(experiences);
     skills = tailored.skills.flatMap((name) => skillsByName.get(name.toLocaleLowerCase()) ?? []);
   }
   // Web links show a short label and stay clickable in the saved PDF.

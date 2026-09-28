@@ -43,11 +43,17 @@ export const extractedProfileSchema = z.object({
 });
 export type ExtractedProfile = z.infer<typeof extractedProfileSchema>;
 
+export const EXPERIENCE_ORDERS = ["relevance", "recent"] as const;
+export type ExperienceOrder = (typeof EXPERIENCE_ORDERS)[number];
+
 export const tailoredCvSchema = z.object({
   title: text(200),
   summary: text(3000),
   experiences: list(z.object({ id: text(100), description: text(6000) }), 80),
   skills: list(text(120), 300),
+  // Chosen by the user, not the AI: "relevance" keeps the order above (the AI's,
+  // then manual moves); "recent" lists experiences by date, most recent first.
+  experienceOrder: z.enum(EXPERIENCE_ORDERS).optional().catch(undefined),
 });
 export type TailoredCv = z.infer<typeof tailoredCvSchema>;
 

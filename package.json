@@ -10,7 +10,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "node --experimental-strip-types --test tests/ai.test.ts tests/document-text.test.ts tests/account.test.ts tests/experience-skills.test.ts tests/career-rows.test.ts tests/applications.test.ts tests/history.test.ts tests/import-merge.test.ts tests/links.test.ts tests/suggestions.test.ts tests/save-queue.test.ts tests/validate.test.ts",
+    "test": "node --experimental-strip-types --test tests/ai.test.ts tests/document-text.test.ts tests/account.test.ts tests/experience-skills.test.ts tests/career-rows.test.ts tests/applications.test.ts tests/history.test.ts tests/import-merge.test.ts tests/links.test.ts tests/suggestions.test.ts tests/save-queue.test.ts tests/validate.test.ts tests/profile-tools.test.ts",
     "test:ai": "node --experimental-strip-types --test tests/ai.test.ts",
     "typecheck": "next typegen && tsc --noEmit",
     "db:login": "npx --yes supabase@2.118.0 login",

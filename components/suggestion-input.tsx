@@ -5,6 +5,9 @@ import { usePreferences } from "@/components/preferences";
 import { findSuggestions, suggestionKey, type Suggestion } from "@/lib/suggestions";
 import { parseExperienceSkills } from "@/lib/experience-skills";
 
+const SUGGESTIONS_SHOWN = 4;
+const MATCHES_SHOWN = 6;
+
 export function SuggestionInput({ name, label, initial = "", catalog, existing = [], multiple = false, required = false, help }: {
   name: string; label: string; initial?: string | string[]; catalog: Suggestion[]; existing?: string[];
   multiple?: boolean; required?: boolean; help?: string;
@@ -15,6 +18,10 @@ export function SuggestionInput({ name, label, initial = "", catalog, existing =
   const [selected, setSelected] = useState<string[]>(multiple ? parseExperienceSkills(initial) : []);
   const excluded = multiple ? selected : existing.filter((value) => suggestionKey(value) !== suggestionKey(typeof initial === "string" ? initial : ""));
   const suggestions = findSuggestions(catalog, locale, query, existing, excluded);
+  // A few suggestions at first so they do not push the other fields far down (on phones especially).
+  const [expanded, setExpanded] = useState(false);
+  const limit = expanded ? suggestions.length : query.trim() ? MATCHES_SHOWN : SUGGESTIONS_SHOWN;
+  const visible = suggestions.slice(0, limit);
   function choose(value: string, custom = false) {
     if (multiple) {
       setSelected((current) => parseExperienceSkills([...current, ...(custom ? parseExperienceSkills(value) : [value])]));
@@ -48,8 +55,10 @@ export function SuggestionInput({ name, label, initial = "", catalog, existing =
     </p>}
     <small id={`${id}-help`} className="field-help">{help ?? t("Pick a suggestion or keep your own wording.")}</small>
     <div className="suggestion-options" role="group" aria-label={t("Suggestions")}>
-      {suggestions.map((value) => <button className="suggestion-option" key={value} type="button" onClick={() => choose(value)}>+ {value}</button>)}
-
+      {visible.map((value) => <button className="suggestion-option" key={value} type="button" onClick={() => choose(value)}>+ {value}</button>)}
+      {suggestions.length > limit && <button className="text-button suggestion-more" type="button" onClick={() => setExpanded(true)}>
+        {t("More suggestions")} ({suggestions.length - limit})
+      </button>}
     </div>
     {suggestions.length === 0 && <small className="field-help">{t("No matching suggestions. Your own entry is welcome.")}</small>}
   </div>;
