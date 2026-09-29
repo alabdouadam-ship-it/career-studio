@@ -5,7 +5,7 @@ import { usePreferences } from "@/components/preferences";
 import { QrCode } from "@/components/qr-code";
 import { linkedinHref, shortLink, toHref } from "@/lib/links";
 import { sortByRecent } from "@/lib/career/chronology";
-import type { Locale } from "@/lib/i18n";
+import { translate, type Locale } from "@/lib/i18n";
 import type { Profile, Experience, Education, Skill, Credential, Hobby } from "@/lib/career/types";
 import type { TailoredCv } from "@/lib/ai/schemas";
 function humanDate(start: string, end: string, current?: boolean, locale: Locale = "fr") {
@@ -28,6 +28,7 @@ export function ResumeDocument({
   structure,
   linkedinQr,
   tailored,
+  language,
 }: {
   profile: Profile;
   experiences: Experience[];
@@ -43,8 +44,13 @@ export function ResumeDocument({
   linkedinQr?: boolean;
   /** Job-specific wording and selection; dates, roles, and employers still come from the profile. */
   tailored?: TailoredCv | null;
+  /** Language of the document's headings and dates; defaults to the interface language. */
+  language?: Locale;
 }) {
-  const { t, locale } = usePreferences();
+  const { t: ui, locale: uiLocale } = usePreferences();
+  const locale = language ?? uiLocale;
+  // Document text follows the document language; guidance for the owner follows the interface.
+  const t = (text: string) => translate(locale, text);
   const accentClass = "document-theme-" + theme;
   if (tailored) {
     const byId = new Map(experiences.map((item) => [item.id, item]));
@@ -74,7 +80,7 @@ export function ResumeDocument({
   }
 
   return (
-    <article className={"resume-paper " + accentClass + " resume-structure-" + structure}>
+    <article className={"resume-paper " + accentClass + " resume-structure-" + structure} lang={locale}>
       <header className="resume-header">
         <div className="resume-identity">
           <div className="resume-kicker">{t("CURRICULUM VITAE")}</div>
@@ -172,10 +178,10 @@ export function ResumeDocument({
             </section>
           )}
           {!experiences.length && !education.length && !profile.summary && !skills.length && !credentials.length && !hobbies.some((item) => item.showOnCv) && (
-            <div className="resume-empty-body">
+            <div className="resume-empty-body" lang={uiLocale}>
               <BookOpen size={22} />
-              <strong>{t("Your profile sections will appear here")}</strong>
-              <span>{t("Add experience, education, skills, or import a CV.")}</span>
+              <strong>{ui("Your profile sections will appear here")}</strong>
+              <span>{ui("Add experience, education, skills, or import a CV.")}</span>
             </div>
           )}
         </main>

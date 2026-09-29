@@ -108,6 +108,8 @@ import { fingerprint, newId } from "@/lib/career/ids";
 import {
   CV_STRUCTURES,
   CV_THEMES,
+  DOCUMENT_LANGUAGES,
+  DOCUMENT_LANGUAGE_NAMES,
   MAX_APPLICATION_NAME,
   applicationLabel,
   emptyApplication,
@@ -119,6 +121,7 @@ import {
   summaryOf,
   type Application,
   type ApplicationSummary,
+  type DocumentLanguage,
 } from "@/lib/career/applications";
 import {
   deleteApplication,
@@ -912,6 +915,8 @@ export default function CareerWorkspace({
   const [structure, setStructure] = useState<string>(initialApplication.cvStructure);
   const [cvOrder, setCvOrder] = useState<"recent" | "relevance">(initialApplication.tailoredCv?.experienceOrder ?? "recent");
   const [showLinkedinQr, setShowLinkedinQr] = useState(initialApplication.showLinkedinQr);
+  // Language of this application's CV and letter; independent of the interface language.
+  const [documentLanguage, setDocumentLanguage] = useState<DocumentLanguage>(initialApplication.documentLanguage);
   const [generated, setGenerated] = useState(initialApplication.letterGenerated);
   const [letterDraft, setLetterDraft] = useState(initialApplication.letterText);
   const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(initialApplication.tailoredCv);
@@ -1036,7 +1041,7 @@ export default function CareerWorkspace({
         if (operation.app.id === applicationId) showApplication(operation.app);
       } else if (operation.kind === "delete") {
         setApplications((list) => list.filter((item) => item.id !== operation.id));
-        if (operation.id === applicationId) showApplication(emptyApplication(newId()));
+        if (operation.id === applicationId) showApplication(emptyApplication(newId(), locale));
       } else {
         setHistory((list) => [historySummaryOf(operation.entry, operation.app, now), ...list.filter((item) => item.id !== operation.entry.id)]);
       }
@@ -1118,8 +1123,10 @@ export default function CareerWorkspace({
   // Inputs each generated document depends on; a change marks that draft outdated.
   // Stored with the application as short fingerprints.
   const factsJson = JSON.stringify(careerFacts(workspace));
-  const cvKey = fingerprint(JSON.stringify({ locale, factsJson, jobTitle, company, jobOffer, cvInstructions }));
-  const letterKey = fingerprint(JSON.stringify({ locale, factsJson, jobTitle, company, jobOffer, letterInstructions }));
+  // Documents depend on their own language, not on the interface language. The
+  // field keeps its former name, so drafts made in the same language stay current.
+  const cvKey = fingerprint(JSON.stringify({ locale: documentLanguage, factsJson, jobTitle, company, jobOffer, cvInstructions }));
+  const letterKey = fingerprint(JSON.stringify({ locale: documentLanguage, factsJson, jobTitle, company, jobOffer, letterInstructions }));
   const isCvOutdated = tailoredCv !== null && cvSnapshot !== cvKey;
   const isLetterOutdated = generated && Boolean(letterDraft) && letterSnapshot !== letterKey;
   // The match report depends on the profile facts and the job only.
@@ -1132,7 +1139,7 @@ export default function CareerWorkspace({
     includeCv, includeLetter, includeImportedText,
     cvTheme: CV_THEMES.find((value) => value === theme) ?? "cobalt",
     cvStructure: CV_STRUCTURES.find((value) => value === structure) ?? "single",
-    showLinkedinQr,
+    showLinkedinQr, documentLanguage,
     tailoredCv, tailoredCvKey: cvSnapshot,
     letterText: letterDraft, letterGenerated: generated, letterKey: letterSnapshot,
     matchReport: jobMatch, matchKey: jobMatchSnapshot,
@@ -1208,6 +1215,7 @@ export default function CareerWorkspace({
     setStructure(app.cvStructure);
     setCvOrder(app.tailoredCv?.experienceOrder ?? "recent");
     setShowLinkedinQr(app.showLinkedinQr);
+    setDocumentLanguage(app.documentLanguage);
     setTailoredCv(app.tailoredCv);
     setCvSnapshot(app.tailoredCvKey);
     setLetterDraft(app.letterText);
@@ -1257,7 +1265,7 @@ export default function CareerWorkspace({
   function createGeneralCv() {
     if (generating.length || analyzingMatch || switchingApplication) return;
     rememberCurrentApplication();
-    showApplication({ ...emptyApplication(newId()), includeLetter: false });
+    showApplication({ ...emptyApplication(newId(), locale), includeLetter: false });
     setStudioStep("documents");
     setView("create");
   }
@@ -1312,7 +1320,7 @@ export default function CareerWorkspace({
   function startNewApplication() {
     if (generating.length || analyzingMatch) return;
     rememberCurrentApplication();
-    showApplication(emptyApplication(newId()));
+    showApplication(emptyApplication(newId(), locale));
     setStudioStep("offer");
   }
 
@@ -1325,7 +1333,7 @@ export default function CareerWorkspace({
     setApplications((list) => list.filter((item) => item.id !== id));
     // The database removes the application's history entries with it.
     setHistory((list) => list.filter((item) => item.applicationId !== id));
-    showApplication(emptyApplication(newId()));
+    showApplication(emptyApplication(newId(), locale));
   }
 
   // ---- Application names -------------------------------------------------
@@ -1761,10 +1769,10 @@ export default function CareerWorkspace({
     );
     const [cvResult, letterResult] = await Promise.allSettled([
       tailorCv
-        ? requestAI({ task: "rewrite_cv", context: JSON.stringify({ ...facts, ...job }), language: locale, instructions: cvInstructions.trim() || undefined })
+        ? requestAI({ task: "rewrite_cv", context: JSON.stringify({ ...facts, ...job }), language: documentLanguage, instructions: cvInstructions.trim() || undefined }, undefined, locale)
         : Promise.resolve(null),
       docs.includes("letter")
-        ? requestAI({ task: "generate_letter", context: JSON.stringify({ language: locale, ...facts, ...job }), language: locale, instructions: letterInstructions.trim() || undefined })
+        ? requestAI({ task: "generate_letter", context: JSON.stringify({ language: documentLanguage, ...facts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined }, undefined, locale)
         : Promise.resolve(null),
     ]);
     const notices: string[] = [];
@@ -1797,7 +1805,7 @@ export default function CareerWorkspace({
         text = letterResult.value.text;
       } else {
         if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
-        text = makeLetter(workspace.profile, workspace.experiences, workspace.skills, jobTitle, company, jobOffer, locale);
+        text = makeLetter(workspace.profile, workspace.experiences, workspace.skills, jobTitle, company, jobOffer, documentLanguage);
         method = "template";
       }
       setLetterDraft(text);
@@ -1829,7 +1837,11 @@ export default function CareerWorkspace({
     try {
       const area = document.getElementById("print-area");
       const pages = mode !== "letter" && area ? await measureCvPages(area) : null;
-      const warnings = preExportWarnings({ mode, profile: workspace.profile, cvOutdated: isCvOutdated, letterOutdated: isLetterOutdated, cvPages: pages, cvConfirmations: tailoredCv?.confirmations, letterText: letterDraft });
+      const warnings = preExportWarnings({
+        mode, profile: workspace.profile, cvOutdated: isCvOutdated, letterOutdated: isLetterOutdated, cvPages: pages, cvConfirmations: tailoredCv?.confirmations, letterText: letterDraft,
+        // The letter's recipient is checked against the selected offer and the other applications' companies.
+        company, otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company), employers: workspace.experiences.map((item) => item.company),
+      });
       if (warnings.length) setExportCheck({ mode, checking: false, warnings });
       else finishPrint();
     } finally { exportBusy.current = false; }
@@ -1915,7 +1927,7 @@ export default function CareerWorkspace({
     setApplications([]);
     setHistory([]);
     setCvImports([]);
-    showApplication(emptyApplication(newId()));
+    showApplication(emptyApplication(newId(), locale));
   }
 
   function fieldValue(name: string) {
@@ -2375,6 +2387,8 @@ export default function CareerWorkspace({
                 theme={theme}
                 structure={structure}
                 showLinkedinQr={showLinkedinQr}
+                documentLanguage={documentLanguage}
+                onDocumentLanguageChange={setDocumentLanguage}
                 generated={generated}
                 generating={generating}
                 notices={generationNotices}
@@ -2451,7 +2465,7 @@ export default function CareerWorkspace({
 
       {trackingId && <ApplicationTracker key={trackingId} initial={trackers[trackingId] ?? emptyTracker(trackingId)} title={applicationLabel(applicationList.find((item) => item.id === trackingId) ?? { name: "", jobTitle: "", company: "" }) || t("Untitled application")} onSaved={(item) => setTrackers((current) => ({ ...current, [item.application_id]: item }))} onClose={() => setTrackingId(null)} />}
       {versionsOpen && <VersionHistory canRestore={syncState === "saved" && generating.length === 0 && !analyzingMatch} onClose={() => setVersionsOpen(false)} />}
-      {sharingOpen && <CvSharing letter={letterDraft} letterOutdated={isLetterOutdated} data={workspace} tailored={tailoredCv} theme={theme} structure={structure} linkedinQr={showLinkedinQr} outdated={isCvOutdated} onClose={() => setSharingOpen(false)} />}
+      {sharingOpen && <CvSharing letter={letterDraft} letterOutdated={isLetterOutdated} data={workspace} tailored={tailoredCv} theme={theme} structure={structure} linkedinQr={showLinkedinQr} language={documentLanguage} applicationId={applicationId} outdated={isCvOutdated} onClose={() => setSharingOpen(false)} />}
       {reviewExperience && <ExperienceReviewDialog item={reviewExperience} onClose={() => setReviewExperience(null)} onApply={(description) => {
         const position = workspace.experiences.findIndex((item) => item.id === reviewExperience.id);
         const current = workspace.experiences[position];
@@ -2899,7 +2913,7 @@ export default function CareerWorkspace({
           </DialogHeader>
           {exportCheck?.checking ? <p role="status">{t("Checking document length…")}</p> : <>
             <ul className="export-check-list">{exportCheck?.warnings.map((warning) => <li key={warning.id}>
-              <div><strong>{t(warning.message)}</strong>{warning.pages && <p>{t("Estimated A4 pages: ") + warning.pages}</p>}</div>
+              <div><strong>{t(warning.message)}</strong>{warning.pages && <p>{t("Estimated A4 pages: ") + warning.pages}</p>}{warning.detail && <p>{t(warning.detail.label)}<span className="export-check-detail">{warning.detail.value}</span></p>}</div>
               <button className="button button-outline small-button" onClick={() => fixExportWarning(warning)}>{t(warning.action === "contact" ? "Edit contact details" : warning.action === "cv" ? "Review CV" : "Review letter")}</button>
             </li>)}</ul>
             <p className="export-check-note">{t("Page counts are estimates based on the A4 print layout. Check the final print preview; margins, scaling, and page breaks can change the result.")}</p>
@@ -2931,6 +2945,7 @@ export default function CareerWorkspace({
               structure={structure}
               linkedinQr={showLinkedinQr}
               tailored={tailoredCv}
+              language={documentLanguage}
             />
           </div>
         )}
@@ -2941,6 +2956,7 @@ export default function CareerWorkspace({
               text={letterDraft}
               theme={theme}
               className={documentTheme}
+              language={documentLanguage}
             />
           </div>
         )}
@@ -2951,6 +2967,15 @@ export default function CareerWorkspace({
 
 /** Suggestions shown before "Show all". */
 const VISIBLE_PROMPTS = 4;
+
+/** Chooses the language of the CV and letter; each name is written in its own language. */
+function DocumentLanguageSelect({ value, onChange }: { value: DocumentLanguage; onChange: (value: DocumentLanguage) => void }) {
+  return (
+    <select value={value} onChange={(event) => onChange(event.target.value === "en" ? "en" : "fr")}>
+      {DOCUMENT_LANGUAGES.map((language) => <option key={language} lang={language} value={language}>{DOCUMENT_LANGUAGE_NAMES[language]}</option>)}
+    </select>
+  );
+}
 
 function OverviewView({
   workspace,
@@ -3485,6 +3510,8 @@ function CreateDocumentsView({
   theme,
   structure,
   showLinkedinQr,
+  documentLanguage,
+  onDocumentLanguageChange,
   generated,
   generating,
   notices,
@@ -3535,6 +3562,9 @@ function CreateDocumentsView({
   theme: string;
   structure: string;
   showLinkedinQr: boolean;
+  /** Language the CV and letter are written in, independent of the interface. */
+  documentLanguage: DocumentLanguage;
+  onDocumentLanguageChange: (value: DocumentLanguage) => void;
   generated: boolean;
   generating: GeneratedDoc[];
   notices: string[];
@@ -3719,10 +3749,14 @@ function CreateDocumentsView({
               {generated && <small className="studio-doc-done"><Check size={13} /> {t("Already generated")}</small>}
             </div>
           </div>
-          {includeCv && <div className="studio-preparation-options">
-            <label className="form-field"><span>{t("Theme")}</span><select value={theme} onChange={e => onThemeChange(e.target.value)}>{[["cobalt","Cobalt & ink"],["ocean","Deep ocean"],["plum","Plum & slate"],["forest","Forest"],["mono","Monochrome"]].map(([value,label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
-            <label className="form-field"><span>{t("Structure")}</span><select value={structure} onChange={e => onStructureChange(e.target.value)}><option value="single">{t("Single column")}</option><option value="sidebar">{t("Profile sidebar")}</option></select></label>
-            <label className="form-field"><span>{t("Experience order")}</span><select value={cvOrder} onChange={e => onCvOrderChange(e.target.value as "recent" | "relevance")}><option value="recent">{t("Most recent first")}</option><option value="relevance">{t("Most relevant first")}</option></select></label>
+          {selectedDocs.length > 0 && <div className="studio-preparation-options">
+            {/* The documents' own language: the interface can stay in French for an English letter. */}
+            <label className="form-field"><span>{t("Document language")}</span><DocumentLanguageSelect value={documentLanguage} onChange={onDocumentLanguageChange} /><small className="field-help">{t(documentLanguage === locale ? "Same as the interface." : "Different from the interface, which stays unchanged.")}</small></label>
+            {includeCv && <>
+              <label className="form-field"><span>{t("Theme")}</span><select value={theme} onChange={e => onThemeChange(e.target.value)}>{[["cobalt","Cobalt & ink"],["ocean","Deep ocean"],["plum","Plum & slate"],["forest","Forest"],["mono","Monochrome"]].map(([value,label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+              <label className="form-field"><span>{t("Structure")}</span><select value={structure} onChange={e => onStructureChange(e.target.value)}><option value="single">{t("Single column")}</option><option value="sidebar">{t("Profile sidebar")}</option></select></label>
+              <label className="form-field"><span>{t("Experience order")}</span><select value={cvOrder} onChange={e => onCvOrderChange(e.target.value as "recent" | "relevance")}><option value="recent">{t("Most recent first")}</option><option value="relevance">{t("Most relevant first")}</option></select></label>
+            </>}
           </div>}
           <div className="studio-actions">
             <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
@@ -3744,7 +3778,7 @@ function CreateDocumentsView({
           {outdatedDocs.length > 0 && (
             <div className="studio-stale" role="status">
               <RotateCcw size={15} />
-              <span>{t("Your profile, the offer, or your vision changed since these documents were generated.")}</span>
+              <span>{t("Your profile, the offer, your vision or the document language changed since these documents were generated.")}</span>
               <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}</button>
             </div>
           )}
@@ -3774,11 +3808,22 @@ function CreateDocumentsView({
               </TabsList>
               <div className="studio-toolbar-actions">
                 {outputTab === "cv" && <span className="studio-badge">{hasJobTarget && tailoredCv ? t("Tailored by AI") : t("General CV")}</span>}
+                {/* Shown when the documents are not in the interface language, so the difference is never a surprise. */}
+                {documentLanguage !== locale && <span className="studio-badge studio-language-badge">{t("Document language: ")}<span lang={documentLanguage}>{DOCUMENT_LANGUAGE_NAMES[documentLanguage]}</span></span>}
                 <Popover>
                   <PopoverTrigger asChild>
                     <button className="button button-outline small-button" type="button"><LayoutTemplate size={15} /> {t("Appearance")}</button>
                   </PopoverTrigger>
                   <PopoverContent align="end" className="studio-appearance">
+                    <label className="select-field">
+                      <span>{t("Document language")}</span>
+                      <Select value={documentLanguage} onValueChange={(value) => onDocumentLanguageChange(value === "en" ? "en" : "fr")}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          {DOCUMENT_LANGUAGES.map((value) => <SelectItem key={value} lang={value} value={value}>{DOCUMENT_LANGUAGE_NAMES[value]}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </label>
                     <label className="select-field">
                       <span>{t("Theme")}</span>
                       <Select value={theme} onValueChange={onThemeChange}>
@@ -3875,6 +3920,7 @@ function CreateDocumentsView({
                   structure={structure}
                   linkedinQr={showLinkedinQr}
                   tailored={tailoredCv}
+                  language={documentLanguage}
                 />
                 {!cvReady && <div className="preview-empty-note">{t("Add your profile details or import a CV to fill this preview.")}</div>}
               </div>
@@ -3884,7 +3930,7 @@ function CreateDocumentsView({
               {generated ? (
                 <div className="letter-editor">
                   <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
-                  <textarea aria-label={t("Edit motivation letter")} onChange={(event) => onLetterChange(event.target.value)} value={letterDraft} />
+                  <textarea aria-label={t("Edit motivation letter")} lang={documentLanguage} onChange={(event) => onLetterChange(event.target.value)} value={letterDraft} />
                 </div>
               ) : (
                 <div className="letter-empty">

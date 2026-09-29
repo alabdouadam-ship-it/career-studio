@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { CareerData } from "./types.ts";
 import type { TailoredCv } from "../ai/schemas.ts";
 import { sortByRecent } from "./chronology.ts";
+import { fingerprint } from "./ids.ts";
 
 const text = (max: number) => z.string().max(max);
 const id = text(40);
@@ -59,4 +60,64 @@ export function buildSharedCv(data: CareerData, options: ShareOptions, display: 
     hobbies: options.hobbies ? data.hobbies.filter((item) => item.showOnCv).map((item, i) => ({ ...item, id: "h" + i })) : [],
   });
 }
-export type CvShare = { id: string; token: string; label: string; active: boolean; updated_at: string };
+
+/**
+ * How a shared version was made: which documents, which CV version and fields,
+ * its display, and the application it came from. With the current career data,
+ * it rebuilds what the link would show today. It holds no document content.
+ */
+export const shareSettingsSchema = z.object({
+  documentMode: z.enum(["cv", "letter", "both"]),
+  kind: z.enum(["general", "tailored"]),
+  options: z.object(Object.fromEntries(SHARE_FIELDS.map((field) => [field, z.boolean()])) as Record<(typeof SHARE_FIELDS)[number], z.ZodBoolean>),
+  display: z.object({ locale: z.enum(["fr", "en"]), theme: z.enum(["cobalt", "ocean", "plum", "forest", "mono"]), structure: z.enum(["single", "sidebar"]), linkedinQr: z.boolean() }),
+  /** Source of the tailored CV or letter; null when only the general CV is shared. */
+  applicationId: z.string().uuid().nullable(),
+});
+export type ShareSettings = z.infer<typeof shareSettingsSchema>;
+
+/** Whether a shared version depends on an application (tailored CV or letter), not only on the profile. */
+export function usesApplication(settings: Pick<ShareSettings, "documentMode" | "kind">) {
+  return settings.documentMode !== "cv" || settings.kind === "tailored";
+}
+
+/** Stable fingerprint of a validated snapshot; equal fingerprints mean the link shows the same documents. */
+export function snapshotFingerprint(snapshot: SharedCv) {
+  return fingerprint(JSON.stringify(sharedCvSchema.parse(snapshot)));
+}
+
+export type ShareStatus =
+  | { state: "legacy" }
+  | { state: "other-application" }
+  | { state: "current" }
+  | { state: "changed"; snapshot: SharedCv; settings: ShareSettings }
+  | { state: "invalid" };
+
+/**
+ * Compares a published link with what the same settings produce from the
+ * current documents. Links from before settings were stored only show their
+ * date; links made from another application are compared when it is open.
+ */
+export function shareStatus(
+  share: Pick<CvShare, "settings" | "fingerprint">,
+  current: { data: CareerData; applicationId: string; tailored: TailoredCv | null; letter: string },
+): ShareStatus {
+  const settings = share.settings;
+  if (!settings || !share.fingerprint) return { state: "legacy" };
+  if (usesApplication(settings) && settings.applicationId !== current.applicationId) return { state: "other-application" };
+  // A tailored CV that was removed since falls back to the general CV, as in the studio.
+  const tailored = settings.kind === "tailored" && settings.documentMode !== "letter" ? current.tailored : null;
+  const next = { ...settings, kind: tailored ? settings.kind : "general" as const };
+  let snapshot: SharedCv;
+  try { snapshot = buildSharedCv(current.data, settings.options, settings.display, tailored, settings.documentMode, current.letter); }
+  catch { return { state: "invalid" }; }
+  return snapshotFingerprint(snapshot) === share.fingerprint ? { state: "current" } : { state: "changed", snapshot, settings: next };
+}
+
+export type CvShare = {
+  id: string; token: string; label: string; active: boolean; updated_at: string;
+  /** When the version the link shows was published; missing before its migration. */
+  published_at?: string;
+  settings?: ShareSettings | null;
+  fingerprint?: string;
+};

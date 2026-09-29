@@ -4,7 +4,7 @@ import { z } from "zod";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
 import { applicationNameSchema } from "@/lib/ai/schemas";
-import { loadApplicationRow } from "@/lib/career/server";
+import { loadApplicationRow, upsertApplicationRow } from "@/lib/career/server";
 import {
   MAX_APPLICATION_NAME,
   applicationInputSchema,
@@ -104,9 +104,7 @@ export async function saveApplication(input: unknown): Promise<SaveResult> {
   if (!parsed.success) return { ok: false, error: "Some information is invalid or too long.", retryable: false };
   const auth = await session();
   if (!auth) return { ok: false, error: "Please sign in again.", retryable: true };
-  const { error } = await auth.supabase
-    .from("applications")
-    .upsert({ ...applicationToRow(parsed.data), user_id: auth.userId }, { onConflict: "id" });
+  const { error } = await upsertApplicationRow(auth.supabase, { ...applicationToRow(parsed.data), user_id: auth.userId });
   if (error) {
     console.error("saveApplication failed", error.code);
     return { ok: false, error: "Your application could not be saved. Please try again.", retryable: !error.code?.startsWith("23") };

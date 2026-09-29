@@ -10,6 +10,9 @@ export const entryInput = z.object({ ...optionalIdentity, category: z.enum(["ava
 }, "INVALID_TIME");
 export const invitationInput = z.object({ ...optionalIdentity, label: z.string().trim().min(1).max(200), company: z.string().max(200), active: z.boolean(), expires_at: instant.nullable(), total_limit: z.number().int().min(1).max(100), active_limit: z.number().int().min(1).max(100), approval: z.boolean(), cutoff_hours: z.number().int().min(0).max(720), slot_ids: z.array(uuid).max(500).nullable() });
 export const bookingInput = z.object({ id: uuid, invitation_id: uuid.nullable().optional(), slot_id: uuid.nullable(), starts_at: instant, ends_at: instant, person: z.string().trim().min(1).max(200), company: z.string().trim().min(1).max(200), email: z.union([z.literal(""), z.string().email().max(320)]), job_title: z.string().max(300), offer_url: z.string().max(1000), details: z.string().max(4000) });
+/** Information of an appointment the owner can correct without cancelling it (not its time). */
+export const bookingDetails = z.object({ id: uuid, revision, person: z.string().trim().min(1).max(200), company: z.string().trim().min(1).max(200), email: z.union([z.literal(""), z.string().trim().email().max(320)]), job_title: z.string().trim().max(300), offer_url: z.string().trim().max(1000), details: z.string().max(4000) });
+export type BookingDetails = z.infer<typeof bookingDetails>;
 export const bookingMove = z.object({ id: uuid, revision, slot_id: uuid.nullable(), starts_at: instant, ends_at: instant });
 export const recordIdentity = z.object({ id: uuid, revision });
 export const entrySchema = entryInput.innerType().extend({ id: uuid, revision });

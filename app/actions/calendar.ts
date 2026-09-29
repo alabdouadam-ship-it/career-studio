@@ -2,7 +2,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { createClient as publicClient } from "@supabase/supabase-js";
 import { getSupabaseConfig } from "@/lib/supabase/config";
-import { bookingInput, bookingMove, calendarError, calendarSchema, entryInput, guestSchema, invitationInput, recordIdentity, quotaUsage, type CalendarData, type GuestData } from "@/lib/calendar/types";
+import { bookingDetails, bookingInput, bookingMove, calendarError, calendarSchema, entryInput, guestSchema, invitationInput, recordIdentity, quotaUsage, type CalendarData, type GuestData } from "@/lib/calendar/types";
 import { z } from "zod";
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -23,6 +23,21 @@ export async function changeCalendar(action: string, input: unknown): Promise<Re
     const client = await createClient();
     const { error } = await client.rpc("calendar_owner", { action, p: parsed.data });
     return error ? { ok: false, error: calendarError(error.message) } : { ok: true, data: null };
+  } catch { return { ok: false, error: calendarError("") }; }
+}
+/** Corrects an appointment's information (person, company, contact, offer, details) without changing its time or status. */
+export async function updateBookingDetails(input: unknown): Promise<Result<null>> {
+  const parsed = bookingDetails.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Check the person, company and email of this appointment." };
+  const { id, revision, ...p } = parsed.data;
+  try {
+    const client = await createClient();
+    const { error } = await client.rpc("calendar_update_booking", { booking: id, expected_revision: revision, p });
+    if (error) {
+      const missing = ["42883", "PGRST202"].includes(error.code ?? "");
+      return { ok: false, error: missing ? "Editing appointment information needs the latest database migration." : calendarError(error.message) };
+    }
+    return { ok: true, data: null };
   } catch { return { ok: false, error: calendarError("") }; }
 }
 /** Links an appointment to one of the owner's applications, or removes the link (null). Private to the owner. */

@@ -2,6 +2,7 @@ import { loadCleanupDismissals } from "@/app/actions/cleanup";
 import { loadTrackers } from "@/app/actions/tracker";
 import { describeVoice } from "@/lib/voice/transcription";
 import { randomUUID } from "node:crypto";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { emptyApplication } from "@/lib/career/applications";
 import CareerWorkspace from "@/components/career-workspace";
@@ -36,6 +37,8 @@ export default async function Home() {
     throw loadError;
   }
   const [career, applications, history, imports, tracking, cleanup] = loaded;
+  // A new application's documents start in the interface language; the user can change it per application.
+  const locale = (await cookies()).get("career-locale")?.value === "en" ? "en" : "fr";
   return (
     <CareerWorkspace
       key={data.claims.sub}
@@ -51,7 +54,7 @@ export default async function Home() {
       // Whether voice entry is available and which provider receives the audio (no secrets).
       voice={describeVoice(process.env)}
       // Without saved applications, a new one starts; it is stored once it has content.
-      initialApplication={applications.latest ?? emptyApplication(randomUUID())}
+      initialApplication={applications.latest ?? emptyApplication(randomUUID(), locale)}
     />
   );
 }

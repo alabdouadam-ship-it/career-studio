@@ -13,7 +13,7 @@ export const VERSION_LABELS: Record<VersionEntity, string> = { career_profiles: 
 
 /** Human-readable fields, with internal generation fingerprints intentionally omitted. */
 export function versionFields(snapshot: Record<string, unknown>): { label: string; text: string }[] {
-  const labels: Record<string, string> = { name: "Name", title: "Professional title", email: "Email", phone: "Phone", location: "Location", website: "Website", linkedin: "LinkedIn", summary: "Profile", description: "Description", letter_text: "Motivation letter", cv_theme: "CV theme", cv_structure: "CV layout", show_linkedin_qr: "LinkedIn QR code" };
+  const labels: Record<string, string> = { name: "Name", title: "Professional title", email: "Email", phone: "Phone", location: "Location", website: "Website", linkedin: "LinkedIn", summary: "Profile", description: "Description", letter_text: "Motivation letter", cv_theme: "CV theme", cv_structure: "CV layout", show_linkedin_qr: "LinkedIn QR code", document_language: "Document language" };
   const fields = Object.entries(labels).filter(([key]) => key in snapshot).map(([key, label]) => ({ label, text: String(snapshot[key] ?? "") }));
   const cv = snapshot.tailored_cv;
   if (cv && typeof cv === "object") {

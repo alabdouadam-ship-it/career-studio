@@ -3,6 +3,7 @@
 import { applicationInputSchema, applicationToRow } from "@/lib/career/applications";
 import { HISTORY_COLUMNS, historyEntryFromRow, historyInputSchema, historyToRow, type HistoryEntry } from "@/lib/career/history";
 import { createClient } from "@/lib/supabase/server";
+import { upsertApplicationRow } from "@/lib/career/server";
 import type { SaveResult } from "./career";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -22,9 +23,7 @@ export async function recordHistory(input: { application: unknown; entry: unknow
   if (!application.success || !entry.success) return { ok: false, error: "Some information is invalid or too long.", retryable: false };
   const auth = await session();
   if (!auth) return { ok: false, error: "Please sign in again.", retryable: true };
-  const saved = await auth.supabase
-    .from("applications")
-    .upsert({ ...applicationToRow(application.data), user_id: auth.userId }, { onConflict: "id" });
+  const saved = await upsertApplicationRow(auth.supabase, { ...applicationToRow(application.data), user_id: auth.userId });
   if (saved.error) {
     console.error("recordHistory application failed", saved.error.code);
     return { ok: false, error: "Your application could not be saved. Please try again.", retryable: !saved.error.code?.startsWith("23") };

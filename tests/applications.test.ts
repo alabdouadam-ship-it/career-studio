@@ -14,6 +14,8 @@ import {
   summaryOf,
   legacyApplicationColumns,
   summaryFromRow,
+  withoutColumn,
+  isMissingColumn,
 } from "../lib/career/applications.ts";
 
 const ID = "00000000-0000-4000-8000-0000000000aa";
@@ -78,6 +80,25 @@ test("the LinkedIn QR setting is stored per application and older rows default t
     "id, job_title, match_key",
     "the fallback drops columns added by later migrations",
   );
+});
+
+test("the document language is stored per application, independent of the interface, and older data defaults to French", () => {
+  assert.equal(emptyApplication(ID).documentLanguage, "fr");
+  assert.equal(emptyApplication(ID, "en").documentLanguage, "en", "a new application starts in the interface language");
+  const row = applicationToRow(applicationInputSchema.parse({ ...emptyApplication(ID), documentLanguage: "en" }));
+  assert.equal(row.document_language, "en");
+  assert.equal(applicationFromRow(row)?.documentLanguage, "en");
+  assert.equal(applicationFromRow({ id: ID })?.documentLanguage, "fr", "a row without the column (before the migration)");
+  assert.equal(applicationFromRow({ id: ID, document_language: "de" })?.documentLanguage, "fr", "an unknown language is not used");
+  const { documentLanguage: _omitted, ...queued } = emptyApplication(ID);
+  void _omitted;
+  assert.equal(applicationInputSchema.parse(queued).documentLanguage, "fr", "saves queued before the field existed still parse");
+  assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), documentLanguage: "de" }).success, false);
+  assert.equal(legacyApplicationColumns("id, name, show_linkedin_qr, document_language"), "id");
+  assert.equal(withoutColumn("id, name, show_linkedin_qr, document_language", "document_language"), "id, name, show_linkedin_qr", "only the newest column is dropped first");
+  assert.equal(isMissingColumn({ code: "PGRST204" }) && isMissingColumn({ code: "42703" }) && !isMissingColumn({ code: "23505" }) && !isMissingColumn(null), true);
+  // Adapting documents to another offer keeps their language.
+  assert.equal(adaptDocumentsToOffer({ ...emptyApplication(ID), documentLanguage: "en" }, emptyApplication("00000000-0000-4000-8000-0000000000bb"), ID).documentLanguage, "en");
 });
 
 test("stored rows are normalized and unusable AI results are dropped", () => {

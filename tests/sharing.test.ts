@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildSharedCv, DEFAULT_SHARE_OPTIONS, sharedCvSchema } from "../lib/career/sharing.ts";
+import { buildSharedCv, DEFAULT_SHARE_OPTIONS, sharedCvSchema, shareSettingsSchema, shareStatus, snapshotFingerprint, usesApplication, type ShareSettings } from "../lib/career/sharing.ts";
 import { EMPTY_DATA, type CareerData } from "../lib/career/types.ts";
 
 const display = { locale: "fr" as const, theme: "cobalt", structure: "single", linkedinQr: true };
@@ -81,4 +81,60 @@ test("both includes a frozen letter; CV only strips it; empty letters are reject
   }
   assert.equal(sharedCvSchema.parse({ ...both, documentMode: "letter" }).experiences.length, 0);
   assert.equal(sharedCvSchema.parse({ ...both, documentMode: "cv" }).letter, "");
+});
+
+const APP = "00000000-0000-4000-8000-0000000000aa";
+const OTHER = "00000000-0000-4000-8000-0000000000bb";
+/** A link as published from the given settings and documents. */
+function published(settings: ShareSettings, data: CareerData, tailored: Parameters<typeof buildSharedCv>[3], letter = "") {
+  const snapshot = buildSharedCv(data, settings.options, settings.display, settings.kind === "tailored" ? tailored : null, settings.documentMode, letter);
+  return { settings, fingerprint: snapshotFingerprint(snapshot) };
+}
+const general: ShareSettings = { documentMode: "cv", kind: "general", options: DEFAULT_SHARE_OPTIONS, display: { locale: "fr", theme: "cobalt", structure: "single", linkedinQr: false }, applicationId: null };
+
+test("a published link is current until the documents it shows change", () => {
+  const data = fixture();
+  const share = published(general, data, null);
+  const current = { data, applicationId: APP, tailored: null, letter: "" };
+  assert.equal(shareStatus(share, current).state, "current");
+  // Private fields and fields left out of the link do not count as changes.
+  assert.equal(shareStatus(share, { ...current, data: { ...data, importedText: "new private text", profile: { ...data.profile, phone: "new-phone" } } }).state, "current");
+  const changed = shareStatus(share, { ...current, data: { ...data, profile: { ...data.profile, name: "Ada Lovelace" } } });
+  assert.equal(changed.state, "changed");
+  if (changed.state !== "changed") return;
+  assert.equal(changed.snapshot.profile.name, "Ada Lovelace", "the update publishes the current documents");
+  assert.deepEqual(changed.settings, general, "with the link's own settings");
+  assert.equal(sharedCvSchema.safeParse(changed.snapshot).success, true);
+  // The same documents always give the same fingerprint, whatever the object came from.
+  assert.equal(snapshotFingerprint(sharedCvSchema.parse(JSON.parse(JSON.stringify(changed.snapshot)))), snapshotFingerprint(changed.snapshot));
+});
+
+test("the general CV is compared from any application; tailored CVs and letters only from their own", () => {
+  const data = fixture();
+  const tailored = { title: "Engineer", summary: "Tailored", experiences: [{ id: "2020", description: "Rewritten" }], skills: ["Python"] };
+  assert.equal(shareStatus(published(general, data, null), { data, applicationId: OTHER, tailored, letter: "Other letter" }).state, "current");
+  const tailoredSettings: ShareSettings = { ...general, kind: "tailored", applicationId: APP };
+  const tailoredShare = published(tailoredSettings, data, tailored);
+  assert.equal(shareStatus(tailoredShare, { data, applicationId: APP, tailored, letter: "" }).state, "current");
+  assert.equal(shareStatus(tailoredShare, { data, applicationId: OTHER, tailored: null, letter: "" }).state, "other-application");
+  assert.equal(shareStatus(tailoredShare, { data, applicationId: APP, tailored: { ...tailored, summary: "Edited" }, letter: "" }).state, "changed");
+  const letterSettings: ShareSettings = { ...general, documentMode: "letter", applicationId: APP };
+  const letterShare = published(letterSettings, data, null, "Dear Globex");
+  assert.equal(shareStatus(letterShare, { data, applicationId: APP, tailored: null, letter: "Dear Globex" }).state, "current");
+  assert.equal(shareStatus(letterShare, { data, applicationId: APP, tailored: null, letter: "Dear Initech" }).state, "changed");
+  assert.equal(shareStatus(letterShare, { data, applicationId: APP, tailored: null, letter: "  " }).state, "invalid", "an emptied letter cannot be published");
+});
+
+test("links from before settings were stored only show their date; stored settings are validated", () => {
+  assert.equal(shareStatus({ settings: null, fingerprint: "" }, { data: fixture(), applicationId: APP, tailored: null, letter: "" }).state, "legacy");
+  assert.equal(shareSettingsSchema.safeParse({}).success, false);
+  assert.equal(shareSettingsSchema.safeParse({ ...general, display: { ...general.display, theme: "neon" } }).success, false);
+  assert.equal(shareSettingsSchema.safeParse(general).success, true);
+  assert.equal(usesApplication({ documentMode: "cv", kind: "general" }), false);
+  assert.equal(usesApplication({ documentMode: "both", kind: "general" }), true);
+});
+
+test("a shared version keeps the document language, not the interface language", () => {
+  const snapshot = buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, { ...display, locale: "en" }, null);
+  assert.equal(snapshot.locale, "en");
 });

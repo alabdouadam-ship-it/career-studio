@@ -27,6 +27,38 @@ test("outdated documents and length are checked only for the documents exported"
   assert.deepEqual(ids({ ...base, mode: "cv", cvPages: null }), ["length-unavailable"]);
 });
 
+test("the letter must mention the selected offer's company, ignoring legal forms, case and accents", () => {
+  const letter = "Madame, Monsieur,\n\nJe souhaite rejoindre L’Oréal en tant que data engineer.";
+  assert.deepEqual(ids({ ...base, letterText: letter, company: "L'Oréal SA" }), []);
+  assert.deepEqual(ids({ ...base, letterText: letter, company: "Acme SAS" }), ["letter-company-missing"]);
+  const missing = preExportWarnings({ ...base, letterText: letter, company: "  Acme SAS " }).find((warning) => warning.id === "letter-company-missing");
+  assert.equal(missing?.action, "letter");
+  assert.deepEqual(missing?.detail, { label: "Company of the offer: ", value: "Acme SAS" });
+  // Part of a longer word is not a mention.
+  assert.deepEqual(ids({ ...base, letterText: "Je travaille chez Acmetech.", company: "Acme" }), ["letter-company-missing"]);
+  assert.deepEqual(ids({ ...base, mode: "cv", letterText: letter, company: "Acme" }), [], "only checked when the letter is exported");
+});
+
+test("a letter kept after changing the offer is flagged when it names another application's company", () => {
+  const letter = "Je vous présente ma candidature au poste de développeur au sein de Globex.";
+  const warnings = preExportWarnings({ ...base, letterText: letter, company: "Initech", otherCompanies: ["Globex Corp", "Umbrella", "globex"] });
+  assert.deepEqual(warnings.map((warning) => warning.id), ["letter-other-company", "letter-company-missing"]);
+  assert.deepEqual(warnings[0].detail, { label: "Mentioned: ", value: "Globex Corp" });
+  // The same company under another legal form, a longer name of the current company, or a past employer is not reported.
+  assert.deepEqual(ids({ ...base, letterText: "Je souhaite rejoindre Initech France.", company: "Initech France", otherCompanies: ["Initech SAS", "Initech"] }), []);
+  assert.deepEqual(ids({ ...base, letterText: "Chez Globex, j’ai dirigé une équipe. Je souhaite rejoindre Initech.", company: "Initech", otherCompanies: ["Globex"], employers: ["Globex Corporation"] }), []);
+  // Very short names are too ambiguous to report.
+  assert.deepEqual(ids({ ...base, letterText: "Je souhaite rejoindre Initech, IA incluse.", company: "Initech", otherCompanies: ["IA"] }), []);
+});
+
+test("placeholders left in the letter are reported once each", () => {
+  const warnings = preExportWarnings({ ...base, letterText: "[Votre nom]\n\nCandidature chez [Entreprise] pour le poste de [Poste]. [Votre nom]" });
+  assert.deepEqual(warnings.map((warning) => warning.id), ["letter-placeholders"]);
+  assert.equal(warnings[0].detail?.value, "[Votre nom], [Entreprise], [Poste]");
+  assert.deepEqual(ids({ ...base, letterText: "Application to [Company] for [Position]. [Your name]" }), ["letter-placeholders"]);
+  assert.deepEqual(ids({ ...base, letterText: "Dear team, [à confirmer : 5 ans]" }), ["letter-confirmations"], "confirmation markers keep their own warning");
+});
+
 test("page estimates round up, with a pixel of tolerance for a full page", () => {
   assert.equal(estimatedA4Pages(1123, 1123), 1);
   assert.equal(estimatedA4Pages(1124, 1123), 1);

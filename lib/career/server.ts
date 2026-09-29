@@ -6,8 +6,10 @@ import {
   APPLICATION_COLUMNS,
   APPLICATION_SUMMARY_COLUMNS,
   applicationFromRow,
+  isMissingColumn,
   legacyApplicationColumns,
   summaryFromRow,
+  withoutColumn,
   type Application,
   type ApplicationSummary,
 } from "./applications";
@@ -74,8 +76,24 @@ export async function loadApplications(
 export async function loadApplicationRow(supabase: SupabaseClient, id: string): Promise<Application | null> {
   const select = (columns: string) => supabase.from("applications").select(columns).eq("id", id).maybeSingle();
   let result = await select(APPLICATION_COLUMNS);
+  // Only the newest column missing: keep the name and QR setting.
+  if (result.error?.code === "42703") result = await select(withoutColumn(APPLICATION_COLUMNS, "document_language"));
   if (result.error?.code === "42703") result = await select(legacyApplicationColumns(APPLICATION_COLUMNS));
   return applicationFromRow(result.data);
+}
+
+/**
+ * Creates or updates an application row. Until the document language
+ * migration is applied, the row is saved without that column, so saving
+ * keeps working (documents then follow the stored default, French).
+ */
+export async function upsertApplicationRow(supabase: SupabaseClient, row: Record<string, unknown>) {
+  const saved = await supabase.from("applications").upsert(row, { onConflict: "id" });
+  if (!isMissingColumn(saved.error) || !("document_language" in row)) return saved;
+  console.error("applications.document_language is missing; apply the latest Supabase migrations.");
+  const legacy = { ...row };
+  delete legacy.document_language;
+  return supabase.from("applications").upsert(legacy, { onConflict: "id" });
 }
 
 type Seed = { name: string; email: string };

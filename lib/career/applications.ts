@@ -6,6 +6,11 @@ import { jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from
 // each draft was generated from, so outdated drafts can be flagged.
 export const CV_THEMES = ["cobalt", "ocean", "plum", "forest", "mono"] as const;
 export const CV_STRUCTURES = ["single", "sidebar"] as const;
+/** Languages a CV or letter can be written in, independent of the interface language. */
+export const DOCUMENT_LANGUAGES = ["fr", "en"] as const;
+export type DocumentLanguage = (typeof DOCUMENT_LANGUAGES)[number];
+/** Each language's name written in that language, as shown in language choices. */
+export const DOCUMENT_LANGUAGE_NAMES: Record<DocumentLanguage, string> = { fr: "Français", en: "English" };
 
 export const MAX_APPLICATION_NAME = 120;
 
@@ -25,6 +30,8 @@ export type Application = {
   cvStructure: (typeof CV_STRUCTURES)[number];
   /** Adds a QR code for the LinkedIn profile to the CV. */
   showLinkedinQr: boolean;
+  /** Language the CV and letter are written in; the interface can use another one. */
+  documentLanguage: DocumentLanguage;
   tailoredCv: TailoredCv | null;
   tailoredCvKey: string;
   letterText: string;
@@ -71,10 +78,11 @@ export function cleanApplicationName(value: string) {
   return value.replace(/\s+/g, " ").trim().slice(0, MAX_APPLICATION_NAME);
 }
 
-export function emptyApplication(id: string): Application {
+/** A blank application; its documents start in the given language (usually the interface language). */
+export function emptyApplication(id: string, documentLanguage: DocumentLanguage = "fr"): Application {
   return {
     id, name: "", jobTitle: "", company: "", jobOffer: "", cvInstructions: "", letterInstructions: "",
-    includeCv: true, includeLetter: true, includeImportedText: false, cvTheme: "cobalt", cvStructure: "single", showLinkedinQr: false,
+    includeCv: true, includeLetter: true, includeImportedText: false, cvTheme: "cobalt", cvStructure: "single", showLinkedinQr: false, documentLanguage,
     tailoredCv: null, tailoredCvKey: "", letterText: "", letterGenerated: false, letterKey: "", matchReport: null, matchKey: "",
   };
 }
@@ -105,6 +113,8 @@ const applicationRow = z.object({
   cv_theme: oneOf(CV_THEMES, "cobalt"),
   cv_structure: oneOf(CV_STRUCTURES, "single"),
   show_linkedin_qr: z.preprocess((value) => value === true, z.boolean()),
+  // Missing before its migration: French, the language documents used by default.
+  document_language: oneOf(DOCUMENT_LANGUAGES, "fr"),
   tailored_cv: storedJson(tailoredCvSchema),
   tailored_cv_key: str,
   letter_text: str,
@@ -115,14 +125,24 @@ const applicationRow = z.object({
 });
 
 export const APPLICATION_COLUMNS =
-  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key, show_linkedin_qr";
+  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key, show_linkedin_qr, document_language";
 
 /**
- * Columns added by later migrations (name, show_linkedin_qr) removed, so the
- * workspace still loads when those migrations are not applied yet.
+ * Columns added by later migrations (name, show_linkedin_qr, document_language)
+ * removed, so the workspace still loads when those migrations are not applied yet.
  */
 export function legacyApplicationColumns(columns: string) {
-  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "");
+  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "").replace(/, document_language\b/, "");
+}
+
+/** Removes one column from a select list, for a migration that is not applied yet. */
+export function withoutColumn(columns: string, column: string) {
+  return columns.split(", ").filter((name) => name !== column).join(", ");
+}
+
+/** Error codes returned when a column from a newer migration does not exist yet. */
+export function isMissingColumn(error: { code?: string } | null | undefined) {
+  return error?.code === "PGRST204" || error?.code === "42703";
 }
 
 export function applicationFromRow(row: unknown): Application | null {
@@ -133,7 +153,7 @@ export function applicationFromRow(row: unknown): Application | null {
     id: r.id, name: r.name, jobTitle: r.job_title, company: r.company, jobOffer: r.job_offer,
     cvInstructions: r.cv_instructions, letterInstructions: r.letter_instructions,
     includeCv: r.include_cv, includeLetter: r.include_letter, includeImportedText: r.include_imported_text,
-    cvTheme: r.cv_theme, cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr,
+    cvTheme: r.cv_theme, cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr, documentLanguage: r.document_language,
     tailoredCv: r.tailored_cv, tailoredCvKey: r.tailored_cv_key,
     letterText: r.letter_text, letterGenerated: r.letter_generated, letterKey: r.letter_key,
     matchReport: r.match_report, matchKey: r.match_key,
@@ -158,6 +178,8 @@ export const applicationInputSchema = z.object({
   cvInstructions: z.string().max(3000), letterInstructions: z.string().max(3000),
   includeCv: z.boolean(), includeLetter: z.boolean(), includeImportedText: z.boolean(),
   cvTheme: z.enum(CV_THEMES), cvStructure: z.enum(CV_STRUCTURES), showLinkedinQr: z.boolean().default(false),
+  // Saves queued or recovered before this field existed still parse.
+  documentLanguage: z.enum(DOCUMENT_LANGUAGES).default("fr"),
   tailoredCv: tailoredCvSchema.nullable(), tailoredCvKey: key,
   letterText: z.string().max(30000), letterGenerated: z.boolean(), letterKey: key,
   matchReport: jobMatchSchema.nullable(), matchKey: key,
@@ -168,7 +190,7 @@ export function applicationToRow(app: z.infer<typeof applicationInputSchema>) {
     id: app.id, name: app.name, job_title: app.jobTitle, company: app.company, job_offer: app.jobOffer,
     cv_instructions: app.cvInstructions, letter_instructions: app.letterInstructions,
     include_cv: app.includeCv, include_letter: app.includeLetter, include_imported_text: app.includeImportedText,
-    cv_theme: app.cvTheme, cv_structure: app.cvStructure, show_linkedin_qr: app.showLinkedinQr,
+    cv_theme: app.cvTheme, cv_structure: app.cvStructure, show_linkedin_qr: app.showLinkedinQr, document_language: app.documentLanguage,
     tailored_cv: app.tailoredCv, tailored_cv_key: app.tailoredCvKey,
     letter_text: app.letterText, letter_generated: app.letterGenerated, letter_key: app.letterKey,
     match_report: app.matchReport, match_key: app.matchKey,

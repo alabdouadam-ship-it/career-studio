@@ -54,10 +54,22 @@ export function ManualBookingForm({ booking, slot, invitations, busy, save }: { 
     {error&&<p role="alert">{t(error)}</p>}<button className="button button-primary">{t(busy?"Saving…":"Save")}</button>
   </fieldset></form>;
 }
-export function ContactFields({ company="", person="" }: { company?:string; person?:string }) {
+export function ContactFields({ company="", person="", values }: { company?:string; person?:string; values?:Partial<Pick<CalendarBooking,"person"|"company"|"email"|"job_title"|"offer_url"|"details">> }) {
   const {t}=usePreferences();
+  const initial=(name:string)=>values?String(values[name as keyof typeof values]??""):name==="company"?company:name==="person"?person:"";
   return <>{[["person","Person (required)",200],["company","Company (required)",200],["email","Email (optional, not verified)",320],["job_title","Job title (optional)",300],["offer_url","Job offer link (optional)",1000]].map(([name,label,max])=>{
     const required=name==="person"||name==="company";
-    return <label key={name}><span>{required?<strong>{t(String(label))}</strong>:t(String(label))}</span><input name={String(name)} type={name==="email"?"email":"text"} required={required} maxLength={Number(max)} defaultValue={name==="company"?company:name==="person"?person:""}/></label>;
-  })}<label>{t("Appointment details (optional, shared with the recruiter)")}<textarea name="details" maxLength={4000}/></label></>;
+    return <label key={name}><span>{required?<strong>{t(String(label))}</strong>:t(String(label))}</span><input name={String(name)} type={name==="email"?"email":"text"} required={required} maxLength={Number(max)} defaultValue={initial(String(name))}/></label>;
+  })}<label>{t("Appointment details (optional, shared with the recruiter)")}<textarea name="details" maxLength={4000} defaultValue={values?.details??""}/></label></>;
+}
+
+/** Corrects the information of an appointment; its time and status stay the same. */
+export function BookingDetailsForm({ booking, busy, save }: { booking: CalendarBooking; busy: boolean; save: (p: unknown) => void }) {
+  const {t,locale}=usePreferences();
+  const when=new Date(booking.starts_at).toLocaleString(locale,{dateStyle:"medium",timeStyle:"short"});
+  return <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);save({id:booking.id,revision:booking.revision,person:String(f.get("person")??""),company:String(f.get("company")??""),email:String(f.get("email")??"").trim(),job_title:String(f.get("job_title")??""),offer_url:String(f.get("offer_url")??""),details:String(f.get("details")??"")});}}><fieldset disabled={busy} className="calendar-form">
+    <p className="field-help">{t("The appointment keeps its time and status: ")+when+". "+t("The recruiter sees the corrected information and a line in the appointment history.")}</p>
+    <ContactFields values={booking}/>
+    <button className="button button-primary">{t(busy?"Saving…":"Save the information")}</button>
+  </fieldset></form>;
 }
