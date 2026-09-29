@@ -1,4 +1,5 @@
 "use client";
+import { DocumentLibrary, EvaluatedOfferPicker } from "@/components/document-library";
 import { flushSync } from "react-dom";
 import { measureCvPages } from "@/lib/measure-cv";
 import { preExportWarnings, type ExportWarning } from "@/lib/career/pre-export";
@@ -15,7 +16,6 @@ import {
   ArrowDownToLine,
   ArrowRight,
   Award,
-  BookOpen,
   BriefcaseBusiness,
   Check,
   ChevronRight,
@@ -25,15 +25,15 @@ import {
   GraduationCap,
   House,
   Heart,
+  CalendarDays,
   History as HistoryIcon,
   LayoutTemplate,
   Link as LinkIcon,
   LoaderCircle,
   Mail,
-  MapPin,
   Menu,
+  Mic,
   Pencil,
-  Phone,
   Plus,
   Printer,
   RotateCcw,
@@ -75,6 +75,10 @@ import {
 } from "@/components/ui/select";
 import { signOut } from "@/app/auth/actions";
 import { usePreferences, PreferenceControls } from "@/components/preferences";
+import { CareerCalendar } from "@/components/career-calendar";
+import { useCalendarFeed, useCalendarSeen } from "@/components/use-calendar-feed";
+import { calendarAttention } from "@/lib/calendar/attention";
+import { ApplicationReminders } from "@/components/application-reminders";
 import { ApplicationTracker } from "@/components/application-tracker";
 import { loadTrackers } from "@/app/actions/tracker";
 import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from "@/lib/career/tracker";
@@ -107,7 +111,12 @@ import {
   MAX_APPLICATION_NAME,
   applicationLabel,
   emptyApplication,
+  adaptDocumentsToOffer,
+  documentsWithoutOffer,
+  cleanApplicationName,
   hasApplicationContent,
+  hasJobTarget,
+  summaryOf,
   type Application,
   type ApplicationSummary,
 } from "@/lib/career/applications";
@@ -130,18 +139,27 @@ import { mergeSkills, skillUsage } from "@/lib/career/skill-tools";
 import { ProfileCleanup } from "@/components/profile-cleanup";
 import { loadCleanupDismissals } from "@/app/actions/cleanup";
 import type { CleanupTarget } from "@/lib/career/cleanup";
+import { ExperienceReviewDialog } from "@/components/experience-review";
 import { SkillsList } from "@/components/skills-list";
 import { ExperienceOrderChoice } from "@/components/experience-order";
+import { VoiceExperienceDialog, type VoiceDraft } from "@/components/voice-experience";
+import { VOICE_DISABLED, type VoiceSettings } from "@/lib/voice/settings";
 import { REJECTED_MESSAGE, type RejectedChange } from "@/lib/save-queue";
 import { ImportReview } from "@/components/import-review";
 import { CvImportsPanel } from "@/components/cv-imports-panel";
-import { QrCode } from "@/components/qr-code";
-import { linkedinHref, shortLink, toHref } from "@/lib/links";
+import { LetterDocument } from "@/components/letter-document";
+import { VersionHistory } from "@/components/version-history";
+import { AiConfirmationNotice } from "@/components/ai-confirmation-notice";
+import { confirmationMarkers } from "@/lib/ai/confirmations";
+import { CvSharing } from "@/components/cv-sharing";
+import { ResumeDocument } from "@/components/resume-document";
+import { linkedinHref, shortLink } from "@/lib/links";
 import { deleteCvImport } from "@/app/actions/imports";
 import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
 import { useCareerSync } from "@/hooks/use-career-sync";
 
 type ViewKey =
+  | "calendar"
   | "overview"
   | "profile"
   | "experience"
@@ -150,6 +168,7 @@ type ViewKey =
   | "credentials"
   | "hobbies"
   | "create"
+  | "documents"
   | "history"
   | "cleanup"
   | "settings";
@@ -172,7 +191,7 @@ type OutputTab = "cv" | "letter";
 /** Steps of the document studio: the offer (and its analysis), the documents to create, review and export. */
 type StudioStep = "offer" | "documents" | "review";
 // An application with generated documents reopens on review; otherwise on the offer.
-const studioStepFor = (app: Application): StudioStep => (app.tailoredCv || app.letterGenerated ? "review" : "offer");
+const studioStepFor = (app: Application): StudioStep => (app.tailoredCv || app.letterGenerated ? "review" : "documents");
 type PrintMode = "cv" | "letter" | "both";
 
 type ImportedDraft = {
@@ -202,6 +221,7 @@ type GeneratedDoc = "cv" | "letter";
 const AI_IMPORT_LIMIT = 55000;
 
 const NAV_ITEMS = [
+  { id: "calendar", label: "Calendar", icon: CalendarDays },
   { id: "overview", label: "Overview", icon: House },
   { id: "profile", label: "Personal profile", icon: UserRound },
   { id: "experience", label: "Experience", icon: BriefcaseBusiness },
@@ -210,6 +230,7 @@ const NAV_ITEMS = [
   { id: "credentials", label: "Certificates", icon: Award },
   { id: "hobbies", label: "Hobbies & interests", icon: Heart },
   { id: "create", label: "Create documents", icon: FileText },
+  { id: "documents", label: "My documents", icon: FileText },
   { id: "history", label: "Applications", icon: HistoryIcon },
   { id: "cleanup", label: "Profile cleanup", icon: Sparkles },
 ] as const;
@@ -628,6 +649,7 @@ function humanDate(start: string, end: string, current?: boolean, locale: Locale
 
 function sectionLabel(view: ViewKey) {
   const labels: Record<ViewKey, string> = {
+    calendar: "Calendar",
     overview: "Overview",
     profile: "Personal profile",
     experience: "Experience",
@@ -636,6 +658,7 @@ function sectionLabel(view: ViewKey) {
     credentials: "Certificates & diplomas",
     hobbies: "Hobbies & interests",
     create: "Create documents",
+    documents: "My documents",
     history: "Applications",
     cleanup: "Profile cleanup",
     settings: "Settings & privacy",
@@ -771,6 +794,7 @@ export default function CareerWorkspace({
   initialImports,
   initialTracking,
   initialCleanup,
+  voice = VOICE_DISABLED,
 }: {
   account: AccountIdentity;
   initialData: CareerData;
@@ -780,9 +804,22 @@ export default function CareerWorkspace({
   initialImports: CvImportSummary[];
   initialTracking: Awaited<ReturnType<typeof loadTrackers>>;
   initialCleanup: Awaited<ReturnType<typeof loadCleanupDismissals>>;
+  /** Voice entry availability and who receives the audio (no secrets). */
+  voice?: VoiceSettings;
 }) {
   const { t, locale } = usePreferences();
   const [view, setView] = useState<ViewKey>("overview");
+  // Calendar data for the whole workspace: refreshed when the owner comes back
+  // to the page, so external bookings show up and the menu can flag them.
+  const calendarFeed = useCalendarFeed(view === "calendar");
+  const { seen: calendarSeen, markSeen: markCalendarSeen } = useCalendarSeen(account.email || "account");
+  const calendarAlert = calendarAttention(calendarFeed.data.bookings, calendarSeen, calendarFeed.loadedAt);
+  // First use in this browser: what is already there counts as seen.
+  useEffect(() => {
+    if (calendarSeen === "" && calendarFeed.loaded && !calendarFeed.error) {
+      markCalendarSeen(calendarAlert.latest || new Date(calendarFeed.loadedAt).toISOString());
+    }
+  }, [calendarSeen, calendarFeed.loaded, calendarFeed.error, calendarFeed.loadedAt, calendarAlert.latest, markCalendarSeen]);
   const [trackers, setTrackers] = useState<Record<string, Tracker>>(() => Object.fromEntries(initialTracking.ok ? initialTracking.trackers.map((item) => [item.application_id, item]) : []));
   const [trackingError, setTrackingError] = useState(initialTracking.ok ? "" : initialTracking.error);
   const [trackingId, setTrackingId] = useState<string | null>(null);
@@ -812,7 +849,13 @@ export default function CareerWorkspace({
     item: Record<string, unknown> | null;
     /** Field to focus when the form opens (from a profile suggestion). */
     focus?: string;
+    /** A new record prefilled from voice entry: not saved yet, so closing always asks. */
+    draft?: boolean;
   } | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [sharingOpen, setSharingOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [reviewExperience, setReviewExperience] = useState<Experience | null>(null);
   // Selector of a field to focus once the view showing it has rendered.
   const [focusRequest, setFocusRequest] = useState("");
   useEffect(() => {
@@ -835,7 +878,8 @@ export default function CareerWorkspace({
     const frame = window.requestAnimationFrame(() => {
       const form = recordFormRef.current;
       if (!form) return;
-      recordFormSnapshot.current = formSnapshot(form);
+      // A voice draft is unsaved work from the start, so closing it asks first.
+      recordFormSnapshot.current = activeForm.draft ? "\u0000draft" : formSnapshot(form);
       if (activeForm.focus) form.querySelector<HTMLElement>(`[name="${activeForm.focus}"]`)?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
@@ -863,6 +907,7 @@ export default function CareerWorkspace({
   const [includeImportedText, setIncludeImportedText] = useState(initialApplication.includeImportedText);
   const [theme, setTheme] = useState<string>(initialApplication.cvTheme);
   const [structure, setStructure] = useState<string>(initialApplication.cvStructure);
+  const [cvOrder, setCvOrder] = useState<"recent" | "relevance">(initialApplication.tailoredCv?.experienceOrder ?? "recent");
   const [showLinkedinQr, setShowLinkedinQr] = useState(initialApplication.showLinkedinQr);
   const [generated, setGenerated] = useState(initialApplication.letterGenerated);
   const [letterDraft, setLetterDraft] = useState(initialApplication.letterText);
@@ -959,6 +1004,9 @@ export default function CareerWorkspace({
     matchReport: jobMatch, matchKey: jobMatchSnapshot,
   };
   const applicationJson = JSON.stringify(currentApplication);
+  const adaptationSource = useRef({ app: currentApplication, order: cvOrder });
+  useEffect(() => { adaptationSource.current = { app: JSON.parse(applicationJson) as Application, order: cvOrder }; }, [applicationJson, cvOrder]);
+  const [adaptationNotice, setAdaptationNotice] = useState("");
   const lastApplicationJson = useRef(applicationJson);
   // Set when an application is opened, so loading it does not count as an edit.
   const skipApplicationSave = useRef<string | null>(null);
@@ -981,7 +1029,7 @@ export default function CareerWorkspace({
   }, [applicationId, applicationJson, saveApplicationDebounced]);
 
   const applicationList: ApplicationSummary[] = hasApplicationContent(currentApplication)
-    ? [{ id: applicationId, name: applicationName, jobTitle, company, updatedAt: "" }, ...applications.filter((item) => item.id !== applicationId)]
+    ? [summaryOf(currentApplication), ...applications.filter((item) => item.id !== applicationId)]
     : applications.filter((item) => item.id !== applicationId);
 
   // Adds a dated history line for a result, saved with the application it belongs to.
@@ -1010,6 +1058,7 @@ export default function CareerWorkspace({
   }
 
   function showApplication(app: Application) {
+    setAdaptationNotice("");
     skipApplicationSave.current = app.id;
     setApplicationId(app.id);
     setApplicationName(app.name);
@@ -1023,6 +1072,7 @@ export default function CareerWorkspace({
     setIncludeImportedText(app.includeImportedText);
     setTheme(app.cvTheme);
     setStructure(app.cvStructure);
+    setCvOrder(app.tailoredCv?.experienceOrder ?? "recent");
     setShowLinkedinQr(app.showLinkedinQr);
     setTailoredCv(app.tailoredCv);
     setCvSnapshot(app.tailoredCvKey);
@@ -1041,7 +1091,7 @@ export default function CareerWorkspace({
   function rememberCurrentApplication() {
     if (!hasApplicationContent(currentApplication)) return;
     setApplications((list) => [
-      { id: applicationId, name: applicationName, jobTitle, company, updatedAt: new Date().toISOString() },
+      summaryOf(currentApplication, new Date().toISOString()),
       ...list.filter((item) => item.id !== applicationId),
     ]);
   }
@@ -1059,14 +1109,81 @@ export default function CareerWorkspace({
     showApplication(app);
   }
 
+  // Explicit application entry points retain the offer-first route. General CVs
+  // use createGeneralCv and are listed separately from the application tracker.
+  function openNewInStudio(step: StudioStep) {
+    if (view === "create") return;
+    if (!generating.length && !analyzingMatch) {
+      if (hasApplicationContent(currentApplication)) startNewApplication();
+      setStudioStep(step);
+      setOutputTab("cv");
+    }
+    setView("create");
+  }
+  function createGeneralCv() {
+    if (generating.length || analyzingMatch || switchingApplication) return;
+    rememberCurrentApplication();
+    showApplication({ ...emptyApplication(newId()), includeLetter: false });
+    setStudioStep("documents");
+    setView("create");
+  }
+  async function adaptToEvaluatedOffer(id: string) {
+    if (id === applicationId || switchingApplication || generating.length || analyzingMatch) return;
+    const sourceId = applicationId;
+    setSwitchingApplication(true);
+    setAdaptationNotice("");
+    try {
+      const target = await loadApplication(id);
+      if (!target) throw new Error("This application could not be opened.");
+      const { app: source, order } = adaptationSource.current;
+      if (source.id !== sourceId) return;
+      const draft = adaptDocumentsToOffer(source, target, newId());
+      draft.name = cleanApplicationName([applicationLabel(target), t("Document adaptation")].filter(Boolean).join(" - "));
+      if (hasApplicationContent(source)) {
+        applicationSync.cancel("application:" + source.id);
+        applicationSync.save({ kind: "save", app: source }, { key: "application:" + source.id, label: applicationLabel(source) || t("General CV") });
+        setApplications(list => [summaryOf(source, new Date().toISOString()), ...list.filter(a => a.id !== source.id)]);
+      }
+      showApplication(draft);
+      setCvOrder(order);
+      setStudioStep("documents");
+      applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name });
+      setAdaptationNotice("Your vision and document choices have been kept in a separate draft. Generate the documents to adapt their content to this offer. The original dossiers are unchanged.");
+    } catch {
+      window.alert(t("This application could not be opened."));
+    } finally { setSwitchingApplication(false); }
+  }
+  async function openEvaluatedOffer(id: string) {
+    if (id === applicationId) setStudioStep(studioStepFor(currentApplication));
+    else await openApplication(id);
+  }
+  function removeOfferFromDocuments() {
+    if (switchingApplication || generating.length || analyzingMatch || !hasJobTarget(currentApplication)) return;
+    const draft = documentsWithoutOffer(currentApplication, newId());
+    draft.name = t("Documents without an offer");
+    // Persist both states explicitly: showApplication intentionally skips the
+    // first autosave after opening a dossier, including a newly created copy.
+    applicationSync.cancel("application:" + currentApplication.id);
+    applicationSync.save({ kind: "save", app: currentApplication }, {
+      key: "application:" + currentApplication.id, label: applicationLabel(currentApplication) || t("Application"),
+    });
+    rememberCurrentApplication();
+    showApplication(draft);
+    setCvOrder(cvOrder);
+    setStudioStep("documents");
+    applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name });
+    setAdaptationNotice("A separate copy without an offer has been created. Your CV/letter choices, vision, texts and layout are kept. The original dossier is preserved. Review or regenerate existing texts before using them without an offer.");
+  }
+
   function startNewApplication() {
     if (generating.length || analyzingMatch) return;
     rememberCurrentApplication();
     showApplication(emptyApplication(newId()));
+    setStudioStep("offer");
   }
 
   function removeCurrentApplication() {
-    if (!window.confirm(t("Delete this application, its documents, its match report, and its history?"))) return;
+    if (!window.confirm(t(hasJobTarget(currentApplication) ? "Delete this application, its documents, its match report, and its history?" : "Delete this document and its saved versions?"))) return;
     const id = applicationId;
     applicationSync.cancel("application:" + id);
     // Deleting an application that was never stored is a harmless no-op.
@@ -1293,9 +1410,17 @@ export default function CareerWorkspace({
     section: RecordSection,
     item?: Record<string, unknown> | Experience | Education | Skill | Credential,
     focus?: string,
+    draft?: boolean,
   ) {
     setFormError("");
-    setActiveForm({ section, item: item ? { ...item } : null, focus });
+    setActiveForm({ section, item: item ? { ...item } : null, focus, draft });
+  }
+
+  // A voice proposal opens in the usual experience form; the user saves it there.
+  function reviewVoiceDraft(draft: VoiceDraft) {
+    setVoiceOpen(false);
+    setView("experience");
+    openForm("experience", { ...draft, endDate: draft.current ? "" : draft.endDate }, "role", true);
   }
 
   // Closing a changed form asks first, so typed work is never lost silently.
@@ -1481,9 +1606,8 @@ export default function CareerWorkspace({
     });
   }
 
-  // Generates the requested documents with AI. A job-specific CV is only
-  // tailored when a job title or offer is given; otherwise the general CV is used.
-  // If AI fails, the letter falls back to the template and the CV to keyword ranking.
+  // Generate a saved CV snapshot with or without an offer, honoring the owner
+  // instructions. Provider failures fall back to confirmed profile facts.
   async function generateDocuments(docs: GeneratedDoc[]) {
     if (!docs.length || generating.length) return;
     const replacing =
@@ -1496,7 +1620,7 @@ export default function CareerWorkspace({
     let application = currentApplication;
     const facts = careerFacts(workspace);
     const job = { jobTitle, company, jobOffer };
-    const tailorCv = docs.includes("cv") && Boolean(jobTitle.trim() || jobOffer.trim());
+    const tailorCv = docs.includes("cv");
     setGenerating(docs);
     setGenerationNotices((current) =>
       current.filter((notice) => !docs.some((doc) => notice.startsWith(doc + ":"))),
@@ -1519,13 +1643,14 @@ export default function CareerWorkspace({
         try {
           next = sanitizeTailoredCv(tailoredCvSchema.parse(JSON.parse(cvResult.value.text)), workspace.experiences, workspace.skills);
           // A new version keeps the experience order the user chose.
-          if (tailoredCv?.experienceOrder) next = { ...next, experienceOrder: tailoredCv.experienceOrder };
+          next = { ...next, experienceOrder: cvOrder };
         } catch {
           notices.push("cv:AI returned an unusable response. Please try again.");
         }
       } else if (cvResult.status === "rejected") {
         notices.push("cv:" + reason(cvResult));
       }
+      if (!next) next = { title: workspace.profile.title.slice(0,200), summary: workspace.profile.summary.slice(0,3000), experiences: workspace.experiences.slice(0,80).map(e => ({ id: e.id, description: e.description.slice(0,6000) })), skills: workspace.skills.slice(0,300).map(s => s.name.slice(0,120)), experienceOrder: cvOrder };
       setTailoredCv(next);
       setCvSnapshot(startCvKey);
       application = { ...application, tailoredCv: next, tailoredCvKey: startCvKey };
@@ -1547,9 +1672,9 @@ export default function CareerWorkspace({
       recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: text.slice(0, 30000) });
     }
     setGenerationNotices((current) => [...current, ...notices]);
-    setGenerated(true);
+    if (docs.includes("letter")) setGenerated(true);
     setGenerating([]);
-    void nameOpenApplication(application, false);
+    if (hasJobTarget(application)) void nameOpenApplication(application, false);
     setOutputTab(docs.includes("cv") ? "cv" : "letter");
     setStudioStep("review");
   }
@@ -1570,7 +1695,7 @@ export default function CareerWorkspace({
     try {
       const area = document.getElementById("print-area");
       const pages = mode !== "letter" && area ? await measureCvPages(area) : null;
-      const warnings = preExportWarnings({ mode, profile: workspace.profile, cvOutdated: isCvOutdated, letterOutdated: isLetterOutdated, cvPages: pages, letterText: letterDraft });
+      const warnings = preExportWarnings({ mode, profile: workspace.profile, cvOutdated: isCvOutdated, letterOutdated: isLetterOutdated, cvPages: pages, cvConfirmations: tailoredCv?.confirmations, letterText: letterDraft });
       if (warnings.length) setExportCheck({ mode, checking: false, warnings });
       else finishPrint();
     } finally { exportBusy.current = false; }
@@ -1704,6 +1829,7 @@ export default function CareerWorkspace({
                   key={item.id}
                   onClick={() => {
                     if (item.id === "history") openHistory();
+                    else if (item.id === "create") createGeneralCv();
                     else setView(item.id);
                     setIsMobileMenuOpen(false);
                   }}
@@ -1711,12 +1837,20 @@ export default function CareerWorkspace({
                 >
                   <Icon size={18} strokeWidth={1.8} />
                   <span>{t(item.label)}</span>
+                  {item.id === "calendar" && calendarAlert.count > 0 && (
+                    <span className="nav-count" title={t("To look at in the calendar: ") + calendarAlert.count}>
+                      <span aria-hidden="true">{calendarAlert.count}</span>
+                      <span className="visually-hidden">{t("To look at in the calendar: ") + calendarAlert.count}</span>
+                    </span>
+                  )}
                   {item.id === "create" && (
                     <span className="nav-new-mark" aria-label={t("Main action")}>↗</span>
                   )}
                 </button>
               );
             })}
+            <button className="nav-item" onClick={() => { setSharingOpen(true); setIsMobileMenuOpen(false); }}><LinkIcon size={18} /><span>{t("My sharing links")}</span></button>
+            <button className="nav-item" disabled={syncState !== "saved" || generating.length > 0 || analyzingMatch} onClick={() => { setVersionsOpen(true); setIsMobileMenuOpen(false); }}><HistoryIcon size={18} /><span>{t("Version history")}</span></button>
           </nav>
 
           <div className="sidebar-bottom">
@@ -1763,6 +1897,7 @@ export default function CareerWorkspace({
                 aria-label={t("Open navigation")}
                 className="icon-button mobile-menu-trigger"
                 onClick={() => setIsMobileMenuOpen(true)}
+                data-alert={calendarAlert.count > 0 ? "" : undefined}
                 type="button"
               >
                 <Menu size={20} />
@@ -1834,6 +1969,19 @@ export default function CareerWorkspace({
           </header>
 
           <main className="main-content">
+            {(view === "overview" || view === "history") && <ApplicationReminders trackers={trackers} applications={applicationList.filter(hasJobTarget)} onOpen={(id) => void openTracker(id)} busy={trackingBusy} />}
+            {view === "calendar" && (
+              <CareerCalendar
+                feed={calendarFeed}
+                seenAt={calendarSeen}
+                onSeen={markCalendarSeen}
+                applications={applicationList.filter(hasJobTarget)}
+                trackers={trackers}
+                onOpenApplication={(id) => void openHistoryApplication(id)}
+                onOpenTracker={(id) => void openTracker(id)}
+                onTrackerSaved={(item) => setTrackers((current) => ({ ...current, [item.application_id]: item }))}
+              />
+            )}
             {view === "overview" && (
               <OverviewView
                 workspace={workspace}
@@ -1844,6 +1992,8 @@ export default function CareerWorkspace({
                 onAdd={(section) => openForm(section)}
                 onImport={() => importInput.current?.click()}
                 onNavigate={setView}
+                onCreateCv={createGeneralCv}
+                onOpenStudio={() => openNewInStudio("offer")}
                 account={account}
               />
             )}
@@ -1868,6 +2018,11 @@ export default function CareerWorkspace({
                 icon={<BriefcaseBusiness size={20} />}
                 count={workspace.experiences.length}
                 onAdd={() => openForm("experience")}
+                secondaryAction={
+                  <button className="button button-outline" onClick={() => setVoiceOpen(true)} type="button">
+                    <Mic size={16} /> {t("Describe out loud")}
+                  </button>
+                }
               >
                 {workspace.experiences.length ? (
                   <div className="record-list">
@@ -1876,6 +2031,7 @@ export default function CareerWorkspace({
                         item={item}
                         key={item.id}
                         onEdit={() => openForm("experience", item)}
+                        onReview={() => setReviewExperience({ ...item })}
                         onRemove={() => removeRecord("experience", item.id)}
                       />
                     ))}
@@ -2021,9 +2177,11 @@ export default function CareerWorkspace({
               </RecordsView>
             )}
 
+            {view === "documents" && <DocumentLibrary applications={applicationList} onOpen={openHistoryApplication} onCreate={createGeneralCv} busy={switchingApplication || generating.length > 0 || analyzingMatch}/>}
             {view === "create" && (
               <>
               <StudioHeader
+                general={!hasJobTarget(currentApplication)}
                 applications={applicationList}
                 currentId={applicationId}
                 busy={switchingApplication || generating.length > 0 || analyzingMatch}
@@ -2033,15 +2191,19 @@ export default function CareerWorkspace({
                 onNameChange={(value) => setApplicationName(value.slice(0, MAX_APPLICATION_NAME))}
                 onSuggestName={() => void nameOpenApplication(currentApplication, true)}
                 onOpen={openApplication}
-                onNew={startNewApplication}
+                onNew={hasJobTarget(currentApplication) ? startNewApplication : createGeneralCv}
                 onDelete={removeCurrentApplication}
                 step={studioStep}
                 onStepChange={setStudioStep}
                 offerStatus={jobMatch ? `${jobMatch.score}/100` : ""}
                 documentsStatus={[tailoredCv && t("CV"), generated && t("Letter")].filter(Boolean).join(" · ")}
               />
-              <div className="tracker-strip"><button className="button button-outline" disabled={trackingBusy} onClick={() => void openTracker(applicationId)}>{t("Application tracker")} · {t(STATUS_LABELS[trackers[applicationId]?.status ?? "preparing"])}</button></div>
+              {hasJobTarget(currentApplication) && <div className="tracker-strip"><button className="button button-outline" disabled={trackingBusy} onClick={() => void openTracker(applicationId)}>{t("Application tracker")} · {t(STATUS_LABELS[trackers[applicationId]?.status ?? "preparing"])}</button></div>}
+              {adaptationNotice && <p className="panel document-adaptation-notice" role="status">{t(adaptationNotice)}</p>}
               <CreateDocumentsView
+                cvOrder={cvOrder}
+                onCvOrderChange={setCvOrder}
+                voice={voice}
                 key={applicationId}
                 step={studioStep}
                 onStepChange={setStudioStep}
@@ -2090,7 +2252,14 @@ export default function CareerWorkspace({
                 onLetterChange={setLetterDraft}
                 onOutputTabChange={setOutputTab}
                 onPrint={printDocuments}
+                onShare={() => setSharingOpen(true)}
               />
+              {studioStep !== "offer" && <section className="panel studio-offer-choice">
+                <h2>{t(hasJobTarget(currentApplication) ? "Selected offer" : "Adapt your documents to an offer?")}</h2>
+                {hasJobTarget(currentApplication) ? <><p><strong>{jobTitle || t("Offer")}</strong> {company}</p><div className="calendar-actions"><button className="button button-outline" onClick={() => setStudioStep("offer")}>{t("Edit offer")}</button><button className="button button-quiet" disabled={switchingApplication || generating.length > 0 || analyzingMatch} onClick={removeOfferFromDocuments}>{t("Continue without this offer")}</button></div></> : <><p>{t("Choose an offer to tailor your CV, cover letter, or both. Without an offer, create your documents from your profile.")}</p><button className="button button-outline" onClick={() => setStudioStep("offer")}>{t("Add a job offer")}</button></>}
+                <EvaluatedOfferPicker entries={history} applications={applicationList} busy={switchingApplication || generating.length > 0 || analyzingMatch} currentId={applicationId} onAdapt={adaptToEvaluatedOffer} onOpen={openEvaluatedOffer}/>
+              </section>}
+
               </>
             )}
 
@@ -2099,15 +2268,15 @@ export default function CareerWorkspace({
                 trackers={trackers}
                 onTrack={(id) => void openTracker(id)}
                 trackingBusy={trackingBusy}
-                entries={history}
-                applications={applicationList}
+                entries={history.filter(e => applicationList.some(a => a.id === e.applicationId && hasJobTarget(a)))}
+                applications={applicationList.filter(hasJobTarget)}
                 experiences={workspace.experiences}
                 onOpenApplication={openHistoryApplication}
                 namingIds={namingIds}
                 onRename={renameFromHistory}
                 onNameWithAI={nameFromHistory}
                 onDelete={removeHistoryEntry}
-                onCreate={() => setView("create")}
+                onCreate={() => openNewInStudio("offer")}
               />
             )}
 
@@ -2121,17 +2290,38 @@ export default function CareerWorkspace({
                 importsPanel={<CvImportsPanel imports={cvImports} itemCounts={importItemCounts} onDelete={removeCvImport} />}
               />
             )}
-            {(view === "history" || view === "create") && trackingError && <p className="inline-error" role="alert">{t(trackingError)}</p>}
+            {(view === "overview" || view === "history" || view === "create" || view === "calendar") && trackingError && <p className="inline-error" role="alert">{t(trackingError)}</p>}
           </main>
         </section>
       </div>
 
       {trackingId && <ApplicationTracker key={trackingId} initial={trackers[trackingId] ?? emptyTracker(trackingId)} title={applicationLabel(applicationList.find((item) => item.id === trackingId) ?? { name: "", jobTitle: "", company: "" }) || t("Untitled application")} onSaved={(item) => setTrackers((current) => ({ ...current, [item.application_id]: item }))} onClose={() => setTrackingId(null)} />}
+      {versionsOpen && <VersionHistory canRestore={syncState === "saved" && generating.length === 0 && !analyzingMatch} onClose={() => setVersionsOpen(false)} />}
+      {sharingOpen && <CvSharing letter={letterDraft} letterOutdated={isLetterOutdated} data={workspace} tailored={tailoredCv} theme={theme} structure={structure} linkedinQr={showLinkedinQr} outdated={isCvOutdated} onClose={() => setSharingOpen(false)} />}
+      {reviewExperience && <ExperienceReviewDialog item={reviewExperience} onClose={() => setReviewExperience(null)} onApply={(description) => {
+        const position = workspace.experiences.findIndex((item) => item.id === reviewExperience.id);
+        const current = workspace.experiences[position];
+        if (!current || JSON.stringify(current) !== JSON.stringify(reviewExperience)) return "This experience changed during the review. Close and reopen the review before applying.";
+        const item = { ...current, description, edited: true };
+        const changes: CareerChanges = { experiences: [{ ...item, position }] };
+        const problem = changesProblem(changes);
+        if (problem) return describeProblem(problem);
+        setWorkspace((data) => ({ ...data, experiences: data.experiences.map((entry) => entry.id === item.id ? item : entry) }));
+        sync.save(changes, { key: "experiences:" + item.id, label: item.role || t("Experience") });
+        return null;
+      }} />}
+      <VoiceExperienceDialog
+        open={voiceOpen}
+        settings={voice}
+        profileSkills={workspace.skills.map((skill) => skill.name)}
+        onClose={() => setVoiceOpen(false)}
+        onReview={reviewVoiceDraft}
+      />
       <Dialog open={Boolean(activeForm)} onOpenChange={(open) => !open && closeForm()}>
         <DialogContent className="record-dialog" closeLabel={t("Close")}>
           <DialogHeader>
             <DialogTitle>
-              {activeForm?.item ? t("Edit ") : t("Add ")}
+              {activeForm?.item && !activeForm.draft ? t("Edit ") : t("Add ")}
               {activeForm?.section === "experience"
                 ? t("experience")
                 : activeForm?.section === "education"
@@ -2588,6 +2778,8 @@ function OverviewView({
   onAdd,
   onImport,
   onNavigate,
+  onCreateCv,
+  onOpenStudio,
   account,
 }: {
   workspace: CareerData;
@@ -2598,6 +2790,10 @@ function OverviewView({
   onAdd: (section: RecordSection) => void;
   onImport: () => void;
   onNavigate: (view: ViewKey) => void;
+  /** Starts a new, blank application showing the general CV. */
+  onCreateCv: () => void;
+  /** Starts a new, blank application on the offer step. */
+  onOpenStudio: () => void;
   account: AccountIdentity;
 }) {
   const { t, locale } = usePreferences();
@@ -2630,7 +2826,7 @@ function OverviewView({
           <h1>{firstName ? t("Welcome back, ") + firstName : t("Your career profile")}</h1>
           <p>{t("Keep your experience in one place. Shape a clear version for every opportunity.")}</p>
         </div>
-        <button className="button button-primary heading-action" onClick={() => onNavigate("create")} type="button">
+        <button className="button button-primary heading-action" onClick={onCreateCv} type="button">
           <Sparkles size={16} />
           {t("Create a CV")}<ArrowRight size={16} />
         </button>
@@ -2719,7 +2915,7 @@ function OverviewView({
           <strong>{t("Ready to tailor a CV?")}</strong>
           <span>{t("Paste a job offer to rank matching experience and draft a motivation letter.")}</span>
         </div>
-        <button className="button button-light" onClick={() => onNavigate("create")} type="button">
+        <button className="button button-light" onClick={onOpenStudio} type="button">
           {t("Open document studio")}<ArrowRight size={15} />
         </button>
       </section>
@@ -2869,6 +3065,7 @@ function RecordsView({
   icon,
   count,
   onAdd,
+  secondaryAction,
   children,
 }: {
   title: string;
@@ -2878,6 +3075,8 @@ function RecordsView({
   icon: ReactNode;
   count: number;
   onAdd: () => void;
+  /** Another way to add, shown next to the main button. */
+  secondaryAction?: ReactNode;
   children: ReactNode;
 }) {
   const { t, locale } = usePreferences();
@@ -2889,7 +3088,10 @@ function RecordsView({
           <h1>{title}</h1>
           <p>{description}</p>
         </div>
-        <button className="button button-primary" onClick={onAdd} type="button"><Plus size={17} /> {actionLabel}</button>
+        <div className="records-heading-actions">
+          {secondaryAction}
+          <button className="button button-primary" onClick={onAdd} type="button"><Plus size={17} /> {actionLabel}</button>
+        </div>
       </div>
       <div className="records-subheading">
         <span className="section-icon">{icon}</span>
@@ -2946,10 +3148,12 @@ function RecordActions({
 function ExperienceCard({
   item,
   onEdit,
+  onReview,
   onRemove,
 }: {
   item: Experience;
   onEdit: () => void;
+  onReview: () => void;
   onRemove: () => void;
 }) {
   const { t, locale } = usePreferences();
@@ -2967,6 +3171,7 @@ function ExperienceCard({
         {(item.startDate || item.endDate || item.current) && <div className="record-date">{humanDate(item.startDate, item.endDate, item.current, locale)}</div>}
         {item.description && <p className="record-description">{item.description}</p>}
         <RecordNotes notes={item.notes} />
+        <button className="button experience-review-button small-button" onClick={onReview} type="button"><Sparkles size={14} /> {t("Review with AI")}</button>
         {!!item.skills?.length && (
           <div className="experience-skills">
             <span className="field-label">{t("Skills used in this experience")}</span>
@@ -3074,6 +3279,9 @@ function FormField({
 }
 
 function CreateDocumentsView({
+  cvOrder,
+  onCvOrderChange,
+  voice,
   profile,
   workspace,
   step,
@@ -3119,7 +3327,11 @@ function CreateDocumentsView({
   onLetterChange,
   onOutputTabChange,
   onPrint,
+  onShare,
 }: {
+  cvOrder: "recent" | "relevance";
+  onCvOrderChange: (value: "recent" | "relevance") => void;
+  voice: VoiceSettings;
   profile: Profile;
   workspace: CareerData;
   step: StudioStep;
@@ -3165,11 +3377,12 @@ function CreateDocumentsView({
   onLetterChange: (value: string) => void;
   onOutputTabChange: (value: OutputTab) => void;
   onPrint: (mode: PrintMode) => void;
+  onShare: () => void;
 }) {
   const { t, locale } = usePreferences();
   const busy = generating.length > 0;
   const selectedDocs: GeneratedDoc[] = [...(includeCv ? ["cv" as const] : []), ...(includeLetter ? ["letter" as const] : [])];
-  const hasJobTarget = Boolean(jobTitle.trim() || jobOffer.trim());
+  const hasJobTarget = Boolean(jobTitle.trim() || company.trim() || jobOffer.trim());
   const cvNotices = notices.filter((notice) => notice.startsWith("cv:"));
   const letterNotices = notices.filter((notice) => notice.startsWith("letter:"));
   const cvReady =
@@ -3185,6 +3398,9 @@ function CreateDocumentsView({
   const hasDocuments = Boolean(tailoredCv) || generated;
   const letterExportable = generated && Boolean(letterDraft.trim());
   // Vision fields stay folded unless the user already wrote something.
+  const [voiceVision, setVoiceVision] = useState<"cv" | "letter" | null>(null);
+  const visionText = voiceVision === "cv" ? cvInstructions : letterInstructions;
+  const remainingVision = Math.max(0, 3000 - visionText.length - (visionText ? 2 : 0));
   const [cvVisionOpen, setCvVisionOpen] = useState(Boolean(cvInstructions.trim()));
   const [letterVisionOpen, setLetterVisionOpen] = useState(Boolean(letterInstructions.trim()));
   const [editorOpen, setEditorOpen] = useState(false);
@@ -3199,6 +3415,15 @@ function CreateDocumentsView({
 
   return (
     <div className="view-stack studio">
+      {voiceVision && <VoiceExperienceDialog open settings={voice} profileSkills={[]} onClose={() => setVoiceVision(null)} textEntry={{
+        title: voiceVision === "cv" ? "Your vision for the CV (optional)" : "Your vision for the letter (optional)",
+        maxLength: remainingVision,
+        onApply: text => {
+          const combined = visionText + (visionText ? "\n\n" : "") + text;
+          if (combined.length > 3000) return;
+          if (voiceVision === "cv") onCvInstructionsChange(combined); else onLetterInstructionsChange(combined);
+        },
+      }}/>}
       {step === "offer" && (
         <>
           <section className="panel studio-step">
@@ -3254,19 +3479,19 @@ function CreateDocumentsView({
               <div className="studio-doc-card-head">
                 <div className="doc-toggle-icon"><FileText size={18} /></div>
                 <div>
-                  <strong>{t("Tailored CV")}</strong>
+                  <strong>{t(hasJobTarget ? "Tailored CV" : "General CV")}</strong>
                   <small>
                     {!cvReady
                       ? t("Add profile information first")
                       : hasJobTarget
                         ? t("Reordered and reworded for this offer, using only your profile.")
-                        : t("No job offer: your general CV will be used.")}
+                        : t("Create a general CV from your profile and your instructions.")}
                   </small>
                 </div>
                 <Switch checked={includeCv} onCheckedChange={onIncludeCvChange} aria-label={t("Include CV")} />
               </div>
               {includeCv && (cvVisionOpen ? (
-                <FormField label={t("Your vision for the CV (optional)")}>
+                <div className="studio-vision-entry"><FormField label={t("Your vision for the CV (optional)")}>
                   <textarea
                     maxLength={3000}
                     onChange={(event) => onCvInstructionsChange(event.target.value)}
@@ -3274,7 +3499,7 @@ function CreateDocumentsView({
                     rows={3}
                     value={cvInstructions}
                   />
-                </FormField>
+                </FormField><button className="button button-outline small-button" type="button" disabled={busy} onClick={() => setVoiceVision("cv")}><Mic size={16}/>{t("Dictate or import audio")}</button></div>
               ) : (
                 <button className="text-button studio-vision-link" onClick={() => setCvVisionOpen(true)} type="button">+ {t("Add your vision")}</button>
               ))}
@@ -3291,7 +3516,7 @@ function CreateDocumentsView({
                 <Switch checked={includeLetter} onCheckedChange={onIncludeLetterChange} aria-label={t("Include motivation letter")} />
               </div>
               {includeLetter && (letterVisionOpen ? (
-                <FormField label={t("Your vision for the letter (optional)")}>
+                <div className="studio-vision-entry"><FormField label={t("Your vision for the letter (optional)")}>
                   <textarea
                     maxLength={3000}
                     onChange={(event) => onLetterInstructionsChange(event.target.value)}
@@ -3299,13 +3524,18 @@ function CreateDocumentsView({
                     rows={3}
                     value={letterInstructions}
                   />
-                </FormField>
+                </FormField><button className="button button-outline small-button" type="button" disabled={busy} onClick={() => setVoiceVision("letter")}><Mic size={16}/>{t("Dictate or import audio")}</button></div>
               ) : (
                 <button className="text-button studio-vision-link" onClick={() => setLetterVisionOpen(true)} type="button">+ {t("Add your vision")}</button>
               ))}
               {generated && <small className="studio-doc-done"><Check size={13} /> {t("Already generated")}</small>}
             </div>
           </div>
+          {includeCv && <div className="studio-preparation-options">
+            <label className="form-field"><span>{t("Theme")}</span><select value={theme} onChange={e => onThemeChange(e.target.value)}>{[["cobalt","Cobalt & ink"],["ocean","Deep ocean"],["plum","Plum & slate"],["forest","Forest"],["mono","Monochrome"]].map(([value,label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+            <label className="form-field"><span>{t("Structure")}</span><select value={structure} onChange={e => onStructureChange(e.target.value)}><option value="single">{t("Single column")}</option><option value="sidebar">{t("Profile sidebar")}</option></select></label>
+            <label className="form-field"><span>{t("Experience order")}</span><select value={cvOrder} onChange={e => onCvOrderChange(e.target.value as "recent" | "relevance")}><option value="recent">{t("Most recent first")}</option><option value="relevance">{t("Most relevant first")}</option></select></label>
+          </div>}
           <div className="studio-actions">
             <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
               {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
@@ -3341,6 +3571,13 @@ function CreateDocumentsView({
             </GenerationNotice>
           ))}
 
+          {!hasJobTarget && (
+            <div className="studio-general-hint" role="note">
+              <FileText size={15} aria-hidden="true" />
+              <span>{t("General CV, built from your profile, without a job offer. To tailor it to an offer, add the offer first.")}</span>
+              <button className="button button-outline small-button" onClick={() => onStepChange("offer")} type="button">{t("Add a job offer")}</button>
+            </div>
+          )}
           <Tabs value={outputTab} onValueChange={(value) => onOutputTabChange(value as OutputTab)} className="preview-tabs">
             <div className="studio-toolbar">
               <TabsList className="preview-tabs-list studio-tabs">
@@ -3348,7 +3585,7 @@ function CreateDocumentsView({
                 <TabsTrigger value="letter"><Mail size={15} /> {t("Letter")}</TabsTrigger>
               </TabsList>
               <div className="studio-toolbar-actions">
-                {outputTab === "cv" && <span className="studio-badge">{tailoredCv ? t("Tailored by AI") : t("General CV")}</span>}
+                {outputTab === "cv" && <span className="studio-badge">{hasJobTarget && tailoredCv ? t("Tailored by AI") : t("General CV")}</span>}
                 <Popover>
                   <PopoverTrigger asChild>
                     <button className="button button-outline small-button" type="button"><LayoutTemplate size={15} /> {t("Appearance")}</button>
@@ -3413,6 +3650,7 @@ function CreateDocumentsView({
                     {generating.includes("letter") ? t("Writing with AI…") : generated ? t("Regenerate") : t("Write with AI")}
                   </button>
                 )}
+                <button className="button button-outline small-button" disabled={busy || (!cvReady && !letterExportable)} onClick={onShare} type="button"><LinkIcon size={15} /> {t("Share documents")}</button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button className="button button-primary small-button" disabled={busy} type="button"><ArrowDownToLine size={15} /> {t("Export PDF")}</button>
@@ -3426,6 +3664,7 @@ function CreateDocumentsView({
               </div>
             </div>
             <TabsContent value="cv" className="document-preview-wrap">
+              <AiConfirmationNotice points={tailoredCv?.confirmations} />
               {tailoredCv && (
                 <div className="studio-order">
                   <ExperienceOrderChoice
@@ -3453,6 +3692,7 @@ function CreateDocumentsView({
               </div>
             </TabsContent>
             <TabsContent value="letter" className="document-preview-wrap">
+              <AiConfirmationNotice points={confirmationMarkers(letterDraft)} />
               {generated ? (
                 <div className="letter-editor">
                   <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
@@ -3824,6 +4064,7 @@ function HistoryView({
 // Document studio header: the application's name (editable, or named by AI),
 // switching and managing applications, and the three steps with their status.
 function StudioHeader({
+  general,
   applications,
   currentId,
   busy,
@@ -3840,6 +4081,7 @@ function StudioHeader({
   offerStatus,
   documentsStatus,
 }: {
+  general: boolean;
   applications: ApplicationSummary[];
   currentId: string;
   busy: boolean;
@@ -3862,28 +4104,28 @@ function StudioHeader({
   const isSaved = applications.some((item) => item.id === currentId);
   const others = applications.filter((item) => item.id !== currentId);
   const label = (item: ApplicationSummary) => {
-    const title = applicationLabel(item) || t("Untitled application");
+    const title = applicationLabel(item) || t(hasJobTarget(item) ? "Untitled application" : "General CV");
     const date = item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(locale === "fr" ? "fr-FR" : "en-GB") : "";
     return date ? `${title} · ${date}` : title;
   };
   const steps: Array<{ id: StudioStep; label: string; status: string }> = [
-    { id: "offer", label: "Offer", status: offerStatus },
+    ...(!general || step === "offer" ? [{ id: "offer" as const, label: "Offer", status: offerStatus }] : []),
     { id: "documents", label: "Documents", status: documentsStatus },
     { id: "review", label: "Review and export", status: "" },
   ];
   return (
-    <section className="panel studio-header" aria-label={t("Applications")}>
+    <section className="panel studio-header" aria-label={t(general ? "My documents" : "Applications")}>
       <div className="studio-header-top">
         <label className="studio-name">
-          <span className="visually-hidden">{t("Application name")}</span>
+          <span className="visually-hidden">{t(general ? "Document name" : "Application name")}</span>
           <input
             maxLength={MAX_APPLICATION_NAME}
             onChange={(event) => onNameChange(event.target.value)}
-            placeholder={fallbackName || t("Untitled application")}
+            placeholder={fallbackName || t(general ? "General CV" : "Untitled application")}
             value={name}
           />
         </label>
-        <button
+        {!general && <button
           aria-label={t("Name with AI")}
           className="mini-icon-button studio-name-ai"
           disabled={naming}
@@ -3892,15 +4134,15 @@ function StudioHeader({
           type="button"
         >
           {naming ? <LoaderCircle className="spin" size={15} /> : <Sparkles size={15} />}
-        </button>
+        </button>}
         <div className="studio-header-menus">
           <button className="button button-outline small-button studio-new" disabled={busy} onClick={onNew} type="button">
-            <Plus size={15} /> {t("New application")}
+            <Plus size={15} /> {t(general ? "Create a general CV" : "New application")}
           </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button className="button button-outline small-button" disabled={busy || others.length === 0} type="button">
-                {t("Switch application")} <ChevronRight className="studio-chevron" size={14} />
+                {t("Open saved work")} <ChevronRight className="studio-chevron" size={14} />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="studio-menu">
@@ -3914,7 +4156,7 @@ function StudioHeader({
               <button aria-label={t("More actions")} className="button button-outline small-button" disabled={busy} title={t("More actions")} type="button">⋯</button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem disabled={!isSaved} onSelect={onDelete} variant="destructive"><X size={15} /> {t("Delete this application")}</DropdownMenuItem>
+              <DropdownMenuItem disabled={!isSaved} onSelect={onDelete} variant="destructive"><X size={15} /> {t(general ? "Delete document" : "Delete this application")}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -4235,212 +4477,6 @@ function TailoredCvEditor({
         )}
       </div>
     </div>
-  );
-}
-
-function ResumeDocument({
-  profile,
-  experiences,
-  education,
-  skills,
-  credentials,
-  hobbies,
-  includeImportedText,
-  importedText,
-  theme,
-  structure,
-  linkedinQr,
-  tailored,
-}: {
-  profile: Profile;
-  experiences: Experience[];
-  education: Education[];
-  skills: Skill[];
-  credentials: Credential[];
-  hobbies: Hobby[];
-  includeImportedText: boolean;
-  importedText: string;
-  theme: string;
-  structure: string;
-  /** Show a QR code for the LinkedIn profile next to the contact details. */
-  linkedinQr?: boolean;
-  /** Job-specific wording and selection; dates, roles, and employers still come from the profile. */
-  tailored?: TailoredCv | null;
-}) {
-  const { t, locale } = usePreferences();
-  const accentClass = "document-theme-" + theme;
-  if (tailored) {
-    const byId = new Map(experiences.map((item) => [item.id, item]));
-    const skillsByName = new Map(skills.map((item) => [item.name.toLocaleLowerCase(), item]));
-    profile = { ...profile, title: tailored.title || profile.title, summary: tailored.summary || profile.summary };
-    experiences = tailored.experiences.flatMap((entry) => {
-      const base = byId.get(entry.id);
-      return base ? [{ ...base, description: entry.description || base.description }] : [];
-    });
-    if (tailored.experienceOrder === "recent") experiences = sortByRecent(experiences);
-    skills = tailored.skills.flatMap((name) => skillsByName.get(name.toLocaleLowerCase()) ?? []);
-  }
-  // Web links show a short label and stay clickable in the saved PDF.
-  const websiteHref = toHref(profile.website);
-  const linkedin = linkedinHref(profile.linkedin);
-  const contacts = [
-    profile.email && { icon: <Mail size={13} />, value: profile.email },
-    profile.phone && { icon: <Phone size={13} />, value: profile.phone },
-    profile.location && { icon: <MapPin size={13} />, value: profile.location },
-    profile.website && { icon: <LinkIcon size={13} />, value: websiteHref ? shortLink(websiteHref) : profile.website, href: websiteHref },
-    profile.linkedin && { icon: <LinkIcon size={13} />, value: linkedin ? shortLink(linkedin) : profile.linkedin, href: linkedin },
-  ].filter(Boolean) as Array<{ icon: ReactNode; value: string; href?: string | null }>;
-  const categorizedSkills = new Map<string, string[]>();
-  for (const skill of skills) {
-    const category = skill.category || t("Skills");
-    categorizedSkills.set(category, [...(categorizedSkills.get(category) ?? []), skill.name]);
-  }
-
-  return (
-    <article className={"resume-paper " + accentClass + " resume-structure-" + structure}>
-      <header className="resume-header">
-        <div className="resume-identity">
-          <div className="resume-kicker">{t("CURRICULUM VITAE")}</div>
-          <h1>{profile.name || t("[Your name]")}</h1>
-          <div className="resume-title">{profile.title || t("Professional title")}</div>
-        </div>
-        {linkedinQr && linkedin && (
-          <a className="resume-qr" href={linkedin} rel="noreferrer" target="_blank">
-            <QrCode label={t("QR code of my LinkedIn profile")} value={linkedin} />
-            <small>LinkedIn</small>
-          </a>
-        )}
-        {contacts.length > 0 && (
-          <div className="resume-contact-list">
-            {contacts.map((contact, index) => (
-              <div key={index}>
-                {contact.icon}
-                {contact.href
-                  ? <a href={contact.href} rel="noreferrer" target="_blank">{contact.value}</a>
-                  : <span>{contact.value}</span>}
-              </div>
-            ))}
-          </div>
-        )}
-      </header>
-      <div className="resume-body">
-        <aside className="resume-aside">
-          {profile.summary && (
-            <section className="resume-section resume-summary">
-              <h2>{t("Profile")}</h2>
-              <p>{profile.summary}</p>
-            </section>
-          )}
-          {categorizedSkills.size > 0 && (
-            <section className="resume-section">
-              <h2>{t("Skills")}</h2>
-              {[...categorizedSkills.entries()].map(([category, names]) => (
-                <div className="resume-skill-group" key={category}>
-                  {category !== t("Skills") && <strong>{category}</strong>}
-                  <p>{names.join(" · ")}</p>
-                </div>
-              ))}
-            </section>
-          )}
-          {credentials.length > 0 && (
-            <section className="resume-section">
-              <h2>{t("Certificates")}</h2>
-              {credentials.map((item) => (
-                <div className="resume-small-entry" key={item.id}>
-                  <strong>{item.name}</strong>
-                  <span>{[item.issuer, item.issueDate].filter(Boolean).join(" · ")}</span>
-                </div>
-              ))}
-            </section>
-          )}
-          {hobbies.some((item) => item.showOnCv) && (
-            <section className="resume-section">
-              <h2>{t("Hobbies & interests")}</h2>
-              {hobbies.filter((item) => item.showOnCv).map((item) => (
-                <div className="resume-small-entry" key={item.id}>
-                  <strong>{item.name}</strong>
-                  {item.details && <span>{item.details}</span>}
-                </div>
-              ))}
-            </section>
-          )}
-        </aside>
-        <main className="resume-main">
-          {experiences.length > 0 && (
-            <section className="resume-section">
-              <h2>{t("Experience")}</h2>
-              {experiences.map((item) => (
-                <div className="resume-entry" key={item.id}>
-                  <div className="resume-entry-heading">
-                    <div><strong>{item.role}</strong><span>{[item.company, item.location].filter(Boolean).join(" · ")}</span></div>
-                    <small>{humanDate(item.startDate, item.endDate, item.current, locale)}</small>
-                  </div>
-                  {item.description && <p>{item.description}</p>}
-                </div>
-              ))}
-            </section>
-          )}
-          {education.length > 0 && (
-            <section className="resume-section">
-              <h2>{t("Education")}</h2>
-              {education.map((item) => (
-                <div className="resume-entry" key={item.id}>
-                  <div className="resume-entry-heading">
-                    <div><strong>{item.qualification}</strong><span>{[item.institution, item.location].filter(Boolean).join(" · ")}</span></div>
-                    <small>{humanDate(item.startDate, item.endDate, false, locale)}</small>
-                  </div>
-                  {item.details && <p>{item.details}</p>}
-                </div>
-              ))}
-            </section>
-          )}
-          {!experiences.length && !education.length && !profile.summary && !skills.length && !credentials.length && !hobbies.some((item) => item.showOnCv) && (
-            <div className="resume-empty-body">
-              <BookOpen size={22} />
-              <strong>{t("Your profile sections will appear here")}</strong>
-              <span>{t("Add experience, education, skills, or import a CV.")}</span>
-            </div>
-          )}
-        </main>
-      </div>
-      {includeImportedText && importedText && (
-        <section className="resume-section resume-original-text">
-          <h2>{t("Additional details from imported CV")}</h2>
-          <p>{importedText}</p>
-        </section>
-      )}
-    </article>
-  );
-}
-
-function LetterDocument({
-  profile,
-  text,
-  theme,
-  className,
-}: {
-  profile: Profile;
-  text: string;
-  theme: string;
-  className: string;
-}) {
-  const { t } = usePreferences();
-  const paragraphs = text.split(/\n\s*\n/).map((line) => line.trim()).filter(Boolean);
-  return (
-    <article className={"letter-paper " + className + " " + theme}>
-      <header className="letter-paper-header">
-        <div>
-          <div className="resume-kicker">{t("MOTIVATION LETTER")}</div>
-          <strong>{profile.name || t("[Your name]")}</strong>
-        </div>
-        <div>{[profile.email, profile.phone, profile.location].filter(Boolean).join(" · ")}</div>
-      </header>
-      <div className="letter-paper-body">
-        {paragraphs.map((paragraph, index) => (
-          <p className={index === 0 ? "letter-first-line" : ""} key={index}>{paragraph}</p>
-        ))}
-      </div>
-    </article>
   );
 }
 

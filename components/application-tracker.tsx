@@ -9,6 +9,9 @@ import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, localToday, type Tra
 export function ApplicationTracker({ initial, title, onSaved, onClose }: { initial: Tracker; title: string; onSaved: (tracker: Tracker) => void; onClose: () => void }) {
   const { t, locale } = usePreferences();
   const [tracker, setTracker] = useState(initial);
+  const [action, setAction] = useState(initial.reminder?.action ?? "");
+  const [reminderDate, setReminderDate] = useState(initial.reminder?.date ?? "");
+  const [done, setDone] = useState(initial.reminder?.done ?? false);
   const [notes, setNotes] = useState(initial.notes);
   const [status, setStatus] = useState<ApplicationStatus>(initial.status);
   const [date, setDate] = useState(localToday);
@@ -17,7 +20,7 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
-  const dirty = notes !== tracker.notes || note !== (editing?.note ?? "") || status !== (editing?.status ?? tracker.status) || date !== (editing?.date ?? localToday());
+  const dirty = action !== (tracker.reminder?.action ?? "") || reminderDate !== (tracker.reminder?.date ?? "") || done !== (tracker.reminder?.done ?? false) || notes !== tracker.notes || note !== (editing?.note ?? "") || status !== (editing?.status ?? tracker.status) || date !== (editing?.date ?? localToday());
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (dirty || busy) event.preventDefault(); };
     window.addEventListener("beforeunload", warn);
@@ -29,9 +32,10 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
   async function persist(withEvent: boolean) {
     setBusy(true); setError(""); setSaved(false);
     try {
-      const result = await saveTracker({ applicationId: tracker.application_id, revision: tracker.revision, notes,
+      const result = await saveTracker({ applicationId: tracker.application_id, revision: tracker.revision, notes, reminder: action.trim() || reminderDate ? { action, date: reminderDate, done } : null,
         event: withEvent ? { id: editing?.id ?? crypto.randomUUID(), status, date, note } : null, edit: Boolean(editing) });
       if (!result.ok) { setError(result.error); return; }
+      setAction(result.tracker.reminder?.action ?? ""); setReminderDate(result.tracker.reminder?.date ?? ""); setDone(result.tracker.reminder?.done ?? false);
       setTracker(result.tracker); onSaved(result.tracker); setSaved(true);
       if (withEvent) { setEditing(null); setNote(""); setDate(localToday()); setStatus(result.tracker.status); }
     } catch { setError("The tracker could not be saved. Your draft is still open."); }
@@ -44,6 +48,7 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
       const result = await loadTrackers();
       if (!result.ok) { setError(result.error); return; }
       const next = result.trackers.find((item) => item.application_id === tracker.application_id) ?? emptyTracker(tracker.application_id);
+      setAction(next.reminder?.action ?? ""); setReminderDate(next.reminder?.date ?? ""); setDone(next.reminder?.done ?? false);
       setTracker(next); onSaved(next); setNotes(next.notes); setStatus(next.status); setEditing(null); setDate(localToday()); setNote(""); setError(""); setSaved(false);
     } catch { setError("Application tracking data could not be read."); }
     finally { setBusy(false); }
@@ -54,7 +59,13 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
       <form onSubmit={(event) => { event.preventDefault(); void persist(true); }}>
         <fieldset disabled={busy} className="tracker-fields">
           <label className="form-field"><span className="field-label">{t("Application notes")}</span><textarea maxLength={10000} rows={4} value={notes} onChange={(event) => { setNotes(event.target.value); setSaved(false); }} /></label>
-          <button className="button button-outline small-button tracker-save-notes" type="button" onClick={() => void persist(false)}>{t("Save notes")}</button>
+          <h3>{t("Next action and reminder")}</h3>
+          <p className="field-help">{t("Reminders appear in this application. No email or push notification is sent.")}</p>
+          <label className="form-field"><span>{t("Next action")}</span><input maxLength={500} value={action} placeholder={t("For example: follow up with the recruiter")} onChange={(event) => { setAction(event.target.value); setSaved(false); }} /></label>
+          <label className="form-field"><span>{t("Reminder date")}</span><input type="date" value={reminderDate} onChange={(event) => { setReminderDate(event.target.value); setSaved(false); }} /></label>
+          <label><input type="checkbox" disabled={!action.trim() || !reminderDate} checked={done} onChange={(event) => { setDone(event.target.checked); setSaved(false); }} /> {t("Action completed")}</label>
+          {(action || reminderDate) && <button className="button button-quiet small-button" type="button" onClick={() => { setAction(""); setReminderDate(""); setDone(false); setSaved(false); }}>{t("Remove reminder (save to apply)")}</button>}
+          <button className="button button-outline small-button tracker-save-notes" type="button" onClick={() => void persist(false)}>{t("Save notes and reminder")}</button>
           <h3 className="tracker-heading">{t(editing ? "Edit status event" : "Record a status")}</h3>
           <div className="form-grid">
             <label className="form-field"><span className="field-label">{t("Status")}</span><select disabled={Boolean(editing)} value={status} onChange={(event) => { setStatus(event.target.value as ApplicationStatus); setSaved(false); }}>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>

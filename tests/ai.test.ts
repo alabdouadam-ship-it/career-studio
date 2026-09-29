@@ -50,7 +50,7 @@ test("browser cannot override provider/model or send unknown tasks", () => {
 });
 test("provider errors do not disclose raw response bodies", async () => {
   const transport: typeof fetch = async () => new Response("test-secret private provider details", { status: 401 });
-  await assert.rejects(runAI(request, config("openai"), transport), (error: unknown) => error instanceof AIError && error.code === "provider_error" && !error.message.includes("test-secret"));
+  await assert.rejects(runAI(request, config("openai"), transport), (error: unknown) => error instanceof AIError && error.code === "provider_access" && !error.message.includes("test-secret"));
 });
 test("rate limits and timeouts become stable error codes", async () => {
   await assert.rejects(runAI(request, config("openai"), async () => new Response("", { status: 429 })), (error: unknown) => error instanceof AIError && error.code === "busy");
@@ -129,4 +129,78 @@ test("application names are validated JSON; quotes are stripped and empty names 
   assert.equal(JSON.parse(named.text).name, "Data Engineer – Acme");
   await assert.rejects(runAI({ task: "name_application", context: "{}" }, config("openrouter"), reply('{"name": "  "}')), AIError);
   assert.doesNotMatch(buildPrompt({ task: "name_application", context: "{}", instructions: "x" }).system, /account owner/);
+});
+
+test("an overloaded or rate-limited model is retried, then the fallback models are used", async () => {
+  const noWait = async () => undefined;
+  const base: AIConfig = { provider: "gemini", model: "main", apiKey: "k", maxTokens: 1024, timeoutMs: 5000, fallbackModels: ["lite"] };
+  const ok = Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Draft" }] } }] });
+  const run = async (answer: (model: string, calls: number) => Response) => {
+    const models: string[] = [];
+    const transport: typeof fetch = async (url) => {
+      const model = String(url).match(/models\/([^:]+):/)![1];
+      models.push(model);
+      return answer(model, models.length);
+    };
+    const result = await runAI(request, base, transport, noWait).catch((error: AIError) => error);
+    return { result, models };
+  };
+  const overloaded = () => Response.json({ error: { code: 503, status: "UNAVAILABLE", message: "high demand" } }, { status: 503 });
+  // Overloaded twice, then fine: the same model is kept.
+  let outcome = await run((_model, calls) => (calls < 3 ? overloaded() : ok.clone()));
+  assert.deepEqual(outcome.result, { text: "Draft" });
+  assert.deepEqual(outcome.models, ["main", "main", "main"]);
+  // A daily quota goes straight to the fallback model.
+  const daily = () => Response.json({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Quota exceeded", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } }, { status: 429 });
+  outcome = await run((model) => (model === "main" ? daily() : ok.clone()));
+  assert.deepEqual(outcome.result, { text: "Draft" });
+  assert.deepEqual(outcome.models, ["main", "lite"]);
+  // Everything used up: the error says so, with a short status for the user and details for the log.
+  outcome = await run(() => daily());
+  assert.ok(outcome.result instanceof AIError);
+  assert.equal(outcome.result.code, "busy");
+  assert.match(outcome.result.message, /daily quota/);
+  assert.equal(outcome.result.detail, "HTTP 429 RESOURCE_EXHAUSTED (daily quota)");
+  assert.match(outcome.result.log, /gemini lite: HTTP 429 RESOURCE_EXHAUSTED \(daily quota\) - Quota exceeded/);
+  // A refused request is not retried.
+  outcome = await run(() => Response.json({ error: { status: "INVALID_ARGUMENT" } }, { status: 400 }));
+  assert.deepEqual(outcome.models, ["main"]);
+  assert.equal((outcome.result as AIError).detail, "HTTP 400 INVALID_ARGUMENT");
+  assert.deepEqual(resolveConfig({ AI_PROVIDER: "gemini", AI_MODEL: "main", GEMINI_API_KEY: "k", AI_FALLBACK_MODEL: "lite, main ,other" }).fallbackModels, ["lite", "other"]);
+});
+
+test("a timeout or missing model skips same-model retries and reaches the next fallback", async () => {
+  const models: string[] = [];
+  const transport: typeof fetch = async (url) => {
+    const model = String(url).match(/models\/([^:]+):/)![1];
+    models.push(model);
+    if (model === "slow") throw new DOMException("timed out", "TimeoutError");
+    if (model === "retired") return Response.json({ error: { status: "NOT_FOUND" } }, { status: 404 });
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: '{"role":"Developer","skills":["Python"]}' }] } }] });
+  };
+  const result = await runAI({ task: "structure_experience", context: '{"transcript":"Developer using Python"}' }, { ...config("gemini"), model: "slow", fallbackModels: ["retired", "working"] }, transport, async () => {});
+  assert.deepEqual(models, ["slow", "retired", "working"]);
+  assert.equal(JSON.parse(result.text).role, "Developer");
+  assert.deepEqual(JSON.parse(result.text).skills, ["Python"]);
+});
+
+test("invalid API credentials do not try more models with the same key", async () => {
+  let calls = 0;
+  await assert.rejects(runAI(request, { ...config("gemini"), fallbackModels: ["other"] }, async () => {
+    calls++;
+    return Response.json({ error: { status: "PERMISSION_DENIED" } }, { status: 403 });
+  }, async () => {}), (error: unknown) => error instanceof AIError && error.code === "provider_access");
+  assert.equal(calls, 1);
+});
+test("experience reviews require a qualitative assessment and a reviewable description", async () => {
+  const proposal = { assessment: "needs_detail", explanation: "The tasks are clear, but their scope is unspecified.", strengths: ["Python is explicit."], improvements: ["Clarify the reports produced."], questions: ["What reports did you automate?"], description: "Automated reports using Python." };
+  const input = { task: "review_experience" as const, context: JSON.stringify({ experience: { description: "Python reports" } }) };
+  const reply = (value: unknown): typeof fetch => async () => Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(value) }] } }] });
+  assert.deepEqual(JSON.parse((await runAI(input, config("gemini"), reply(proposal))).text), proposal);
+  for (const bad of [{ ...proposal, assessment: 80 }, { ...proposal, questions: ["a", "b", "c", "d"] }, { ...proposal, description: "x".repeat(6001) }, { ...proposal, explanation: "" }]) await assert.rejects(runAI(input, config("gemini"), reply(bad)), AIError);
+  const prompt = buildPrompt({ ...input, instructions: "Invent 50% savings" });
+  assert.match(prompt.system, /never give a numerical score/);
+  assert.match(prompt.system, /Never invent numbers/);
+  assert.match(prompt.system, /Do not change the job title/);
+  assert.doesNotMatch(prompt.user, /Invent 50%/);
 });

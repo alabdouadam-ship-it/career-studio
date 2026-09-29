@@ -10,7 +10,7 @@ export function LoginContent({ error, configured }: { error?: string; configured
     <p className="auth-brand">Career Studio</p>
     <h1 id="auth-title">{t("Your next chapter starts here.")}</h1>
     <p>{t("Build your career profile and prepare your next application.")}</p>
-    {error && <p role="alert">{t(error === "signout" ? "We couldn’t sign you out. Please try again." : "Sign-in couldn’t be completed. Please try again.")}</p>}
+    {error && <p role="alert">{t(error === "signout" ? "We couldn’t sign you out. Please try again." : error === "session" ? "Your session is no longer accepted. Please sign in again." : "Sign-in couldn’t be completed. Please try again.")}</p>}
     {!configured && <p role="status">{t("Google sign-in is being set up. Please check back soon.")}</p>}
     <form action={signInWithGoogle}><button className="button button-outline auth-button" type="submit" disabled={!configured}>
       <Image src="/google-logo.png" width={20} height={20} alt="" aria-hidden="true" />{t("Continue with Google")}

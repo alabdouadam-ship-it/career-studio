@@ -64,7 +64,7 @@ export async function loadApplications(
     console.error("Application columns are missing; apply the latest Supabase migrations.");
     listed = await list(legacyApplicationColumns(APPLICATION_SUMMARY_COLUMNS));
   }
-  if (listed.error) throw new Error(`Applications could not be loaded (${listed.error.code ?? "unknown"}).`);
+  if (listed.error) throw loadFailure("Applications", listed.error);
   const summaries = ((listed.data ?? []) as unknown[]).flatMap((row) => summaryFromRow(row) ?? []);
   if (!summaries.length) return { summaries, latest: null };
   return { summaries, latest: await loadApplicationRow(supabase, summaries[0].id) };
@@ -79,6 +79,25 @@ export async function loadApplicationRow(supabase: SupabaseClient, id: string): 
 }
 
 type Seed = { name: string; email: string };
+
+/** The database refused the session token (PostgREST PGRST301/PGRST303): signing in again is needed. */
+export class SessionRejectedError extends Error {
+  constructor(reason: string) {
+    super("The database refused the session: " + reason);
+    this.name = "SessionRejectedError";
+  }
+}
+
+const SESSION_CODES = new Set(["PGRST301", "PGRST303"]);
+
+/** A load error, as a session problem when the token was refused. The reason is logged, never the token. */
+function loadFailure(what: string, error: { code?: string; message?: string }) {
+  if (SESSION_CODES.has(error.code ?? "")) {
+    console.error(`${what}: session token refused (${error.code}: ${error.message ?? "no details"}).`);
+    return new SessionRejectedError(`${error.code}: ${error.message ?? ""}`);
+  }
+  return new Error(`${what} could not be loaded (${error.code ?? "unknown"}).`);
+}
 
 // Loads every career record of the signed-in user. RLS limits each query to
 // the caller's rows; the explicit user filter keeps the queries index-friendly.
@@ -103,7 +122,7 @@ export async function loadCareerData(supabase: SupabaseClient, userId: string, s
   }
   const [profile, experiences, education, skills, credentials, hobbies, experienceSkills, latestImport] = results;
   const failed = results.find((result) => result.error);
-  if (failed?.error) throw new Error(`Career data could not be loaded (${failed.error.code ?? "unknown"}).`);
+  if (failed?.error) throw loadFailure("Career data", failed.error);
 
   let profileRow: unknown = profile.data;
   if (!profileRow) {

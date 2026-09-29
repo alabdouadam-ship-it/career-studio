@@ -184,3 +184,191 @@ If the database migration is missing, the rest of the site remains available and
 The Profile cleanup / Nettoyage du profil screen groups missing details, possible duplicates, and date checks. Review opens the existing record editor; skill merges use the existing confirmation workflow. Nothing is automatically merged or deleted. Overlapping roles and future dates are review suggestions, since parallel or planned work can be valid. Year-only dates are compared conservatively; future certificate expiry is accepted.
 
 Migration `20260929100000_profile_cleanup.sql` stores each user's ignored findings under RLS. A dismissal stores only a SHA-256 digest of a canonical snapshot of the affected records, so editing those records makes the finding visible again; unrelated edits and record reordering do not. Show ignored suggestions allows restoring a dismissal. Failed preference saves leave the finding visible and display an error. Certificates and hobbies are not required for completeness.
+
+### Voice-assisted experience entry
+
+On Experience, "Décrire à voix haute" lets users describe one job out loud (or type
+it). Before recording, the dialog names the service that receives the audio. While
+recording it shows a pulsing indicator, the elapsed time against the limit, and
+Stop / Cancel buttons. The transcript is editable; AI then proposes the experience
+and its skills (marked as already in the profile or new), which the user reviews and
+can deselect before continuing in the normal experience form. Nothing is saved until
+that form is saved. Configuration and retention details: see `AI_SETUP.md`.
+
+Migration `supabase/migrations/20260930090000_voice_usage.sql` adds the `voice_usage`
+table (seconds and time only, no audio or text) and the `claim_voice_seconds` /
+`release_voice_seconds` functions used for the daily limit. It only creates new
+objects: existing profiles, applications, history, and tracking data are unchanged.
+Apply it with:
+
+```sh
+npx --yes supabase@2.118.0 db push
+```
+
+using a Supabase account with access to the project, or paste the file into the
+project's SQL Editor and run it once. `npx --yes supabase@2.118.0 migration list`
+then shows `20260930090000` on both sides. Until it is applied, recording returns
+"La saisie vocale nécessite la dernière migration de la base de données" and typing
+a description still works.
+
+
+### Shared CV links
+
+The studio's **Share my CV / Partager mon CV** button and the sidebar's **My sharing
+links / Mes liens de partage** open the sharing dialog. Choose general or tailored
+CV, contact fields and sections, inspect the preview, then create a link. Sharing
+stores a snapshot: subsequent profile edits do not change it. Replace a selected
+version explicitly to keep its URL, or deactivate its link. Deactivation prevents
+new reads; already opened pages or downloaded PDFs cannot be recalled.
+
+Apply `supabase/migrations/20261001090000_shared_cvs.sql` with `npm run db:push`
+after checking `npm run db:push:dry` for other pending migrations. Alternatively,
+run that SQL file once in the project's Supabase SQL Editor with an authorized
+account. No additional environment key is required. The CLI returned a project
+permissions error (403) during implementation, so this migration was not applied.
+
+The public `/cv/[token]` route requires no account. A 256-bit random token grants
+access to the selected snapshot through a narrowly scoped RPC; owner management
+uses authentication and RLS. The public page omits private notes, raw imports,
+internal record IDs, and application history. It requests no search indexing and
+no caching. Anyone receiving or forwarding the link can view it. Review free-text
+descriptions for contact details that section toggles cannot redact.
+
+The PDF button opens the browser print dialog: choose **Save as PDF**. It renders
+the same snapshot using the studio's existing CV print layout. Localhost links are
+only usable on the local machine; deploy on a public HTTPS domain for recruiters.
+Links are generated from the site's current origin.
+
+
+Sharing also supports **CV only**, **Motivation letter only**, and **CV and
+motivation letter**, selected through **Share documents / Partager les documents**.
+The letter is copied from the current application's edited letter text, with an
+outdated-content warning where appropriate. Its recipient and free-text contact
+details must be reviewed in the preview. Letter-only snapshots discard all CV
+sections and retain only name and selected header contact details. Combined PDF
+output starts the letter on a new page. Existing CV links default to CV-only;
+the existing JSON snapshot table needs no additional migration for this extension.
+
+
+### Version history and restoration
+
+Apply `supabase/migrations/20261002090000_document_versions.sql`. The sidebar's
+**Version history / Historique des versions** lists successful saved states with
+category filters, pagination and selected/current text comparison. Restoration
+requires all local save queues to be settled, asks for confirmation, then reloads
+the saved workspace. A row fingerprint checked under a database row lock rejects
+restoration when the preview is stale. Other tabs should refresh after restoration
+before continuing to edit; normal autosave retains its existing concurrency rules.
+
+Scope: personal profile fields, experience **description only**, and an
+application's tailored CV, letter, generation fingerprints, CV layout/theme and
+LinkedIn QR setting. Experience skills and dates, job details, application tracking,
+source profile records and published snapshots are not restored with documents.
+A restored tailored CV uses the current source profile and can be marked outdated.
+This is saved-content versioning, not an exact historical PDF archive or a recycle
+bin. It starts at activation; the first change also captures the previous stored
+state. There is no reconstruction of edits made before activation or never saved.
+
+Database triggers capture changes in the same transaction as successful saves,
+ignore unrelated/identical changes, keep the latest 50 states per item and preserve
+the state replaced by restoration. Deleting a record removes its versions;
+clear-all and account deletion erase history too. RLS isolates owners, anonymous
+access is denied, and clients cannot insert or alter saved snapshots.
+
+Database integration test: on a **disposable empty local PostgreSQL database**,
+run `tests/version-db-bootstrap.sql`, apply all migrations in filename order,
+then run `tests/version-history.integration.sql` with psql `ON_ERROR_STOP=1`.
+The test transaction rolls back and exercises ownership, stale previews, rejected
+writes, restoration, retention, deletion and clear-all. Never run the bootstrap
+against Supabase or an existing database.
+
+### AI information to confirm
+
+Provider-independent prompts distinguish supported reformulations from uncertain
+facts, preserving negations and attribution and forbidding invented skills,
+responsibilities, achievements and metrics. Optional confirmation questions are
+stored with tailored CVs and shown separately from CV content; experience review
+uses its questions, and voice structuring/contextualization expose their questions.
+Letter drafts use explicit `[À confirmer : question]` / `[To confirm: question]`
+markers. These remain in editable draft text until the owner resolves them.
+Pre-export checks and sharing preview warn about outstanding questions. These
+checks do not prove that all generated claims are true; human review remains
+necessary. Existing saved documents are accepted without new question fields.
+
+
+### Application reminders
+
+An application's tracker now holds one optional next action (up to 500 characters),
+a calendar date and a completion checkbox. Save it with **Save notes and reminder**;
+recording a status also saves these fields. Clearing both action/date and saving
+removes it. Completion does not change the application's status. Changing the date
+postpones the reminder; uncheck completion when scheduling a new action.
+
+The overview and Applications page show pending reminders in date order, with
+Overdue / Today / Upcoming / Completed filters and links back to the tracker.
+Dates use the viewer's local calendar day; classification refreshes every minute
+and when the window regains focus. Completed reminders remain available under
+Completed. No email, browser push, or operating-system notification is dispatched.
+
+Migration `20261003090000_application_reminders.sql` adds a nullable JSON reminder
+to the owner-protected tracking row and extends its transactional, revision-checked
+save RPC. Older payloads that omit reminder preserve the existing value. Invalid
+reminders roll back the whole save, including revision/status changes. Deleting
+an application deletes its reminder through the existing cascading foreign key.
+`tests/reminders.integration.sql` validates this on the disposable local database
+setup documented above. Run it with psql `ON_ERROR_STOP=1` after all migrations.
+
+
+### Calendar and recruiter invitations
+
+Apply `supabase/migrations/20261004090000_calendar.sql`. The sidebar **Calendar /
+Calendrier** offers a monthly calendar and monthly list, category/state filters,
+interview availability, learning and other activities. Times are entered and shown
+in the viewer's browser time zone and stored as timestamptz instants; invalid local
+clock times are rejected. An activity spans at most 24 hours. Availability can be
+an exact start with a duration, or a range with starts every 15 minutes; durations
+are 15–240 minutes. Private activities block interview booking. The owner can also
+record manual interviews, with person and company required and other details optional.
+
+Invitations keep a stable random link through editing, expiry extensions,
+deactivation and reactivation. Configuration includes all or selected availability,
+total interview quota, simultaneous active quota, optional owner approval and
+notice (default four hours, 0–720 allowed). Cancellation/decline frees quota;
+rescheduling retains the same booking and its history. Pending requests count
+against quotas but don't hold time. Acceptance rechecks availability atomically.
+Past confirmed/completed appointments consume total but not active quota. Existing
+appointments survive quota reductions or invitation deactivation. Inactive/expired
+invitations allow viewing and timely cancellation, but no new booking or move.
+The owner can bypass notice periods when managing appointments, but not conflicts.
+Editing/deleting availability with pending/confirmed linked interviews is refused;
+move/cancel those interviews first. Owner moves can be outside offered availability.
+
+An invitation detail shows all linked interviews and move/cancel history. **Replace
+link** is a separate confirmed action: it revokes the old token but preserves all
+appointments. This is a capability link: anyone possessing it can see and manage
+that invitation's appointments. There is no email verification, sign-in requirement,
+email dispatch or push notification for recruiters. Owner confirmation is opt-in.
+Recipients must keep the link and refresh it to see changes. Personal activities,
+private notes and other invitations' bookings are never returned to the recruiter.
+
+Server RPCs serialize mutations per calendar owner, enforce timing and quotas,
+reject stale booking edits and limit recruiter mutations (including rejected ones)
+to 20 per invitation per ten minutes. This is not an internet-wide IP-based abuse
+service. Browser booking request IDs are stable across retries. Direct writes to
+calendar tables and internal helpers are not granted to public API roles. RLS
+protects owner reads. Clear-all/account deletion removes the calendar too. The
+public `/book/[token]` route disables indexing, caching and referrer forwarding.
+No private calendar data is included in shared CV snapshots.
+
+The public page exposes available starts for the next 365 days, capped at 1500 per
+read. Localhost links require public HTTPS deployment before external recruiters
+can use them. The migration could not be applied from this session: Supabase CLI
+returned a permissions error (403). Run it through an authorized Supabase account
+or the SQL Editor, after checking other pending migrations with `npm run db:push:dry`.
+
+Validation: `tests/calendar.test.ts` is part of npm test. On the disposable local
+PostgreSQL setup described above, `tests/calendar.integration.sql` covers privacy,
+quotas, fixed/range times, notice, approval conflicts, stable/rotated links, ownership,
+rate limits and clear-all. `python tests/calendar-concurrency.py` uses two real
+connections on localhost:55439 to assert that simultaneous booking and quota
+requests cannot both succeed. These database tests use synthetic data only.

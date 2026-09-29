@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { APPLICATION_STATUSES, emptyTracker, trackerDate, trackerInput, trackerSchema } from "../lib/career/tracker.ts";
+import { APPLICATION_STATUSES, reminderSchema, reminderTiming, emptyTracker, trackerDate, trackerInput, trackerSchema } from "../lib/career/tracker.ts";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const event = { id, status: "interview", date: "2026-09-28", note: "Second interview" };
@@ -22,4 +22,22 @@ test("notes-only saves do not need a status event and history retains repeat int
   assert.equal(trackerInput.safeParse({ applicationId: id, revision: 3, notes: "Call Friday", event: null, edit: false }).success, true);
   const history = [{ ...event, status: "interview" }, { ...event, id: "00000000-0000-4000-8000-000000000002", date: "2026-10-01" }];
   assert.equal(trackerSchema.parse({ ...emptyTracker(id), events: history, status: "interview", revision: 2 }).events.length, 2);
+});
+
+
+test("reminder needs a nonempty action, a real date and an explicit completion state", () => {
+  const good = { action: "Call recruiter", date: "2026-10-01", done: false };
+  assert.equal(reminderSchema.safeParse(good).success, true);
+  for (const invalid of [{ action: " " }, { action: "x".repeat(501) }, { date: "2026-02-30" }, { date: "" }, { done: "false" }]) {
+    assert.equal(reminderSchema.safeParse({ ...good, ...invalid }).success, false);
+  }
+  assert.equal(trackerInput.parse({ applicationId: id, revision: 0, notes: "", event: null, edit: false, reminder: null }).reminder, null);
+  assert.deepEqual(trackerSchema.parse({ ...emptyTracker(id), reminder: good }).reminder, good);
+});
+test("reminder timing uses the local calendar day and completion takes precedence", () => {
+  const reminder = { action: "Call", date: "2026-10-01", done: false };
+  assert.equal(reminderTiming(reminder, "2026-09-30"), "upcoming");
+  assert.equal(reminderTiming(reminder, "2026-10-01"), "today");
+  assert.equal(reminderTiming(reminder, "2026-10-02"), "overdue");
+  assert.equal(reminderTiming({ ...reminder, done: true }, "2026-10-02"), "done");
 });

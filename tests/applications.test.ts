@@ -2,17 +2,57 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   applicationFromRow,
+  adaptDocumentsToOffer,
+  documentsWithoutOffer,
   applicationInputSchema,
   applicationLabel,
   applicationToRow,
   cleanApplicationName,
   emptyApplication,
   hasApplicationContent,
+  hasJobTarget,
+  summaryOf,
   legacyApplicationColumns,
   summaryFromRow,
 } from "../lib/career/applications.ts";
 
 const ID = "00000000-0000-4000-8000-0000000000aa";
+
+test("removing an offer retains each document selection and content in a separately saveable dossier", () => {
+  for (const [includeCv, includeLetter] of [[true,false],[false,true],[true,true]]) {
+    const source = { ...emptyApplication(ID), name: "Original dossier", jobTitle: "Engineer", company: "Acme", jobOffer: "Target job", includeCv, includeLetter,
+      cvInstructions: "Keep my projects", letterInstructions: "Use a personal tone", cvTheme: "forest" as const, cvStructure: "sidebar" as const,
+      includeImportedText: true, showLinkedinQr: true, letterText: "Dear Acme, my edited letter", letterGenerated: true, letterKey: "old-letter", tailoredCvKey: "old-cv",
+      tailoredCv: { title: "My CV", summary: "Edited summary", experiences: [], skills: [], experienceOrder: "relevance" as const },
+      matchReport: { score: 70, verdict: "apply" as const, summary: "", strengths: [], gaps: [], recommendation: "" }, matchKey: "old-match" };
+    const before = structuredClone(source);
+    const copy = documentsWithoutOffer(source, "00000000-0000-4000-8000-0000000000cc");
+    assert.deepEqual(copy, { ...source, id: "00000000-0000-4000-8000-0000000000cc", name: "", jobTitle: "", company: "", jobOffer: "", matchReport: null, matchKey: "" });
+    assert.deepEqual(source, before);
+    assert.equal(hasJobTarget(copy), false);
+    assert.equal(hasApplicationContent(copy), true);
+    assert.equal(summaryOf(copy).hasDocuments, true);
+    assert.deepEqual(applicationFromRow(applicationToRow(applicationInputSchema.parse(copy))), copy);
+    // Old generation keys must remain so detaching the offer cannot make stale content look current.
+    assert.equal(copy.tailoredCvKey, source.tailoredCvKey);
+    assert.equal(copy.letterKey, source.letterKey);
+  }
+});
+
+test("adapting documents changes only the offer and preserves CV-only, letter-only and combined drafts", () => {
+  const target = { ...emptyApplication("00000000-0000-4000-8000-0000000000bb"), jobTitle: "Engineer", company: "Target company", jobOffer: "The target offer", cvInstructions: "Old target vision", letterText: "Existing target letter", matchKey: "target-match" };
+  const targetBefore = structuredClone(target);
+  for (const [includeCv, includeLetter] of [[true,false],[false,true],[true,true]]) {
+    const source = { ...emptyApplication(ID), includeCv, includeLetter, name: "My original", cvInstructions: "Emphasize Python", letterInstructions: "A personal tone", cvTheme: "forest" as const, cvStructure: "sidebar" as const, includeImportedText: true, showLinkedinQr: true, letterText: "My edited letter", letterGenerated: true, letterKey: "old-letter", tailoredCvKey: "old-cv", tailoredCv: { title: "My title", summary: "My edited summary", experiences: [], skills: [], experienceOrder: "recent" as const } };
+    const before = structuredClone(source);
+    const copy = adaptDocumentsToOffer(source, target, "00000000-0000-4000-8000-0000000000cc");
+    assert.deepEqual(copy, { ...source, id: "00000000-0000-4000-8000-0000000000cc", name: "", jobTitle: target.jobTitle, company: target.company, jobOffer: target.jobOffer, matchReport: target.matchReport, matchKey: target.matchKey });
+    assert.deepEqual(source, before);
+    assert.deepEqual(target, targetBefore);
+    assert.equal(applicationInputSchema.safeParse(copy).success, true);
+    assert.deepEqual(applicationFromRow(applicationToRow(copy)), copy);
+  }
+});
 
 test("applications round-trip between the app and database rows", () => {
   const app = {
@@ -62,7 +102,7 @@ test("only applications with content are stored; input limits apply", () => {
   assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), cvTheme: "neon" }).success, false);
   assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), letterText: "x".repeat(30001) }).success, false);
   assert.deepEqual(summaryFromRow({ id: ID, job_title: "Dev", company: null, updated_at: "2026-09-27T10:00:00Z" }),
-    { id: ID, name: "", jobTitle: "Dev", company: "", updatedAt: "2026-09-27T10:00:00Z" });
+    { id: ID, name: "", jobTitle: "Dev", company: "", updatedAt: "2026-09-27T10:00:00Z", hasTarget: true, hasDocuments: false });
 });
 
 test("application names: label fallback, cleaning, and limits", () => {
@@ -76,4 +116,17 @@ test("application names: label fallback, cleaning, and limits", () => {
   const row = applicationToRow(applicationInputSchema.parse({ ...emptyApplication(ID), name: "Acme" }));
   assert.equal(row.name, "Acme");
   assert.equal(applicationFromRow({ ...row })?.name, "Acme");
+});
+
+test("general document drafts are saved without becoming job applications", () => {
+  const draft = { ...emptyApplication(ID), cvInstructions: "Keep it concise", includeLetter: false };
+  assert.equal(hasApplicationContent(draft), true);
+  assert.equal(hasJobTarget(draft), false);
+  assert.equal(summaryOf(draft).hasTarget, false);
+  assert.equal(hasJobTarget({ ...draft, jobOffer: "Job description without title" }), true);
+  const restored = applicationFromRow(applicationToRow(draft));
+  assert.ok(restored);
+  assert.equal(restored.cvInstructions, draft.cvInstructions);
+  assert.equal(hasJobTarget(restored), false);
+  assert.equal(summaryFromRow({ id: ID, job_offer: "Offer only" })?.hasTarget, true);
 });

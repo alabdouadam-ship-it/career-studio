@@ -11,7 +11,7 @@ export async function loadTrackers(): Promise<{ ok: true; trackers: Tracker[] } 
   const client = await createClient();
   const { data: auth } = await client.auth.getClaims();
   if (!auth?.claims?.sub) return { ok: false, error: "Please sign in again." };
-  const { data, error } = await client.from("application_tracking").select("application_id,status,notes,events,revision").eq("user_id", auth.claims.sub);
+  const { data, error } = await client.from("application_tracking").select("application_id,status,notes,events,revision,reminder").eq("user_id", auth.claims.sub);
   if (error) return { ok: false, error: errorMessage(error.code) };
   const parsed = trackerSchema.array().safeParse(data ?? []);
   return parsed.success ? { ok: true, trackers: parsed.data } : { ok: false, error: "Application tracking data could not be read." };
@@ -19,7 +19,7 @@ export async function loadTrackers(): Promise<{ ok: true; trackers: Tracker[] } 
 
 export async function saveTracker(input: unknown): Promise<{ ok: true; tracker: Tracker } | { ok: false; error: string }> {
   const parsed = trackerInput.safeParse(input);
-  if (!parsed.success) return { ok: false, error: "Check the date and note lengths." };
+  if (!parsed.success) return { ok: false, error: parsed.error.issues.some((issue) => issue.path[0] === "reminder") ? "Enter a reminder action and a valid date, or clear both fields." : "Check the date and note lengths." };
   const client = await createClient();
   const { data: auth } = await client.auth.getClaims();
   if (!auth?.claims?.sub) return { ok: false, error: "Please sign in again." };

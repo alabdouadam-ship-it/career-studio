@@ -32,7 +32,8 @@ const NETWORK_ERROR: SaveResult = { ok: false, error: "Your changes could not be
 
 export const INITIAL_SAVE_STATUS: SaveStatus = { state: "saved", error: "", retryable: false, rejected: [] };
 
-type Entry<T> = { changes: T; meta: SaveMeta };
+export type SaveEntry<T> = { changes: T; meta: SaveMeta };
+type Entry<T> = SaveEntry<T>;
 
 export class SaveQueue<T> {
   private queue: Entry<T>[] = [];
@@ -43,6 +44,12 @@ export class SaveQueue<T> {
   private readonly send: Sender<T>;
   private readonly onStatus: (status: SaveStatus) => void;
   private anonymous = 0;
+  private rejectedEntries = new Map<string, Entry<T>>();
+  private journal: ((entries: Entry<T>[]) => void) | null = null;
+  setJournal(journal: ((entries: Entry<T>[]) => void) | null) { this.journal = journal; }
+  get recoverable(): Entry<T>[] {
+    return [...this.rejectedEntries.values(), ...this.queue, ...Array.from(this.timers.values(), value => value.entry)];
+  }
 
   constructor(send: Sender<T>, onStatus: (status: SaveStatus) => void = () => {}) {
     this.send = send;
@@ -101,6 +108,7 @@ export class SaveQueue<T> {
   /** Forgets rejected changes, before reloading the saved data. */
   discardRejected = () => {
     this.rejectedChanges = [];
+    this.rejectedEntries.clear();
     this.emit();
   };
 
@@ -110,6 +118,7 @@ export class SaveQueue<T> {
     this.timers.clear();
     this.queue = [];
     this.rejectedChanges = [];
+    this.rejectedEntries.clear();
     this.retryError = "";
     this.emit();
   };
@@ -135,6 +144,7 @@ export class SaveQueue<T> {
         this.queue.shift();
         // A newer version of the same record is saved: its earlier rejection no longer applies.
         if (entry.meta.key) this.rejectedChanges = this.rejectedChanges.filter((item) => item.key !== entry.meta.key);
+        if (entry.meta.key) this.rejectedEntries.delete(entry.meta.key);
       } else if (result.retryable) {
         this.retryError = result.error;
         return;
@@ -142,6 +152,7 @@ export class SaveQueue<T> {
         // Resending cannot succeed: keep it visible and continue with later changes.
         this.queue.shift();
         const key = entry.meta.key ?? `change:${++this.anonymous}`;
+        this.rejectedEntries.set(key, entry);
         this.rejectedChanges = [
           ...this.rejectedChanges.filter((item) => item.key !== key),
           { key, label: entry.meta.label ?? "", reason: result.error },
@@ -152,6 +163,7 @@ export class SaveQueue<T> {
   }
 
   private emit() {
+    this.journal?.(this.recoverable);
     this.onStatus(this.status);
   }
 }

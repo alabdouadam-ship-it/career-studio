@@ -34,7 +34,32 @@ export type Application = {
   matchKey: string;
 };
 
-export type ApplicationSummary = { id: string; name: string; jobTitle: string; company: string; updatedAt: string };
+export type ApplicationSummary = { id: string; name: string; jobTitle: string; company: string; updatedAt: string; hasTarget?: boolean; hasDocuments?: boolean };
+
+export function hasJobTarget(app: { jobTitle: string; company: string; jobOffer?: string; hasTarget?: boolean }) {
+  return app.hasTarget ?? Boolean(app.jobTitle.trim() || app.company.trim() || app.jobOffer?.trim());
+}
+
+export function summaryOf(app: Application, updatedAt = ""): ApplicationSummary {
+  return { id: app.id, name: app.name, jobTitle: app.jobTitle, company: app.company, updatedAt,
+    hasTarget: hasJobTarget(app), hasDocuments: Boolean(app.tailoredCv || app.letterGenerated) };
+}
+
+/** Create an independent draft: only the offer and its assessment come from the target. */
+export function adaptDocumentsToOffer(source: Application, target: Application, id: string): Application {
+  return {
+    ...source, id, name: "",
+    jobTitle: target.jobTitle, company: target.company, jobOffer: target.jobOffer,
+    matchReport: target.matchReport, matchKey: target.matchKey,
+    // Preserve generation fingerprints: the existing drafts must be flagged as
+    // outdated when their offer changes, until the user regenerates them.
+  };
+}
+
+/** Detach the target in a new dossier without discarding either document. */
+export function documentsWithoutOffer(source: Application, id: string): Application {
+  return { ...source, id, name: "", jobTitle: "", company: "", jobOffer: "", matchReport: null, matchKey: "" };
+}
 
 /** Name shown for an application: its name, else job title and company; empty when none. */
 export function applicationLabel(app: { name: string; jobTitle: string; company: string }) {
@@ -56,7 +81,7 @@ export function emptyApplication(id: string): Application {
 
 /** An application is only stored once the user has entered or generated something. */
 export function hasApplicationContent(app: Application) {
-  return Boolean(app.name.trim() || app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim() || app.letterText.trim() || app.tailoredCv || app.matchReport);
+  return Boolean(app.name.trim() || app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim() || app.cvInstructions.trim() || app.letterInstructions.trim() || app.letterText.trim() || app.tailoredCv || app.matchReport);
 }
 
 const str = z.preprocess((value) => (typeof value === "string" ? value : ""), z.string());
@@ -116,13 +141,13 @@ export function applicationFromRow(row: unknown): Application | null {
 }
 
 export function summaryFromRow(row: unknown): ApplicationSummary | null {
-  const parsed = z.object({ id: z.string(), name: str, job_title: str, company: str, updated_at: str }).safeParse(row);
+  const parsed = z.object({ id: z.string(), name: str, job_title: str, company: str, job_offer: str, tailored_cv_key: str, letter_generated: z.unknown(), updated_at: str }).safeParse(row);
   return parsed.success
-    ? { id: parsed.data.id, name: parsed.data.name, jobTitle: parsed.data.job_title, company: parsed.data.company, updatedAt: parsed.data.updated_at }
+    ? { id: parsed.data.id, name: parsed.data.name, jobTitle: parsed.data.job_title, company: parsed.data.company, updatedAt: parsed.data.updated_at, hasTarget: Boolean(parsed.data.job_title.trim() || parsed.data.company.trim() || parsed.data.job_offer.trim()), hasDocuments: Boolean(parsed.data.tailored_cv_key || parsed.data.letter_generated === true) }
     : null;
 }
 
-export const APPLICATION_SUMMARY_COLUMNS = "id, name, job_title, company, updated_at";
+export const APPLICATION_SUMMARY_COLUMNS = "id, name, job_title, company, job_offer, tailored_cv_key, letter_generated, updated_at";
 
 // Input accepted by the save action; limits mirror the database constraints.
 const key = z.string().max(64);

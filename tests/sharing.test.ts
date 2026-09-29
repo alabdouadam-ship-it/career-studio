@@ -1,0 +1,84 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildSharedCv, DEFAULT_SHARE_OPTIONS, sharedCvSchema } from "../lib/career/sharing.ts";
+import { EMPTY_DATA, type CareerData } from "../lib/career/types.ts";
+
+const display = { locale: "fr" as const, theme: "cobalt", structure: "single", linkedinQr: true };
+function fixture(): CareerData {
+  return { ...EMPTY_DATA, profile: { ...EMPTY_DATA.profile, name: "Ada", phone: "private-phone", linkedin: "ada", email: "ada@example.com" },
+    importedText: "private-source", importedFileName: "private-file", unassignedText: "private-unassigned",
+    experiences: [2020, 2024].map((year) => ({ id: String(year), role: "Developer", company: "Example", location: "Paris", startDate: String(year), endDate: String(year + 1), current: false, description: "Original", notes: "private-notes", sourceImportId: "private-id", skills: ["private-link"] })),
+    skills: [{ id: "private-skill-id", name: "Python", category: "Programming", notes: "private-skill-note" }],
+    hobbies: [{ id: "visible", name: "Reading", details: "", showOnCv: true }, { id: "hidden", name: "private-hobby", details: "", showOnCv: false }],
+  };
+}
+test("public snapshot excludes private metadata, source text and unchecked contact fields", () => {
+  const data = fixture();
+  const result = buildSharedCv(data, { ...DEFAULT_SHARE_OPTIONS, linkedin: false }, display, null);
+  assert.equal(JSON.stringify(result).includes("private"), false);
+  assert.equal(result.linkedinQr, false);
+  assert.deepEqual(result.hobbies, []);
+  assert.equal(result.experiences[0].id, "e0");
+  data.profile.name = "Changed";
+  data.experiences[0].description = "Changed";
+  assert.equal(result.profile.name, "Ada");
+  assert.equal(result.experiences[0].description, "Original");
+});
+test("selected hobbies still respect individual CV visibility and excluded sections are empty", () => {
+  const result = buildSharedCv(fixture(), { ...DEFAULT_SHARE_OPTIONS, hobbies: true, experiences: false, skills: false }, display, null);
+  assert.deepEqual(result.hobbies.map((h) => h.name), ["Reading"]);
+  assert.deepEqual(result.experiences, []);
+  assert.deepEqual(result.skills, []);
+});
+test("tailored snapshot preserves rewritten text, chosen order and matched skills", () => {
+  const tailored = { title: "Engineer", summary: "Tailored", experiences: [{ id: "2020", description: "Rewritten" }, { id: "2024", description: "Recent" }, { id: "deleted", description: "Missing" }], skills: ["PYTHON", "Unknown"] };
+  const relevant = buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, display, tailored);
+  assert.equal(relevant.profile.title, "Engineer");
+  assert.deepEqual(relevant.experiences.map((e) => e.description), ["Rewritten", "Recent"]);
+  assert.deepEqual(relevant.skills.map((s) => s.name), ["Python"]);
+  const recent = buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, display, { ...tailored, experienceOrder: "recent" });
+  assert.deepEqual(recent.experiences.map((e) => e.description), ["Recent", "Rewritten"]);
+});
+test("server validation strips unknown nested properties and rejects invalid display settings", () => {
+  const snapshot = buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, display, null);
+  const parsed = sharedCvSchema.parse({ ...snapshot, owner: "private", profile: { ...snapshot.profile, notes: "private" } });
+  assert.equal(JSON.stringify(parsed).includes("private"), false);
+  assert.equal(sharedCvSchema.safeParse({ ...snapshot, theme: "invalid" }).success, false);
+});
+
+test("old CV snapshots remain valid without the new document fields", () => {
+  const snapshot = buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, display, null);
+  const legacy = { ...snapshot } as Partial<typeof snapshot>;
+  delete legacy.documentMode;
+  delete legacy.letter;
+  const result = sharedCvSchema.parse(legacy);
+  assert.equal(result.documentMode, "cv");
+  assert.equal(result.letter, "");
+  assert.equal(result.experiences.length, 2);
+});
+
+test("letter-only snapshots exclude CV content and respect contact choices", () => {
+  const result = buildSharedCv(fixture(), { ...DEFAULT_SHARE_OPTIONS, email: false }, display, null, "letter", "Dear recruiter,\n\nMy letter.");
+  assert.equal(result.documentMode, "letter");
+  assert.equal(result.letter, "Dear recruiter,\n\nMy letter.");
+  assert.deepEqual(result.experiences, []);
+  assert.deepEqual(result.skills, []);
+  assert.equal(result.profile.name, "Ada");
+  assert.equal(result.profile.email, "");
+  assert.equal(result.profile.phone, "");
+  assert.equal(result.profile.linkedin, "");
+  assert.equal(result.profile.summary, "");
+  assert.equal(result.linkedinQr, false);
+});
+
+test("both includes a frozen letter; CV only strips it; empty letters are rejected", () => {
+  const both = buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, display, null, "both", "My letter");
+  assert.equal(both.letter, "My letter");
+  assert.equal(both.experiences.length, 2);
+  assert.equal(buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, display, null, "cv", "Do not share").letter, "");
+  for (const mode of ["letter", "both"] as const) {
+    assert.equal(sharedCvSchema.safeParse({ ...both, documentMode: mode, letter: "  " }).success, false);
+  }
+  assert.equal(sharedCvSchema.parse({ ...both, documentMode: "letter" }).experiences.length, 0);
+  assert.equal(sharedCvSchema.parse({ ...both, documentMode: "cv" }).letter, "");
+});

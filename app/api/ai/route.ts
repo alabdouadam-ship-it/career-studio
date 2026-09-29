@@ -39,7 +39,11 @@ export async function POST(request: Request) {
     const result = await generateAI(parsed.data, { userId: data.user.id });
     return json({ data: result });
   } catch (error) {
-    if (error instanceof AIError) return json({ error: { code: error.code, message: error.message } }, error.status);
+    if (error instanceof AIError) {
+      // The provider's own reason, for the site owner; the browser gets a short status only.
+      if (error.log) console.error("AI request failed: " + error.log);
+      return json({ error: { code: error.code, message: error.message, detail: error.detail || undefined } }, error.status);
+    }
     return json({ error: { code: "unavailable", message: "AI is temporarily unavailable. Please try again." } }, 503);
   }
 }
