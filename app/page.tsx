@@ -46,6 +46,8 @@ export default async function Home() {
       initialImports={imports}
       initialTracking={tracking}
       initialCleanup={cleanup}
+      // Interrupted work is kept per account in the browser.
+      ownerId={data.claims.sub}
       // Whether voice entry is available and which provider receives the audio (no secrets).
       voice={describeVoice(process.env)}
       // Without saved applications, a new one starts; it is stored once it has content.

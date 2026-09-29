@@ -1,6 +1,7 @@
 "use client";
 
 import { saveVoiceRecovery, deleteVoiceRecovery, type VoiceRecoveryRecord, type VoiceRecovery } from "@/lib/voice/recovery";
+import { holdRecoveryLock } from "@/lib/recovery";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, Check, FileAudio, LoaderCircle, Mic, RotateCcw, Square, Trash2, Upload, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -122,9 +123,16 @@ export function VoiceExperienceDialog({
   const checkpointAt = useRef(0);
   const latestRecovery = useRef<VoiceRecovery>({ transcript, originalTranscript, questions: transcriptQuestions, proposal, chosen, keepTranscript, target: recoveryTarget ?? restored?.data.target, audio });
   const [localRecoveryError, setLocalRecoveryError] = useState(false);
+  // Held while this window keeps the recovery copy, so other tabs do not offer it as interrupted.
+  const recoveryLock = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    const lock = recoveryLock;
+    return () => { lock.current?.(); lock.current = null; };
+  }, []);
   function checkpoint(value: VoiceRecovery) {
     if (!recoveryOwner || recoverySuppressed.current) return;
     if (!recoveryId.current) recoveryId.current = crypto.randomUUID();
+    if (!recoveryLock.current) recoveryLock.current = holdRecoveryLock(recoveryId.current);
     void saveVoiceRecovery({ id: recoveryId.current, owner: recoveryOwner, kind: "voice", updatedAt: Date.now(), data: value }).then(() => setLocalRecoveryError(false)).catch(() => setLocalRecoveryError(true));
   }
   useEffect(() => { if (open) recoverySuppressed.current = false; }, [open]);
@@ -158,6 +166,8 @@ export function VoiceExperienceDialog({
     recoverySuppressed.current = true;
     if (recoveryId.current) void deleteVoiceRecovery(recoveryId.current).catch(() => setLocalRecoveryError(true));
     recoveryId.current = "";
+    recoveryLock.current?.();
+    recoveryLock.current = null;
     discard.current = true;
     if (recorder.current?.state === "recording") recorder.current.stop();
     recorder.current = null;
@@ -186,8 +196,8 @@ export function VoiceExperienceDialog({
       stream.current?.getTracks().forEach((track) => track.stop());
       request.current?.abort();
       chunks.current = [];
-      if (audioUrl.current) URL.revokeObjectURL(audioUrl.current);
-      audioUrl.current = null;
+      // The recording's address is released by reset() when the dialog is closed or finished,
+      // not here: a remount (React strict mode, or a restored recording) must keep it playable.
     };
   }, [open]);
 
@@ -456,11 +466,12 @@ export function VoiceExperienceDialog({
               <p>{t("Voice recording is not set up on this site. You can type your description instead.")}</p>
             )}
             {!textEntry && <p>{t("The text is then organized into an experience by the site’s AI service. Speak about one job: title, employer, dates, what you did, and the tools you used.")}</p>}
-            {settings.enabled && <p>{t("Your recording stays in this browser until you close this window: if transcription fails, you can try again or download it and use it later.")}</p>}
+            {settings.enabled && <p>{t(recoveryOwner
+              ? "If transcription fails, you can try again or download the recording. If the page closes unexpectedly, the recording and the text are kept in this browser for seven days and offered back when you return. Closing this window deletes them."
+              : "Your recording stays in this browser until you close this window: if transcription fails, you can try again or download it and use it later.")}</p>}
           </div>
         )}
 
-        <p className="field-help">{t("Interrupted audio and transcripts can be recovered on this browser for seven days. Closing and discarding removes this local copy.")}</p>
         {localRecoveryError && <p className="form-error" role="alert">{t("Local recovery is unavailable. Keep this page open and download your recording.")}</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
 

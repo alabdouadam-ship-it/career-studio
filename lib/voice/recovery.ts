@@ -1,4 +1,4 @@
-import { RECOVERY_MAX_AGE, type Recovery } from "../recovery.ts";
+import { liveRecoveryIds, RECOVERY_MAX_AGE, type Recovery } from "../recovery.ts";
 import type { Application } from "../career/applications.ts";
 import type { VoiceExperience } from "../ai/schemas.ts";
 
@@ -32,9 +32,11 @@ function ordered<T>(run: () => Promise<T>): Promise<T> {
 }
 export function saveVoiceRecovery(value: VoiceRecoveryRecord) { return ordered(() => transaction("readwrite", store => store.put(value))); }
 export function deleteVoiceRecovery(id: string) { return ordered(() => transaction("readwrite", store => store.delete(id))); }
+/** Interrupted voice work of this account: excludes copies of windows still open in another tab. */
 export async function listVoiceRecovery(owner: string): Promise<VoiceRecoveryRecord[]> {
   const records = await ordered(() => transaction<VoiceRecoveryRecord[]>("readonly", store => store.getAll()));
-  const own = records.filter(record => record.owner === owner);
+  const live = await liveRecoveryIds();
+  const own = records.filter(record => record.owner === owner && !live.has(record.id));
   for (const record of own.filter(r => Date.now() - r.updatedAt > RECOVERY_MAX_AGE)) await deleteVoiceRecovery(record.id);
   return own.filter(r => Date.now() - r.updatedAt <= RECOVERY_MAX_AGE).sort((a,b) => b.updatedAt - a.updatedAt);
 }

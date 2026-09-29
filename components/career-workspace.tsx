@@ -157,6 +157,10 @@ import { linkedinHref, shortLink } from "@/lib/links";
 import { deleteCvImport } from "@/app/actions/imports";
 import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
 import { useCareerSync } from "@/hooks/use-career-sync";
+import { RecoveredWork, type RecoveredItem } from "@/components/recovered-work";
+import { applyCareerEntries, recoveredLabels, usableApplicationEntries, usableCareerEntries, type ApplicationOperation } from "@/lib/career/recovered-work";
+import { clearRecovery } from "@/lib/recovery";
+import { clearVoiceRecovery, deleteVoiceRecovery, listVoiceRecovery, type VoiceRecoveryRecord } from "@/lib/voice/recovery";
 
 type ViewKey =
   | "calendar"
@@ -775,10 +779,6 @@ function formSnapshot(form: HTMLFormElement) {
 
 // Application saves, deletions, and history entries share one queue so they
 // reach the database in order (an entry needs its application to exist).
-type ApplicationOperation =
-  | { kind: "save"; app: Application }
-  | { kind: "delete"; id: string }
-  | { kind: "history"; app: Application; entry: HistoryInput };
 function sendApplicationOperation(operation: ApplicationOperation) {
   if (operation.kind === "save") return saveApplication(operation.app);
   if (operation.kind === "delete") return deleteApplication(operation.id);
@@ -795,6 +795,7 @@ export default function CareerWorkspace({
   initialTracking,
   initialCleanup,
   voice = VOICE_DISABLED,
+  ownerId = "",
 }: {
   account: AccountIdentity;
   initialData: CareerData;
@@ -806,6 +807,8 @@ export default function CareerWorkspace({
   initialCleanup: Awaited<ReturnType<typeof loadCleanupDismissals>>;
   /** Voice entry availability and who receives the audio (no secrets). */
   voice?: VoiceSettings;
+  /** Signed-in user id: interrupted work is kept per account in this browser. */
+  ownerId?: string;
 }) {
   const { t, locale } = usePreferences();
   const [view, setView] = useState<ViewKey>("overview");
@@ -842,7 +845,7 @@ export default function CareerWorkspace({
   }
   // Loaded on the server from Supabase; every change is saved back through Server Actions.
   const [workspace, setWorkspace] = useState<CareerData>(initialData);
-  const sync = useCareerSync<CareerChanges>(saveCareerChanges);
+  const sync = useCareerSync<CareerChanges>(saveCareerChanges, ownerId, "career");
 
   const [activeForm, setActiveForm] = useState<{
     section: RecordSection;
@@ -922,7 +925,7 @@ export default function CareerWorkspace({
   const [jobMatchError, setJobMatchError] = useState("");
   const [cvSnapshot, setCvSnapshot] = useState(initialApplication.tailoredCvKey);
   const [letterSnapshot, setLetterSnapshot] = useState(initialApplication.letterKey);
-  const applicationSync = useCareerSync<ApplicationOperation>(sendApplicationOperation);
+  const applicationSync = useCareerSync<ApplicationOperation>(sendApplicationOperation, ownerId, "applications");
   const saveApplicationDebounced = applicationSync.saveDebounced;
   // One save indicator for career records and applications.
   const syncError = sync.state === "error" ? sync.error : applicationSync.state === "error" ? applicationSync.error : "";
@@ -965,6 +968,137 @@ export default function CareerWorkspace({
   const exportBusy = useRef(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
+
+  // ---- Interrupted work ----------------------------------------------------
+  // Saves not sent and voice work of a page that closed before finishing are
+  // kept in this browser (lib/recovery.ts, lib/voice/recovery.ts) and offered
+  // back here: resume (save again or reopen) or delete.
+  const [voiceRecoveries, setVoiceRecoveries] = useState<VoiceRecoveryRecord[]>([]);
+  const [restoredVoice, setRestoredVoice] = useState<VoiceRecoveryRecord | null>(null);
+  const [restoredVision, setRestoredVision] = useState<VoiceRecoveryRecord | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState("");
+  useEffect(() => {
+    if (!ownerId || typeof indexedDB === "undefined") return;
+    let active = true;
+    void listVoiceRecovery(ownerId).then((list) => { if (active) setVoiceRecoveries(list); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [ownerId]);
+
+  const voiceClock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+  const recoveredItems: RecoveredItem[] = [
+    ...sync.recovery.map((item) => {
+      const { labels, more } = recoveredLabels(Array.isArray(item.data) ? item.data : []);
+      return {
+        id: "career:" + item.id, updatedAt: item.updatedAt,
+        title: t("Profile changes not saved: ") + item.data.length.toLocaleString(locale),
+        detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
+      };
+    }),
+    ...applicationSync.recovery.map((item) => {
+      const { labels, more } = recoveredLabels(Array.isArray(item.data) ? item.data : []);
+      return {
+        id: "applications:" + item.id, updatedAt: item.updatedAt,
+        title: t("Application changes not saved: ") + item.data.length.toLocaleString(locale),
+        detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
+      };
+    }),
+    ...voiceRecoveries.map((item) => {
+      const { audio, transcript, proposal, target } = item.data;
+      return {
+        id: "voice:" + item.id, updatedAt: item.updatedAt,
+        title: target
+          ? t(target.field === "cv" ? "Dictation of your vision for the CV" : "Dictation of your vision for the letter") + " · " + (applicationLabel(target.application) || t("Untitled application"))
+          : t("Voice description of an experience"),
+        detail: [
+          audio ? t("Recording") + " " + voiceClock(audio.seconds) + " (" + t(audio.transcribed ? "transcribed" : "not transcribed") + ")" : "",
+          transcript.trim() ? t("transcript") : "",
+          proposal ? t("proposed experience") : "",
+        ].filter(Boolean).join(", "),
+      };
+    }),
+  ].sort((a, b) => b.updatedAt - a.updatedAt);
+
+  function resumeCareer(id: string) {
+    const { entries, skipped } = usableCareerEntries(sync.takeRecovery(id));
+    setWorkspace((current) => applyCareerEntries(current, entries));
+    for (const entry of entries) sync.save(entry.changes, entry.meta);
+    setRecoveryNotice(skipped ? t("Changes resumed. Some could not be read and were left out: ") + skipped : t("Changes resumed and being saved."));
+  }
+
+  function resumeApplications(id: string) {
+    const { entries, skipped } = usableApplicationEntries(applicationSync.takeRecovery(id));
+    const now = new Date().toISOString();
+    for (const { changes: operation, meta } of entries) {
+      if (operation.kind === "save") {
+        setApplications((list) => [summaryOf(operation.app, now), ...list.filter((item) => item.id !== operation.app.id)]);
+        // The application on screen shows the recovered version.
+        if (operation.app.id === applicationId) showApplication(operation.app);
+      } else if (operation.kind === "delete") {
+        setApplications((list) => list.filter((item) => item.id !== operation.id));
+        if (operation.id === applicationId) showApplication(emptyApplication(newId()));
+      } else {
+        setHistory((list) => [historySummaryOf(operation.entry, operation.app, now), ...list.filter((item) => item.id !== operation.entry.id)]);
+      }
+      applicationSync.save(operation, meta);
+    }
+    setRecoveryNotice(skipped ? t("Changes resumed. Some could not be read and were left out: ") + skipped : t("Changes resumed and being saved."));
+  }
+
+  async function resumeVoice(record: VoiceRecoveryRecord) {
+    setVoiceRecoveries((list) => list.filter((item) => item.id !== record.id));
+    const target = record.data.target;
+    if (!target) {
+      setView("experience");
+      setRestoredVoice(record);
+      setVoiceOpen(true);
+      return;
+    }
+    // A dictated vision goes back to its application: the saved one, or the copy kept with the dictation.
+    if (target.application.id !== applicationId) {
+      setSwitchingApplication(true);
+      const saved = await loadApplication(target.application.id).catch(() => null);
+      setSwitchingApplication(false);
+      rememberCurrentApplication();
+      showApplication(saved ?? target.application);
+    }
+    setStudioStep("documents");
+    setView("create");
+    setRestoredVision(record);
+  }
+
+  async function resumeRecovered(id: string) {
+    if (recoveryBusy || generating.length || analyzingMatch || switchingApplication) return;
+    setRecoveryNotice("");
+    const [source, recordId] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+    setRecoveryBusy(true);
+    try {
+      if (source === "career") resumeCareer(recordId);
+      else if (source === "applications") resumeApplications(recordId);
+      else {
+        const record = voiceRecoveries.find((item) => item.id === recordId);
+        if (record) await resumeVoice(record);
+      }
+    } finally { setRecoveryBusy(false); }
+  }
+
+  async function discardRecovered(id: string) {
+    if (!window.confirm(t("Delete this interrupted work? It cannot be recovered afterwards."))) return;
+    const [source, recordId] = [id.slice(0, id.indexOf(":")), id.slice(id.indexOf(":") + 1)];
+    if (source === "career") sync.dismissRecovery(recordId);
+    else if (source === "applications") applicationSync.dismissRecovery(recordId);
+    else {
+      await deleteVoiceRecovery(recordId).catch(() => undefined);
+      setVoiceRecoveries((list) => list.filter((item) => item.id !== recordId));
+    }
+  }
+
+  /** Removes this account's local copies (sign-out, clearing the workspace). */
+  function forgetLocalCopies() {
+    if (!ownerId) return;
+    try { clearRecovery(localStorage, ownerId); } catch { /* storage unavailable */ }
+    void clearVoiceRecovery(ownerId).catch(() => undefined);
+  }
 
   // The mobile navigation drawer closes with Escape.
   useEffect(() => {
@@ -1769,6 +1903,8 @@ export default function CareerWorkspace({
   async function clearWorkspace() {
     if (!window.confirm(t("Delete all your career data and applications? This cannot be undone."))) return;
     sync.reset();
+    forgetLocalCopies();
+    setVoiceRecoveries([]);
     const result = await clearCareerData();
     if (!result.ok) {
       window.alert(t(result.error));
@@ -1856,7 +1992,18 @@ export default function CareerWorkspace({
           <div className="sidebar-bottom">
             <PreferenceControls />
             <AccountCard account={account} />
-            <form action={signOut}>
+            <form
+              action={signOut}
+              onSubmit={(event) => {
+                // On a shared computer, nothing of this account stays in the browser after signing out.
+                const unsaved = syncState !== "saved" || recoveredItems.length > 0;
+                if (unsaved && !window.confirm(t("Some work is not saved yet. Sign out anyway? It will be deleted from this browser."))) {
+                  event.preventDefault();
+                  return;
+                }
+                forgetLocalCopies();
+              }}
+            >
               <button className="nav-item" type="submit">{t("Sign out")}</button>
             </form>
             <div className="storage-note">
@@ -1969,6 +2116,11 @@ export default function CareerWorkspace({
           </header>
 
           <main className="main-content">
+            <RecoveredWork items={recoveredItems} busy={recoveryBusy || switchingApplication || generating.length > 0 || analyzingMatch} onResume={(id) => void resumeRecovered(id)} onDiscard={(id) => void discardRecovered(id)} />
+            {recoveryNotice && <p className="recovered-work-notice" role="status">{recoveryNotice}</p>}
+            {(sync.recoveryError || applicationSync.recoveryError) && syncState !== "saved" && (
+              <p className="inline-error" role="alert">{t("The backup copy in this browser is unavailable (storage full or blocked). Keep this page open until your changes are saved.")}</p>
+            )}
             {(view === "overview" || view === "history") && <ApplicationReminders trackers={trackers} applications={applicationList.filter(hasJobTarget)} onOpen={(id) => void openTracker(id)} busy={trackingBusy} />}
             {view === "calendar" && (
               <CareerCalendar
@@ -2238,6 +2390,8 @@ export default function CareerWorkspace({
                 onJobOfferChange={setJobOffer}
                 onCvInstructionsChange={setCvInstructions}
                 onLetterInstructionsChange={setLetterInstructions}
+                recoveryOwner={ownerId}
+                recoveryApplication={currentApplication}
                 onTailoredCvChange={setTailoredCv}
                 onIncludeCvChange={setIncludeCv}
                 onIncludeLetterChange={setIncludeLetter}
@@ -2311,12 +2465,41 @@ export default function CareerWorkspace({
         return null;
       }} />}
       <VoiceExperienceDialog
+        // A resumed recording starts a fresh dialog with its saved state.
+        key={restoredVoice?.id ?? "voice"}
         open={voiceOpen}
         settings={voice}
         profileSkills={workspace.skills.map((skill) => skill.name)}
-        onClose={() => setVoiceOpen(false)}
-        onReview={reviewVoiceDraft}
+        onClose={() => { setVoiceOpen(false); setRestoredVoice(null); }}
+        onReview={(draft) => { setRestoredVoice(null); reviewVoiceDraft(draft); }}
+        recoveryOwner={ownerId}
+        restored={restoredVoice ?? undefined}
       />
+      {restoredVision?.data.target && restoredVision.data.target.application.id === applicationId && (() => {
+        const field = restoredVision.data.target.field;
+        const text = field === "cv" ? cvInstructions : letterInstructions;
+        return (
+          <VoiceExperienceDialog
+            key={restoredVision.id}
+            open
+            settings={voice}
+            profileSkills={[]}
+            onClose={() => setRestoredVision(null)}
+            recoveryOwner={ownerId}
+            recoveryTarget={{ application: currentApplication, field }}
+            restored={restoredVision}
+            textEntry={{
+              title: field === "cv" ? "Your vision for the CV (optional)" : "Your vision for the letter (optional)",
+              maxLength: Math.max(0, 3000 - text.length - (text ? 2 : 0)),
+              onApply: (value) => {
+                const combined = text + (text ? "\n\n" : "") + value;
+                if (combined.length > 3000) return;
+                if (field === "cv") setCvInstructions(combined); else setLetterInstructions(combined);
+              },
+            }}
+          />
+        );
+      })()}
       <Dialog open={Boolean(activeForm)} onOpenChange={(open) => !open && closeForm()}>
         <DialogContent className="record-dialog" closeLabel={t("Close")}>
           <DialogHeader>
@@ -3279,6 +3462,8 @@ function FormField({
 }
 
 function CreateDocumentsView({
+  recoveryOwner,
+  recoveryApplication,
   cvOrder,
   onCvOrderChange,
   voice,
@@ -3365,6 +3550,9 @@ function CreateDocumentsView({
   onJobOfferChange: (value: string) => void;
   onCvInstructionsChange: (value: string) => void;
   onLetterInstructionsChange: (value: string) => void;
+  /** Account whose interrupted dictations are kept in this browser, and the application they belong to. */
+  recoveryOwner: string;
+  recoveryApplication: Application;
   onTailoredCvChange: (value: TailoredCv | null) => void;
   onIncludeCvChange: (value: boolean) => void;
   onIncludeLetterChange: (value: boolean) => void;
@@ -3415,7 +3603,7 @@ function CreateDocumentsView({
 
   return (
     <div className="view-stack studio">
-      {voiceVision && <VoiceExperienceDialog open settings={voice} profileSkills={[]} onClose={() => setVoiceVision(null)} textEntry={{
+      {voiceVision && <VoiceExperienceDialog open settings={voice} profileSkills={[]} onClose={() => setVoiceVision(null)} recoveryOwner={recoveryOwner} recoveryTarget={{ application: recoveryApplication, field: voiceVision }} textEntry={{
         title: voiceVision === "cv" ? "Your vision for the CV (optional)" : "Your vision for the letter (optional)",
         maxLength: remainingVision,
         onApply: text => {

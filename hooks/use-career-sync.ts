@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { INITIAL_SAVE_STATUS, SaveQueue, type Sender, type SaveEntry } from "@/lib/save-queue";
-import { readRecovery, writeRecovery, removeRecovery, type Recovery } from "@/lib/recovery";
+import { holdRecoveryLock, liveRecoveryIds, readRecovery, writeRecovery, removeRecovery, type Recovery } from "@/lib/recovery";
 
 export type SyncState = "saved" | "saving" | "error";
 
@@ -14,12 +14,17 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
   const [queue] = useState(() => new SaveQueue<T>(send, setStatus));
   const [recovery, setRecovery] = useState<Recovery<SaveEntry<T>[]>[]>([]);
   const [recoveryError, setRecoveryError] = useState(false);
+  // Everything not saved yet is copied to this browser (owner and kind given),
+  // so a forced close does not lose it. Copies left by closed pages are offered
+  // back; copies of pages still open in another tab are not.
   useEffect(() => {
     if (!owner || !kind) return;
     const id = crypto.randomUUID();
-    // Read after the effect, not during it (react-hooks/set-state-in-effect).
-    queueMicrotask(() => {
-      try { setRecovery(readRecovery<SaveEntry<T>[]>(localStorage, owner, kind)); }
+    const release = holdRecoveryLock(id);
+    let active = true;
+    void liveRecoveryIds().then((live) => {
+      if (!active) return;
+      try { setRecovery(readRecovery<SaveEntry<T>[]>(localStorage, owner, kind).filter((item) => item.id !== id && !live.has(item.id) && Array.isArray(item.data) && item.data.length > 0)); }
       catch { setRecoveryError(true); }
     });
     queue.setJournal(entries => {
@@ -29,12 +34,19 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
         setRecoveryError(false);
       } catch { setRecoveryError(true); }
     });
-    return () => queue.setJournal(null);
+    return () => { active = false; queue.setJournal(null); release(); };
   }, [queue, owner, kind]);
 
   function dismissRecovery(id: string) {
     try { removeRecovery(localStorage, id); setRecovery(list => list.filter(item => item.id !== id)); }
     catch { setRecoveryError(true); }
+  }
+
+  /** Removes a recovered copy from the offer; its entries are then saved again by this page. */
+  function takeRecovery(id: string) {
+    const found = recovery.find((item) => item.id === id);
+    dismissRecovery(id);
+    return found?.data ?? [];
   }
 
   useEffect(() => {
@@ -46,7 +58,7 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
   }, [queue]);
 
   return {
-    recovery, recoveryError, dismissRecovery,
+    recovery, recoveryError, dismissRecovery, takeRecovery,
     ...status,
     rejectedCount: status.rejected.length,
     save: queue.save,
