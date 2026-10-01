@@ -39,7 +39,7 @@ export function BookingApplicationLink({ booking, applications, trackers, disabl
       if (!result.ok) { setError(result.error); return; }
       setDeclined(false);
       await onChanged();
-    } catch { setError("The calendar could not be saved. Check the fields, connection and database migration."); }
+    } catch { setError("The change could not be saved. Please try again."); }
     finally { setBusy(false); }
   }
 
@@ -51,6 +51,11 @@ export function BookingApplicationLink({ booking, applications, trackers, disabl
       const fresh = await loadTrackers();
       if (!fresh.ok) { setError(fresh.error); return; }
       const current = fresh.trackers.find((item) => item.application_id === applicationId);
+      // Another tab may have advanced the application since this prompt appeared.
+      if (current && current.status !== "preparing" && current.status !== "applied") {
+        onTrackerSaved(current);
+        return;
+      }
       const when = new Date(booking.starts_at).toLocaleString(locale, { dateStyle: "medium", timeStyle: "short" });
       const result = await saveTracker({
         applicationId,
@@ -112,7 +117,7 @@ export function BookingApplicationLink({ booking, applications, trackers, disabl
         </>
       )}
       {error && <p className="inline-error" role="alert">{t(error)}</p>}
-      {done && <p role="status" className="calendar-link-done">{done}</p>}
+      <p role="status" aria-atomic="true" className="calendar-link-done">{done}</p>
     </section>
   );
 }

@@ -25,7 +25,7 @@ export function LetterDocument({
       <header className="letter-paper-header">
         <div>
           <div className="resume-kicker">{t("MOTIVATION LETTER")}</div>
-          <strong>{profile.name || t("[Your name]")}</strong>
+          {profile.name.trim() && <strong>{profile.name}</strong>}
         </div>
         <div>{[profile.email, profile.phone, profile.location].filter(Boolean).join(" · ")}</div>
       </header>

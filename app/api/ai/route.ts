@@ -34,11 +34,14 @@ export async function POST(request: Request) {
     let input: unknown;
     try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
     catch { return json({ error: { code: "invalid_request", message: "Invalid request." } }, 400); }
+    if(typeof input==="object"&&input!==null&&"context" in input&&typeof input.context==="string"&&input.context.trim().length>60000)
+      return json({error:{code:"context_too_large",message:"The profile and offer exceed 60,000 characters. Shorten the supplied text before trying again."}},413);
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) return json({ error: { code: "invalid_request", message: "Check the task and supplied information." } }, 400);
-    const result = await generateAI(parsed.data, { userId: data.user.id });
+    const result = await generateAI(parsed.data, { userId: data.user.id, signal: request.signal });
     return json({ data: result });
   } catch (error) {
+    if(request.signal.aborted)return json({error:{code:"cancelled",message:"Request cancelled."}},499);
     if (error instanceof AIError) {
       // The provider's own reason, for the site owner; the browser gets a short status only.
       if (error.log) console.error("AI request failed: " + error.log);

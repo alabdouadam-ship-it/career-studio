@@ -16,5 +16,19 @@ export type Tracker = z.infer<typeof trackerSchema>;
 export type TrackerEvent = z.infer<typeof trackerEvent>;
 export const trackerInput = z.object({ applicationId: z.string().uuid(), revision: z.number().int().nonnegative(), notes: z.string().max(10000), reminder: reminderSchema.nullable().optional(), event: trackerEvent.nullable(), edit: z.boolean() });
 export type TrackerInput = z.infer<typeof trackerInput>;
+/** Each form saves only its own fields; unrelated unsaved drafts stay local. */
+export function trackerFormInput(tracker: Tracker, change: { kind: "notes"; notes: string; reminder: ApplicationReminder | null } | { kind: "event"; event: TrackerEvent; edit: boolean }): TrackerInput {
+  return {
+    applicationId: tracker.application_id, revision: tracker.revision,
+    notes: change.kind === "notes" ? change.notes : tracker.notes,
+    reminder: change.kind === "notes" ? change.reminder : tracker.reminder ?? null,
+    event: change.kind === "event" ? change.event : null,
+    edit: change.kind === "event" && change.edit,
+  };
+}
 export function emptyTracker(applicationId: string): Tracker { return { application_id: applicationId, status: "preparing", notes: "", events: [], revision: 0 }; }
 export function localToday() { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`; }
+/** A tracker date is a calendar day, not an instant in the viewer's time zone. */
+export function formatTrackerDate(value: string, locale: string) {
+  return new Date(value + "T12:00:00Z").toLocaleDateString(locale, { timeZone: "UTC" });
+}

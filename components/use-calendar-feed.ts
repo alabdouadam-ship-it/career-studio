@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { readCalendar } from "@/app/actions/calendar";
 import type { CalendarData } from "@/lib/calendar/types";
+import { calendarReadState } from "@/lib/calendar/feed";
 
 const EMPTY: CalendarData = { entries: [], invitations: [], bookings: [] };
 /** Returning to the tab refreshes at most this often. */
@@ -14,10 +15,8 @@ const LIVE_REFRESH_MS = 60000;
 // tab or window. Bookings made on the public page then appear without a
 // manual refresh.
 export function useCalendarFeed(live: boolean) {
-  const [data, setData] = useState<CalendarData>(EMPTY);
+  const [{ data, error, loadedAt }, setSnapshot] = useState({ data: EMPTY, error: "", loadedAt: 0 });
   const [loaded, setLoaded] = useState(false);
-  const [error, setError] = useState("");
-  const [loadedAt, setLoadedAt] = useState(0);
   const running = useRef<Promise<void> | null>(null);
   const last = useRef(0);
 
@@ -26,13 +25,11 @@ export function useCalendarFeed(live: boolean) {
     const task = (async () => {
       try {
         const result = await readCalendar();
-        if (result.ok) { setData(result.data); setError(""); }
-        else setError(result.error);
+        setSnapshot(previous => calendarReadState(previous, result, Date.now()));
       } catch {
-        setError("The calendar could not be saved. Check the fields, connection and database migration.");
+        setSnapshot(previous => calendarReadState(previous, { ok: false, error: "The calendar could not be refreshed. Please try again." }, Date.now()));
       } finally {
         last.current = Date.now();
-        setLoadedAt(last.current);
         setLoaded(true);
         running.current = null;
       }

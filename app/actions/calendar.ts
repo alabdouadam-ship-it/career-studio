@@ -6,24 +6,35 @@ import { bookingDetails, bookingInput, bookingMove, calendarError, calendarSchem
 import { z } from "zod";
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string };
+// Technical diagnostics stay on the server and never include submitted fields or tokens.
+function failure(error: unknown, operation: "read" | "write" = "write"): string {
+  const value = error && typeof error === "object" ? error as { code?: string; name?: string; message?: string } : {};
+  const code = value.code ?? value.name ?? "UNKNOWN";
+  console.error("[calendar]", operation, /^[A-Za-z0-9_]{1,40}$/.test(code) ? code : "UNKNOWN");
+  return calendarError(operation === "write" && value.code === "23514" ? "INVALID_INPUT" : value.message ?? "", operation);
+}
 const inputs = { save_entry: entryInput, delete_entry: recordIdentity, save_invitation: invitationInput, rotate: recordIdentity, book: bookingInput, move: bookingMove, approve: recordIdentity, cancel: recordIdentity, decline: recordIdentity, complete: recordIdentity };
 export async function readCalendar(): Promise<Result<CalendarData>> {
   try {
     const client = await createClient();
     const { data, error } = await client.rpc("calendar_owner", { action: "read", p: {} });
-    if (error) return { ok: false, error: calendarError(error.message) };
+    if (error) return { ok: false, error: failure(error, "read") };
     return { ok: true, data: calendarSchema.parse(data) };
-  } catch { return { ok: false, error: calendarError("") }; }
+  } catch (error) { return { ok: false, error: failure(error, "read") }; }
 }
 export async function changeCalendar(action: string, input: unknown): Promise<Result<null>> {
-  if (!Object.hasOwn(inputs, action)) return { ok: false, error: calendarError("") };
+  if (!Object.hasOwn(inputs, action)) return { ok: false, error: calendarError("INVALID_INPUT") };
   const parsed = inputs[action as keyof typeof inputs].safeParse(input);
-  if (!parsed.success) return { ok: false, error: calendarError(parsed.error.issues.some((i) => i.message === "INVALID_TIME") ? "INVALID_TIME" : "") };
+  if (!parsed.success) return { ok: false, error: calendarError(parsed.error.issues.some((i) => i.message === "INVALID_TIME") ? "INVALID_TIME" : "INVALID_INPUT") };
   try {
     const client = await createClient();
+    if (action === "save_invitation" && ("host_name" in parsed.data || "host_email" in parsed.data)) {
+      const { error } = await client.from("calendar_invitations").select("host_name,host_email").limit(0);
+      if (error) return { ok: false, error: failure(error) };
+    }
     const { error } = await client.rpc("calendar_owner", { action, p: parsed.data });
-    return error ? { ok: false, error: calendarError(error.message) } : { ok: true, data: null };
-  } catch { return { ok: false, error: calendarError("") }; }
+    return error ? { ok: false, error: failure(error) } : { ok: true, data: null };
+  } catch (error) { return { ok: false, error: failure(error) }; }
 }
 /** Corrects an appointment's information (person, company, contact, offer, details) without changing its time or status. */
 export async function updateBookingDetails(input: unknown): Promise<Result<null>> {
@@ -34,25 +45,23 @@ export async function updateBookingDetails(input: unknown): Promise<Result<null>
     const client = await createClient();
     const { error } = await client.rpc("calendar_update_booking", { booking: id, expected_revision: revision, p });
     if (error) {
-      const missing = ["42883", "PGRST202"].includes(error.code ?? "");
-      return { ok: false, error: missing ? "Editing appointment information needs the latest database migration." : calendarError(error.message) };
+      return { ok: false, error: failure(error) };
     }
     return { ok: true, data: null };
-  } catch { return { ok: false, error: calendarError("") }; }
+  } catch (error) { return { ok: false, error: failure(error) }; }
 }
 /** Links an appointment to one of the owner's applications, or removes the link (null). Private to the owner. */
 export async function linkBookingApplication(bookingId: string, applicationId: string | null): Promise<Result<null>> {
   const ids = z.object({ booking: z.string().uuid(), application: z.string().uuid().nullable() }).safeParse({ booking: bookingId, application: applicationId });
-  if (!ids.success) return { ok: false, error: calendarError("") };
+  if (!ids.success) return { ok: false, error: calendarError("INVALID_INPUT") };
   try {
     const client = await createClient();
     const { error } = await client.rpc("calendar_link_application", ids.data);
     if (error) {
-      const missing = ["42883", "PGRST202"].includes(error.code ?? "");
-      return { ok: false, error: missing ? "Linking interviews needs the latest database migration." : calendarError(error.message) };
+      return { ok: false, error: failure(error) };
     }
     return { ok: true, data: null };
-  } catch { return { ok: false, error: calendarError("") }; }
+  } catch (error) { return { ok: false, error: failure(error) }; }
 }
 function guestClient() {
   const config = getSupabaseConfig();
@@ -63,21 +72,21 @@ export async function readInvitation(token: string, bookingId?: string): Promise
   if (!/^[a-f0-9]{64}$/.test(token) || (bookingId && !z.string().uuid().safeParse(bookingId).success)) return { ok: false, error: calendarError("INVITATION_UNAVAILABLE") };
   try {
     const { data, error } = await guestClient().rpc("calendar_guest", { token_value: token, action: "read", p: { booking_id: bookingId } });
-    if (error) return { ok: false, error: calendarError(error.message) };
+    if (error) return { ok: false, error: failure(error, "read") };
     if (typeof data.reservation_limit_reached !== "boolean") {
       const usage = quotaUsage(data.bookings, Date.now());
       data.reservation_limit_reached = usage.total >= data.invitation.total_limit || usage.active >= data.invitation.active_limit;
     }
     return { ok: true, data: guestSchema.parse(data) };
-  } catch { return { ok: false, error: calendarError("") }; }
+  } catch (error) { return { ok: false, error: failure(error, "read") }; }
 }
 export async function bookInvitation(token: string, action: string, input: unknown): Promise<Result<null>> {
-  if (!/^[a-f0-9]{64}$/.test(token) || !["book", "move", "cancel"].includes(action)) return { ok: false, error: calendarError("") };
+  if (!/^[a-f0-9]{64}$/.test(token) || !["book", "move", "cancel"].includes(action)) return { ok: false, error: calendarError("INVALID_INPUT") };
   const parsed = (action === "book" ? bookingInput : action === "move" ? bookingMove : recordIdentity).safeParse(input);
-  if (!parsed.success) return { ok: false, error: calendarError("") };
+  if (!parsed.success) return { ok: false, error: calendarError("INVALID_INPUT") };
   try {
     const { data, error } = await guestClient().rpc("calendar_guest", { token_value: token, action, p: parsed.data });
-    if (error || data?.error) return { ok: false, error: calendarError(error?.message ?? data.error) };
+    if (error || data?.error) return { ok: false, error: error ? failure(error) : calendarError(data.error) };
     return { ok: true, data: null };
-  } catch { return { ok: false, error: calendarError("") }; }
+  } catch (error) { return { ok: false, error: failure(error) }; }
 }

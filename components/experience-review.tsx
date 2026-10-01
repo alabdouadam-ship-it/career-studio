@@ -55,7 +55,7 @@ export function ExperienceReviewDialog({ item, onClose, onApply }: {
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
     <DialogContent className="experience-review-dialog" closeLabel={t("Close")}>
       <DialogHeader><DialogTitle>{t("Review with AI")} · {item.role || t("Untitled role")}</DialogTitle><DialogDescription>{t("Review the wording, not the value of your career. Your experience changes only when you apply the proposal.")}</DialogDescription></DialogHeader>
-      {busy && <p role="status">{t("Reviewing the experience…")}</p>}
+      <p role="status" aria-atomic="true">{busy ? t("Reviewing the experience…") : ""}</p>
       {error && <div className="inline-error" role="alert">{t(error)} <button className="button button-outline small-button" disabled={busy} onClick={() => void analyze(draft, clarifications)}>{t("Retry")}</button></div>}
       {review && <>
         <AiConfirmationNotice points={review.questions} />

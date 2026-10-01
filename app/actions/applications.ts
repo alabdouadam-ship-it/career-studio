@@ -1,5 +1,8 @@
 "use server";
 
+import { saveFailure } from "@/lib/career/save-errors";
+import { saveSession } from "@/lib/career/save-session";
+
 import { z } from "zod";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
@@ -79,12 +82,12 @@ export async function renameApplication(input: { id: string; name: string }): Pr
   if (!UUID.test(input?.id ?? "") || name === null || name.length > MAX_APPLICATION_NAME) {
     return { ok: false, error: "Some information is invalid or too long.", retryable: false };
   }
-  const auth = await session();
-  if (!auth) return { ok: false, error: "Please sign in again.", retryable: true };
+  const auth = await saveSession();
+  if (!auth.ok) return auth;
   const { error } = await auth.supabase.from("applications").update({ name }).eq("id", input.id);
   if (error) {
     console.error("renameApplication failed", error.code);
-    return { ok: false, error: "Your application could not be saved. Please try again.", retryable: true };
+    return saveFailure(error, "Your application could not be saved. Please try again.");
   }
   return { ok: true };
 }
@@ -102,12 +105,12 @@ async function session() {
 export async function saveApplication(input: unknown): Promise<SaveResult> {
   const parsed = applicationInputSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "Some information is invalid or too long.", retryable: false };
-  const auth = await session();
-  if (!auth) return { ok: false, error: "Please sign in again.", retryable: true };
+  const auth = await saveSession();
+  if (!auth.ok) return auth;
   const { error } = await upsertApplicationRow(auth.supabase, { ...applicationToRow(parsed.data), user_id: auth.userId });
   if (error) {
     console.error("saveApplication failed", error.code);
-    return { ok: false, error: "Your application could not be saved. Please try again.", retryable: !error.code?.startsWith("23") };
+    return saveFailure(error, "Your application could not be saved. Please try again.");
   }
   return { ok: true };
 }
@@ -121,12 +124,12 @@ export async function loadApplication(id: string): Promise<Application | null> {
 
 export async function deleteApplication(id: string): Promise<SaveResult> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, error: "Request not allowed.", retryable: false };
-  const auth = await session();
-  if (!auth) return { ok: false, error: "Please sign in again.", retryable: true };
+  const auth = await saveSession();
+  if (!auth.ok) return auth;
   const { error } = await auth.supabase.from("applications").delete().eq("id", id);
   if (error) {
     console.error("deleteApplication failed", error.code);
-    return { ok: false, error: "The application could not be deleted. Please try again.", retryable: true };
+    return saveFailure(error, "The application could not be deleted. Please try again.");
   }
   return { ok: true };
 }

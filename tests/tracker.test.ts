@@ -1,9 +1,34 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { trackerFormInput } from "../lib/career/tracker.ts";
+import { formatTrackerDate } from "../lib/career/tracker.ts";
+
+test("tracker calendar dates stay on the same day in UTC+13 and UTC+14",()=>{
+ const previous=process.env.TZ;
+ try{
+  for(const zone of ["Pacific/Kiritimati","Pacific/Apia","Europe/Paris","America/Los_Angeles"]){
+   process.env.TZ=zone;
+   assert.equal(formatTrackerDate("2026-09-30","fr-FR"),"30/09/2026",zone);
+  }
+ }finally{if(previous===undefined)delete process.env.TZ;else process.env.TZ=previous;}
+});
 import { APPLICATION_STATUSES, reminderSchema, reminderTiming, emptyTracker, trackerDate, trackerInput, trackerSchema } from "../lib/career/tracker.ts";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const event = { id, status: "interview", date: "2026-09-28", note: "Second interview" };
+test("tracker forms cannot save unrelated draft fields or create an event from notes",()=>{
+ const stored={...emptyTracker(id),revision:4,notes:"Saved note",reminder:{action:"Call",date:"2026-10-01",done:false}};
+ const notesOnly=trackerFormInput(stored,{kind:"notes",notes:"Changed note",reminder:null});
+ assert.equal(notesOnly.event,null);
+ assert.equal(notesOnly.edit,false);
+ assert.equal(notesOnly.reminder,null);
+ assert.equal(notesOnly.revision,4);
+ const statusOnly=trackerFormInput(stored,{kind:"event",event:{...event,status:"interview"},edit:false});
+ assert.equal(statusOnly.notes,"Saved note");
+ assert.deepEqual(statusOnly.reminder,stored.reminder);
+ assert.equal(statusOnly.event?.status,"interview");
+ assert.equal(trackerInput.safeParse(statusOnly).success,true);
+});
 test("legacy applications start in preparing without inventing a historical date", () => {
   assert.deepEqual(trackerSchema.parse(emptyTracker(id)), { application_id: id, status: "preparing", notes: "", events: [], revision: 0 });
 });

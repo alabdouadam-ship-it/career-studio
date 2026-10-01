@@ -1,9 +1,45 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { writeHistory } from "../lib/career/history-write.ts";
 import { historyEntryFromRow, historyInputSchema, historySummaryFromRow, historySummaryOf, historyToRow } from "../lib/career/history.ts";
 
 const ID = "00000000-0000-4000-8000-0000000000e1";
 const APP = { id: "00000000-0000-4000-8000-0000000000a1", jobTitle: "Data engineer", company: "Acme", jobOffer: "Kubernetes and SQL" };
+
+test("late history snapshots never overwrite newer documents and retries keep one event", async () => {
+  const tables = { applications: new Map<string, Record<string, unknown>>(), application_events: new Map<string, Record<string, unknown>>() };
+  const current = { id: APP.id, letter_text: "Latest edited letter", match_key: "latest analysis" };
+  tables.applications.set(APP.id, current);
+  const client = { from(table: keyof typeof tables) {
+    return { async upsert(row: Record<string, unknown>, options: { ignoreDuplicates?: boolean }) {
+      const id = String(row.id);
+      if (!options.ignoreDuplicates || !tables[table].has(id)) tables[table].set(id, { ...row });
+      return { error: null };
+    } };
+  } } as unknown as Parameters<typeof writeHistory>[0];
+  const stale = { id: APP.id, letter_text: "Old letter", match_key: "" };
+  const event = { id: ID, application_id: APP.id, letter_text: "Generated letter" };
+  await writeHistory(client, stale, event);
+  await writeHistory(client, stale, event);
+  assert.deepEqual(tables.applications.get(APP.id), current);
+  assert.equal(tables.application_events.size, 1);
+  assert.deepEqual(tables.application_events.get(ID), event);
+  const newDraft = { ...stale, id: "new draft" };
+  await writeHistory(client, newDraft, { ...event, id: "new event", application_id: newDraft.id });
+  assert.deepEqual(tables.applications.get(newDraft.id), newDraft, "first history entry can initialize an unsaved draft");
+});
+
+test("history is not inserted when its parent cannot be created", async () => {
+  const calls: string[] = [];
+  const denied = { code: "42501", message: "denied" };
+  const client = { from(table: string) {
+    calls.push(table);
+    return { async upsert() { return { error: denied }; } };
+  } } as unknown as Parameters<typeof writeHistory>[0];
+  const result = await writeHistory(client, { id: APP.id }, { id: ID });
+  assert.equal(result.error, denied);
+  assert.deepEqual(calls, ["applications"]);
+});
 const report = {
   score: 72, verdict: "prepare_then_apply", summary: "Solid base.",
   strengths: [{ point: "SQL", evidence: "Analyst at Acme" }], gaps: [{ point: "Kubernetes", importance: "required", advice: "" }],

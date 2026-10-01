@@ -14,6 +14,9 @@ const flag = z.preprocess((value) => value === true || value === "true", z.boole
 const list = <T extends z.ZodTypeAny>(item: T, max: number) =>
   z.preprocess((value) => (Array.isArray(value) ? value.slice(0, max) : []), z.array(item));
 
+const optionalList = <T extends z.ZodTypeAny>(item:T,max:number) =>
+  z.preprocess(value=>value==null?[]:Array.isArray(value)?value.slice(0,max):value,z.array(item));
+
 export const extractedProfileSchema = z.object({
   profile: z.preprocess((value) => value ?? {}, z.object({
     name: text(200), title: text(200), email: text(200), phone: text(80),
@@ -47,7 +50,7 @@ export const EXPERIENCE_ORDERS = ["relevance", "recent"] as const;
 export type ExperienceOrder = (typeof EXPERIENCE_ORDERS)[number];
 
 export const tailoredCvSchema = z.object({
-  confirmations: z.array(z.string().trim().min(1).max(500)).max(10).optional(),
+  confirmations: optionalList(z.string().trim().min(1).max(500),10).optional(),
   title: text(200),
   summary: text(3000),
   experiences: list(z.object({ id: text(100), description: text(6000) }), 80),
@@ -60,7 +63,7 @@ export type TailoredCv = z.infer<typeof tailoredCvSchema>;
 
 // One experience proposed from a spoken description; the user reviews it before saving.
 export const voiceExperienceSchema = z.object({
-  confirmations: z.array(z.string().trim().min(1).max(500)).max(10).optional(),
+  confirmations: optionalList(z.string().trim().min(1).max(500),10).optional(),
   role: text(200), company: text(200), location: text(200),
   startDate: text(60), endDate: text(60), current: flag, description: text(6000),
   skills: list(text(120), 60), notes: text(4000),
@@ -70,9 +73,9 @@ export type VoiceExperience = z.infer<typeof voiceExperienceSchema>;
 export const experienceReviewSchema = z.object({
   assessment: z.enum(["well_detailed", "needs_detail", "too_general"]),
   explanation: z.string().trim().min(1).max(1500),
-  strengths: z.array(z.string().trim().min(1).max(500)).max(5),
-  improvements: z.array(z.string().trim().min(1).max(500)).max(5),
-  questions: z.array(z.string().trim().min(1).max(500)).max(3),
+  strengths: optionalList(text(500),5),
+  improvements: optionalList(text(500),5),
+  questions: optionalList(text(500),3),
   description: z.string().trim().max(6000),
 });
 export type ExperienceReview = z.infer<typeof experienceReviewSchema>;
@@ -80,15 +83,15 @@ export type ExperienceReview = z.infer<typeof experienceReviewSchema>;
 // A reviewable suggestion, never an automatic replacement of the source text.
 export const contextualTranscriptSchema = z.object({
   text: z.string().trim().min(1).max(20000),
-  corrections: z.array(z.object({
+  corrections: optionalList(z.object({
     original: z.string().min(1).max(300),
     replacement: z.string().min(1).max(300),
     reason: z.string().max(500),
-  })).max(60),
-  uncertainties: z.array(z.object({
+  }),60),
+  uncertainties: optionalList(z.object({
     text: z.string().min(1).max(300),
     question: z.string().min(1).max(500),
-  })).max(30),
+  }),30),
 });
 export type ContextualTranscript = z.infer<typeof contextualTranscriptSchema>;
 

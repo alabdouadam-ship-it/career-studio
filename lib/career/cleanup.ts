@@ -25,7 +25,7 @@ export function cleanupDate(text: string): Range | null {
     const n = Number(iso[1]) * 10000 + Number(iso[2]) * 100 + Number(iso[3]);
     return { min: n, max: n };
   }
-  if (!/^(?:(?:19|20)\d{2}[-/.]\d{1,2}|\d{1,2}[-/.](?:19|20)\d{2}|[a-zÀ-ÿ]+\.?\s+(?:19|20)\d{2})$/i.test(value)) return null;
+  if (!/^(?:(?:19|20)\d{2}[-/.]\d{1,2}|\d{1,2}[-/.](?:19|20)\d{2}|[a-zÀ-ÿ]+(?:\.\s*|\s+)(?:19|20)\d{2})$/i.test(value)) return null;
   const numeric = value.match(/^(?:19|20)\d{2}[-/.](\d{1,2})$/) ?? value.match(/^(\d{1,2})[-/.](?:19|20)\d{2}$/);
   if (numeric && (+numeric[1] < 1 || +numeric[1] > 12)) return null;
   const parsed = dateValue(value);

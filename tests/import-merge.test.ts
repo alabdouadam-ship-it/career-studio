@@ -10,6 +10,29 @@ const exp = (id: string, role: string, company: string, extra: Partial<Experienc
 });
 const skill = (id: string, name: string, extra: Partial<Skill> = {}): Skill => ({ id, name, category: "", ...extra });
 
+test("an earlier approximate match cannot consume a later exact match", () => {
+  const existing = exp("saved", "Software engineer", "Acme", { startDate: "2020" });
+  const incoming: ImportIncoming = { experiences: [
+    exp("approximate", "Senior software engineer", "Acme", { startDate: "2021" }),
+    exp("exact", "Software engineer", "Acme", { startDate: "2020" }),
+  ], education: [], skills: [], credentials: [], hobbies: [] };
+  const plan = buildImportPlan({ ...EMPTY_DATA, experiences: [existing] }, incoming, "merge");
+  assert.equal(plan.sections.experiences[0].status, "new");
+  const exact = plan.sections.experiences[1];
+  assert.ok(exact.status === "same" && exact.existing.id === existing.id);
+});
+
+test("two periods at the same employer remain separate and exact periods match", () => {
+  const first = exp("first", "Engineer", "Acme", { startDate: "2018", endDate: "2019" });
+  const second = exp("second", "Engineer", "Acme", { startDate: "2023", current: true });
+  const incoming: ImportIncoming = { experiences: [first, second], education: [], skills: [], credentials: [], hobbies: [] };
+  const emptyPlan = buildImportPlan(EMPTY_DATA, incoming, "merge");
+  assert.equal(emptyPlan.sections.experiences.length, 2);
+  assert.ok(emptyPlan.sections.experiences.every(item => item.status === "new"));
+  const plan = buildImportPlan({ ...EMPTY_DATA, experiences: [second, first] }, incoming, "merge");
+  assert.deepEqual(plan.sections.experiences.map(item => item.status === "same" ? item.existing.id : null), ["first", "second"]);
+});
+
 // Profile: one manual experience, one unedited imported, one edited imported; skills of each origin.
 const profile: CareerData = {
   ...EMPTY_DATA,
@@ -25,7 +48,7 @@ const cv: ImportIncoming = {
   experiences: [
     exp("n-1", "Developpeur Full Stack", "ACME", { startDate: "2020", endDate: "2024", description: "APIs and React", skills: ["React"] }),
     exp("n-2", "Data engineer", "Initech", { current: true, endDate: "2025", skills: ["Python", "SQL"] }),
-    exp("n-3", "Data engineer", "Initech"),
+    exp("n-3", "Data engineer", "Initech", { current: true, endDate: "2025", skills: ["Python", "SQL"] }),
   ],
   education: [],
   skills: [skill("n-s1", "sql"), skill("n-s2", "Python", { category: "Tech" })],

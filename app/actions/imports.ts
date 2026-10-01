@@ -1,5 +1,8 @@
 "use server";
 
+import { saveFailure } from "@/lib/career/save-errors";
+import { saveSession } from "@/lib/career/save-session";
+
 import { createClient } from "@/lib/supabase/server";
 import type { SaveResult } from "./career";
 
@@ -25,12 +28,13 @@ export async function deleteCvImport(input: { id: string; removeUnedited: boolea
   if (!UUID.test(input?.id ?? "") || typeof input?.removeUnedited !== "boolean") {
     return { ok: false, error: "Request not allowed.", retryable: false };
   }
-  const supabase = await authenticatedClient();
-  if (!supabase) return { ok: false, error: "Please sign in again.", retryable: true };
+  const auth = await saveSession();
+  if (!auth.ok) return auth;
+  const { supabase } = auth;
   const { error } = await supabase.rpc("delete_cv_import", { import_id: input.id, remove_unedited: input.removeUnedited });
   if (error) {
     console.error("delete_cv_import failed", error.code);
-    return { ok: false, error: "The import could not be deleted. Please try again.", retryable: true };
+    return saveFailure(error, "The import could not be deleted. Please try again.");
   }
   return { ok: true };
 }

@@ -1,4 +1,5 @@
 "use client";
+import { descriptionBlocks } from "@/lib/career/description-blocks";
 import type { ReactNode } from "react";
 import { Mail, Phone, MapPin, Link as LinkIcon, BookOpen } from "lucide-react";
 import { usePreferences } from "@/components/preferences";
@@ -29,6 +30,8 @@ export function ResumeDocument({
   linkedinQr,
   tailored,
   language,
+  showGuidance = false,
+  formatDescriptions = true,
 }: {
   profile: Profile;
   experiences: Experience[];
@@ -46,6 +49,9 @@ export function ResumeDocument({
   tailored?: TailoredCv | null;
   /** Language of the document's headings and dates; defaults to the interface language. */
   language?: Locale;
+  showGuidance?: boolean;
+  /** Published snapshots retain their original description layout. */
+  formatDescriptions?: boolean;
 }) {
   const { t: ui, locale: uiLocale } = usePreferences();
   const locale = language ?? uiLocale;
@@ -84,8 +90,8 @@ export function ResumeDocument({
       <header className="resume-header">
         <div className="resume-identity">
           <div className="resume-kicker">{t("CURRICULUM VITAE")}</div>
-          <h1>{profile.name || t("[Your name]")}</h1>
-          <div className="resume-title">{profile.title || t("Professional title")}</div>
+          {profile.name.trim() && <h1>{profile.name}</h1>}
+          {profile.title.trim() && <div className="resume-title">{profile.title}</div>}
         </div>
         {linkedinQr && linkedin && (
           <a className="resume-qr" href={linkedin} rel="noreferrer" target="_blank">
@@ -148,7 +154,7 @@ export function ResumeDocument({
             </section>
           )}
         </aside>
-        <main className="resume-main">
+        <div className="resume-main">
           {experiences.length > 0 && (
             <section className="resume-section">
               <h2>{t("Experience")}</h2>
@@ -158,7 +164,7 @@ export function ResumeDocument({
                     <div><strong>{item.role}</strong><span>{[item.company, item.location].filter(Boolean).join(" · ")}</span></div>
                     <small>{humanDate(item.startDate, item.endDate, item.current, locale)}</small>
                   </div>
-                  {item.description && <p>{item.description}</p>}
+                  {!formatDescriptions ? (item.description && <p>{item.description}</p>) : descriptionBlocks(item.description).map((block, index) => block.kind === "list" ? <ul className="resume-description-list" key={index}>{block.lines.map((line, i) => <li key={i}>{line}</li>)}</ul> : <p key={index}>{block.lines.join("\n")}</p>)}
                 </div>
               ))}
             </section>
@@ -177,14 +183,14 @@ export function ResumeDocument({
               ))}
             </section>
           )}
-          {!experiences.length && !education.length && !profile.summary && !skills.length && !credentials.length && !hobbies.some((item) => item.showOnCv) && (
+          {showGuidance && !experiences.length && !education.length && !profile.summary && !skills.length && !credentials.length && !hobbies.some((item) => item.showOnCv) && (
             <div className="resume-empty-body" lang={uiLocale}>
               <BookOpen size={22} />
               <strong>{ui("Your profile sections will appear here")}</strong>
               <span>{ui("Add experience, education, skills, or import a CV.")}</span>
             </div>
           )}
-        </main>
+        </div>
       </div>
       {includeImportedText && importedText && (
         <section className="resume-section resume-original-text">

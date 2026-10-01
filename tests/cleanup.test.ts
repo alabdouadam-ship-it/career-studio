@@ -8,7 +8,7 @@ const data: CareerData = { ...EMPTY_DATA, profile: { ...EMPTY_DATA.profile, name
 const today = new Date(2026, 8, 28);
 
 test("date checks accept bilingual month names and reject impossible dates", () => {
-  for (const value of ["septembre 2020", "Jan 2022", "03/2021", "2018", "2024-02-29", "31/12/2020", "29.02.2024"]) assert.ok(cleanupDate(value), value);
+  for (const value of ["Jan.2019", "Mai.2016", "septembre 2020", "Jan 2022", "03/2021", "2018", "2024-02-29", "31/12/2020", "29.02.2024"]) assert.ok(cleanupDate(value), value);
   for (const value of ["2026-02-29", "2020-13", "00/2021", "wrong 2020", "2020-04-31", "2020-00-01", "31/04/2020"]) assert.equal(cleanupDate(value), null, value);
 });
 test("complete profiles need no certificates or hobbies and empty names do not become duplicate groups", () => {

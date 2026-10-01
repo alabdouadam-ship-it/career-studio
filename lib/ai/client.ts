@@ -6,6 +6,7 @@ import { translate, type Locale } from "../i18n";
 // "HTTP 429 RESOURCE_EXHAUSTED (daily quota)". Messages use `messageLanguage`
 // (the interface language) when the result is written in another language.
 export async function requestAI(request: AIRequest, signal?: AbortSignal, messageLanguage?: Locale): Promise<{ text: string }> {
+  if(request.context.trim().length>60000)throw new Error(translate(messageLanguage??request.language??"fr","The profile and offer exceed 60,000 characters. Shorten the supplied text before trying again."));
   const response = await fetch("/api/ai", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request), signal,
   });

@@ -2420,6 +2420,21 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
   display: none;
 }
 
+.print-check-required { display: none; }
+.overview-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 12px; }
+.overview-action-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+.overview-analyzed-link { display: inline-flex; align-items: center; gap: 8px; }
+.overview-offer-count { border-radius: 999px; padding: 2px 8px; background: var(--secondary); color: var(--foreground); font-weight: 650; }
+@media (max-width: 700px) {
+  .overview-actions { align-items: flex-start; width: 100%; }
+  .overview-action-buttons { width: 100%; }
+  .overview-action-buttons .button { flex: 1 1 170px; }
+}
+@media print {
+  #print-area[data-export-guard]:not([data-export-approved="true"]) > .print-page { display: none !important; }
+  #print-area[data-export-guard]:not([data-export-approved="true"]) > .print-check-required { display: block; padding: 20mm; }
+}
+
 .print-area {
   display: none;
 }
@@ -3947,8 +3962,7 @@ html[data-ui-theme="dark"] .studio-doc-done { color: #5fd08e; }
   .studio-name input { font-size: 17px; }
   .studio-header-menus { margin-left: 0; }
   .studio-steps li + li::before { width: 10px; margin-right: 4px; }
-  /* Only the current step shows its label on small screens. */
-  .studio-step-button:not(.current) .studio-step-label,
+  /* Keep every step label; hide only secondary status on small screens. */
   .studio-step-button:not(.current) .studio-step-status { display: none; }
   .studio-step-button:not(.current) { padding: 4px; }
   .studio-step { padding: 16px 14px; }
@@ -4323,6 +4337,9 @@ html[data-ui-theme="dark"] .review-feedback-improvements h4, html[data-ui-theme=
 .share-options { border: 0; padding: 0; display: grid; gap: 14px; }
 .share-checkboxes { display: flex; flex-wrap: wrap; gap: 12px 20px; }
 .share-checkboxes label { display: inline-flex; align-items: center; gap: 6px; }
+.share-checkboxes { border: 0; padding: 0; min-inline-size: 0; }
+.share-options > legend, .share-checkboxes > legend { font-weight: 650; margin-bottom: 10px; }
+[role="status"]:empty { margin: 0; padding: 0; }
 .share-preview { margin-top: 16px; max-height: 55vh; overflow: auto; border: 1px solid #dce2ed; border-radius: 10px; }
 .share-links { list-style: none; padding: 0; display: grid; gap: 14px; }
 .share-links li { padding: 16px; border: 1px solid #cbd5e1; border-radius: 12px; display: grid; gap: 10px; }
@@ -4539,6 +4556,10 @@ html[data-ui-theme="dark"] .calendar-new-note { color: #ffd49c; }
 .calendar-link { display: grid; gap: 8px; margin: 10px 0; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px; }
 .calendar-link h5 { display: flex; gap: 6px; align-items: center; margin: 0; font-size: 13px; font-weight: 700; }
 .calendar-link h5 small { color: var(--muted-foreground); font-size: 11px; font-weight: 500; }
+.invitation-host-fields { display: grid; gap: 12px; padding: 16px; border: 1px solid var(--border); border-radius: 10px; }
+.invitation-host-fields legend { padding: 0 6px; font-weight: 650; }
+.recruiter-calendar header h1 strong { color: var(--primary); }
+.recruiter-calendar header a { color: var(--primary); text-decoration: underline; overflow-wrap: anywhere; }
 .calendar-link-name { margin: 0; overflow-wrap: anywhere; font-size: 13px; }
 .calendar-link-name span { color: var(--muted-foreground); }
 .calendar-link-choose { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -4561,3 +4582,36 @@ html[data-ui-theme="dark"] .calendar-link-done { color: #a5e5bb; }
 .recovered-work-notice { margin: -6px 0 12px; color: #17603d; font-size: 13px; font-weight: 650; }
 html[data-ui-theme="dark"] .recovered-work { border-color: #8c6638; border-left-color: #f0a649; background: #2a2116; }
 html[data-ui-theme="dark"] .recovered-work-notice { color: #a5e5bb; }
+
+/* Audit: readable navigation, compact profile and document preparation. */
+.nav-group { display: grid; gap: 3px; }
+.nav-group + .nav-group { margin-top: 14px; }
+.nav-group-label { padding: 3px 12px; font-size: 11px; font-weight: 700; color: var(--ui-fg-e0e8f5, #b7c6df); text-transform: uppercase; letter-spacing: .05em; }
+.record-description-compact { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.experience-expand { margin-top: 8px; }
+.document-types { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.document-types span { padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; font-weight: 600; }
+.reminders-compact { padding: 10px 16px; border: 1px solid var(--border); border-radius: 10px; }
+.reminders-compact summary, .studio-presentation-options summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+.studio-presentation-options { grid-column: 1 / -1; }
+.resume-description-list { list-style: disc; margin: 8px 0; padding-left: 18px; color: #47546a; font-size: 11px; line-height: 1.62; }
+.resume-description-list li { margin: 4px 0; }
+@media (max-width: 700px) {
+  .studio-steps { flex-wrap: wrap; }
+  .studio-step-button:not(.current) .studio-step-label { display: inline; }
+  .studio-step-button { font-size: 12px; min-width: 0; }
+  .studio-generate-actions { position: sticky; bottom: 8px; z-index: 5; padding: 10px; background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 -3px 12px #00000012; }
+}
+
+html[data-ui-theme="light"] .nav-group-label { color: #586980; }
+
+@media print { .resume-description-list { font-size: 9pt; } }
+
+/* Decision-making help should remain readable; document typography is separate. */
+.field-help, .voice-privacy, .application-hint, .match-report-footer small,
+.import-plan-text small, .share-status, .share-published { font-size: 13px; line-height: 1.6; }
+.field-help { color: var(--muted-foreground); }
+.interface-theme { font-size: 13px; }
+.record-dialog [data-slot="dialog-description"], .cv-sharing-dialog [data-slot="dialog-description"] { font-size: 14px; line-height: 1.6; }
+.dossier-loading { display: flex; align-items: center; justify-content: center; gap: 12px; min-height: 240px; }
+@media (prefers-reduced-motion: reduce) { .dossier-loading .spin { animation: none; } }

@@ -66,8 +66,7 @@ async function readPdf(file: File): Promise<ExtractedDocument> {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = "/pdf.worker.min.mjs";
   const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
-  const pdf = await task.promise;
-  try {
+  return withDocumentTask(task, async (pdf) => {
     if (pdf.numPages > MAX_PDF_PAGES) {
       throw new DocumentReadError("This PDF has more than 100 pages. Please upload a shorter CV.");
     }
@@ -92,9 +91,13 @@ async function readPdf(file: File): Promise<ExtractedDocument> {
       page.cleanup();
     }
     return { text: pages.join("\n\n"), imageOnlyPages };
-  } finally {
-    await task.destroy();
-  }
+  });
+}
+
+/** Release the worker even if loading fails before a document is available. */
+export async function withDocumentTask<T, R>(task: { promise: Promise<T>; destroy: () => Promise<void> }, read: (document: T) => Promise<R>): Promise<R> {
+  try { return await read(await task.promise); }
+  finally { await task.destroy().catch(() => undefined); }
 }
 
 export async function extractDocumentText(file: File): Promise<ExtractedDocument> {

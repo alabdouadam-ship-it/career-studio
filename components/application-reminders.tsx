@@ -21,7 +21,7 @@ export function ApplicationReminders({ trackers, applications, onOpen, busy }: {
     return reminder ? [{ app, reminder, timing: reminderTiming(reminder, today) }] : [];
   }).sort((a, b) => a.reminder.date.localeCompare(b.reminder.date) || applicationLabel(a.app).localeCompare(applicationLabel(b.app)));
   const visible = items.filter((item) => filter === "pending" ? !item.reminder.done : item.timing === filter);
-  return <section className="panel application-reminders">
+  const content = <section className="panel application-reminders">
     <div className="reminder-heading"><h2>{t("Application reminders")}</h2><label><span className="visually-hidden">{t("Filter reminders")}</span><select value={filter} onChange={(event) => { setFilter(event.target.value); setExpanded(false); }}><option value="pending">{t("Pending actions")}</option>{Object.entries(labels).map(([key, label]) => <option key={key} value={key}>{t(label)} ({items.filter((item) => item.timing === key).length})</option>)}</select></label></div>
     {visible.length === 0 && <p>{t(items.length ? "No reminders in this view." : "Add a next action and a date from an application’s tracker.")}</p>}
     <ul className="reminder-list">{(expanded ? visible : visible.slice(0, 5)).map(({ app, reminder, timing }) => <li key={app.id}>
@@ -31,4 +31,5 @@ export function ApplicationReminders({ trackers, applications, onOpen, busy }: {
     {visible.length > 5 && <button className="button button-quiet" onClick={() => setExpanded(!expanded)}>{t(expanded ? "Show less" : "Show all reminders")}</button>}
     <p className="field-help">{t("Reminders appear in this application. No email or push notification is sent.")}</p>
   </section>;
+  return items.some(item => !item.reminder.done) ? content : <details className="reminders-compact"><summary>{t("Application reminders")} — {t("No pending reminders")}</summary>{content}</details>;
 }

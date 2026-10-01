@@ -50,6 +50,8 @@ export function SkillsList({
     () => findDuplicateSkills(skills).filter((group) => !keptSeparate.includes(duplicateGroupKey(group))),
     [skills, keptSeparate],
   );
+  // Ending a review clears its open state; later duplicates only show the banner.
+  if(reviewOpen && duplicates.length===0)setReviewOpen(false);
   const filtered = Boolean(query.trim()) || categoryValue !== null;
 
   // Headings per category when sorted by category and every category is shown.
@@ -73,6 +75,7 @@ export function SkillsList({
         </div>
       )}
 
+      {skills.some(skill => !skill.category.trim()) && <div className="skills-duplicates"><span>{skills.filter(skill => !skill.category.trim()).length} {t("skills have no category. Edit a skill to classify it.")}</span><button className="button button-outline small-button" onClick={() => { setQuery(""); setCategory(""); }} type="button">{t("Classify uncategorized skills")}</button></div>}
       <div className="skills-toolbar" role="search">
         <label className="skills-search" htmlFor={searchId}>
           <Search size={15} aria-hidden="true" />

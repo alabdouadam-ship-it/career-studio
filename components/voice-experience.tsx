@@ -1,6 +1,6 @@
 "use client";
 
-import { saveVoiceRecovery, deleteVoiceRecovery, type VoiceRecoveryRecord, type VoiceRecovery } from "@/lib/voice/recovery";
+import { saveVoiceRecovery, deleteVoiceRecovery, VOICE_RECOVERY_STOP, type VoiceRecoveryRecord, type VoiceRecovery } from "@/lib/voice/recovery";
 import { holdRecoveryLock } from "@/lib/recovery";
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, Check, FileAudio, LoaderCircle, Mic, RotateCcw, Square, Trash2, Upload, X } from "lucide-react";
@@ -116,11 +116,30 @@ export function VoiceExperienceDialog({
   const startedAt = useRef(0);
   const discard = useRef(false);
   const request = useRef<AbortController | null>(null);
+  // Changes when the dialog is closed or reset, so a microphone granted afterwards is not used.
+  const session = useRef(0);
+  // True while the browser asks for the microphone: a second click does not open a second stream.
+  const starting = useRef(false);
+  const [startingRecording, setStartingRecording] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const audioUrl = useRef<string | null>(audio?.url ?? null);
   const recoveryId = useRef(restored?.id ?? "");
   const recoverySuppressed = useRef(false);
   const checkpointAt = useRef(0);
+  useEffect(() => {
+    const stop = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== recoveryOwner) return;
+      session.current += 1;
+      recoverySuppressed.current = true;
+      discard.current = true;
+      request.current?.abort();
+      if (timer.current !== null) window.clearInterval(timer.current);
+      if (recorder.current?.state === "recording") recorder.current.stop();
+      stream.current?.getTracks().forEach(track => track.stop());
+    };
+    window.addEventListener(VOICE_RECOVERY_STOP, stop);
+    return () => window.removeEventListener(VOICE_RECOVERY_STOP, stop);
+  }, [recoveryOwner]);
   const latestRecovery = useRef<VoiceRecovery>({ transcript, originalTranscript, questions: transcriptQuestions, proposal, chosen, keepTranscript, target: recoveryTarget ?? restored?.data.target, audio });
   const [localRecoveryError, setLocalRecoveryError] = useState(false);
   // Held while this window keeps the recovery copy, so other tabs do not offer it as interrupted.
@@ -163,6 +182,7 @@ export function VoiceExperienceDialog({
 
   // Stops everything and forgets the recording and the transcript.
   function reset() {
+    session.current += 1;
     recoverySuppressed.current = true;
     if (recoveryId.current) void deleteVoiceRecovery(recoveryId.current).catch(() => setLocalRecoveryError(true));
     recoveryId.current = "";
@@ -190,6 +210,7 @@ export function VoiceExperienceDialog({
     if (!open) return;
     return () => {
       // Closing the dialog (or leaving the page) releases the microphone and drops the audio.
+      session.current += 1;
       discard.current = true;
       if (recorder.current?.state === "recording") recorder.current.stop();
       if (timer.current !== null) window.clearInterval(timer.current);
@@ -215,10 +236,20 @@ export function VoiceExperienceDialog({
   }
 
   async function startRecording() {
+    if (starting.current || recorder.current?.state === "recording") return;
     if (!mayReplaceAudio()) return;
     setError("");
+    const current = session.current;
+    starting.current = true;
+    setStartingRecording(true);
     try {
       const media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      // The dialog was closed (or reset) while the browser asked for the microphone:
+      // release it at once, nothing is recorded or sent.
+      if (current !== session.current) {
+        media.getTracks().forEach((track) => track.stop());
+        return;
+      }
       stream.current = media;
       const mimeType = RECORDING_TYPES.find((type) => MediaRecorder.isTypeSupported(type));
       // A low bit rate keeps a long description small; speech stays intelligible.
@@ -258,6 +289,7 @@ export function VoiceExperienceDialog({
       }, 250);
     } catch (reason) {
       releaseMicrophone();
+      if (current !== session.current) return;
       const name = reason instanceof DOMException ? reason.name : "";
       setError(
         name === "NotAllowedError" || name === "SecurityError"
@@ -267,6 +299,9 @@ export function VoiceExperienceDialog({
             : t("Recording could not start. You can type your description instead."),
       );
       setPhase(audio ? "audio" : transcript.trim() ? "transcript" : "intro");
+    } finally {
+      starting.current = false;
+      setStartingRecording(false);
     }
   }
 
@@ -381,7 +416,9 @@ export function VoiceExperienceDialog({
   }
 
   async function propose() {
-    if (!transcript.trim()) return;
+    if (!transcript.trim() || request.current) return;
+    const controller=new AbortController();
+    request.current=controller;
     setError("");
     setPhase("structuring");
     try {
@@ -389,7 +426,8 @@ export function VoiceExperienceDialog({
         task: "structure_experience",
         context: JSON.stringify({ transcript: transcript.trim(), profileSkills }),
         language: locale,
-      });
+      },controller.signal);
+      if(controller.signal.aborted)return;
       const next = voiceExperienceSchema.parse(JSON.parse(result.text));
       if (![next.role, next.company, next.description, ...next.skills].some((value) => value.trim())) {
         throw new Error("No experience details were found in this description. Add more detail and try again.");
@@ -400,9 +438,10 @@ export function VoiceExperienceDialog({
       setChosen(skills);
       setPhase("review");
     } catch (reason) {
+      if(controller.signal.aborted)return;
       setError(t(reason instanceof Error && !(reason instanceof SyntaxError) ? reason.message : "AI returned an unusable response. Please try again."));
       setPhase("transcript");
-    }
+    } finally { if(request.current===controller)request.current=null; }
   }
 
   function continueToForm() {
@@ -433,7 +472,7 @@ export function VoiceExperienceDialog({
   const sourceButtons = (
     <>
       {settings.enabled && (
-        <button className="button button-primary" disabled={!canRecord || busy} onClick={() => void startRecording()} type="button">
+        <button className="button button-primary" disabled={!canRecord || busy || startingRecording} onClick={() => void startRecording()} type="button">
           <Mic size={16} /> {t(phase === "transcript" && transcript.trim() ? "Record more" : audio ? "New recording" : "Start recording")}
         </button>
       )}
@@ -450,9 +489,14 @@ export function VoiceExperienceDialog({
       <DialogContent className="record-dialog voice-dialog" closeLabel={t("Close")}>
         <DialogHeader>
           <DialogTitle>{t(textEntry?.title ?? "Describe an experience out loud")}</DialogTitle>
-          <DialogDescription>{t(textEntry ? "Review the transcript before adding it to your vision. Your existing text will be kept." : "Nothing is saved until you review the experience and save it.")}</DialogDescription>
+          <DialogDescription>{t(textEntry ? "Review the transcript before adding it to your vision. Your existing text will be kept." : "Nothing is added to your profile until you review and save the experience.")}</DialogDescription>
         </DialogHeader>
 
+        <p className="visually-hidden" role="status" aria-atomic="true">{t(({
+          recording:remaining<=30?"The recording stops by itself at the limit.":"Recording…",
+          transcribing:"Transcribing…",contextualizing:"Correcting terms and organizing your words…",
+          structuring:"Organizing with AI…",review:"The proposal is ready to review.",
+        } as Partial<Record<Phase,string>>)[phase]??"")}</p>
         <input accept={FILE_ACCEPT} className="visually-hidden" onChange={(event) => void chooseFile(event.target.files?.[0])} ref={fileInput} tabIndex={-1} type="file" aria-hidden="true" />
 
         {(phase === "intro" || phase === "recording" || phase === "transcribing" || phase === "audio") && (
@@ -460,15 +504,15 @@ export function VoiceExperienceDialog({
             {settings.enabled ? (
               <p>
                 {t("Your recording is sent to Career Studio’s server, then to ")}<strong>{settings.provider}</strong>
-                {t(" to turn it into text. Career Studio does not keep the recording after it is transcribed. The provider’s own data policy applies to what it receives.")}
+                {t(" to turn it into text. The recording is not stored on Career Studio’s server. The provider’s own data policy applies.")}
               </p>
             ) : (
               <p>{t("Voice recording is not set up on this site. You can type your description instead.")}</p>
             )}
             {!textEntry && <p>{t("The text is then organized into an experience by the site’s AI service. Speak about one job: title, employer, dates, what you did, and the tools you used.")}</p>}
             {settings.enabled && <p>{t(recoveryOwner
-              ? "If transcription fails, you can try again or download the recording. If the page closes unexpectedly, the recording and the text are kept in this browser for seven days and offered back when you return. Closing this window deletes them."
-              : "Your recording stays in this browser until you close this window: if transcription fails, you can try again or download it and use it later.")}</p>}
+              ? "A draft of the audio and text is kept in this browser for up to seven days so you can recover it after an interruption. Closing this dialog deletes this local draft. Download the audio before closing if you want to keep it."
+              : "The audio stays in this dialog for retrying transcription. Closing the dialog deletes it. Download it first if you want to use it later.")}</p>}
           </div>
         )}
 
@@ -486,14 +530,14 @@ export function VoiceExperienceDialog({
 
         {phase === "recording" && (
           <div className="voice-recording">
-            <div className="voice-recording-status" role="status">
+            <div className="voice-recording-status">
               <span aria-hidden="true" className="voice-dot" />
               <strong>{t("Recording…")}</strong>
             </div>
             <span className="voice-clock" role="timer" aria-label={t("Recording time")}>
               {clock(elapsed)} / {clock(settings.maxSeconds)}
             </span>
-            {remaining <= 30 && <small className="field-help" role="status">{t("The recording stops by itself at the limit.")}</small>}
+            {remaining <= 30 && <small className="field-help">{t("The recording stops by itself at the limit.")}</small>}
             <div className="voice-actions">
               <button className="button button-primary" onClick={stopRecording} type="button"><Square size={14} /> {t("Stop and transcribe")}</button>
               <button className="button button-quiet" onClick={cancelRecording} type="button"><X size={15} /> {t("Cancel recording")}</button>
@@ -502,7 +546,7 @@ export function VoiceExperienceDialog({
         )}
 
         {phase === "transcribing" && (
-          <div className="voice-actions" role="status">
+          <div className="voice-actions">
             <LoaderCircle className="spin" size={17} /> <span>{t("Transcribing…")}</span>
             <button className="button button-quiet small-button" onClick={cancelTranscription} type="button">{t("Cancel")}</button>
           </div>
@@ -564,7 +608,8 @@ export function VoiceExperienceDialog({
               <button className="button button-outline small-button" disabled={busy} onClick={() => setTranscript(originalTranscript)} type="button">{t("Use this text instead")}</button>
             </details>}
             <AiConfirmationNotice points={transcriptQuestions} />
-            {phase === "contextualizing" && <div><p role="status">{t("Correcting terms and organizing your words…")}</p><button className="button button-quiet" onClick={cancelTranscription} type="button">{t("Cancel")}</button></div>}
+            {phase === "structuring" && <button className="button button-quiet" onClick={cancelTranscription} type="button">{t("Cancel")}</button>}
+            {phase === "contextualizing" && <div><p>{t("Correcting terms and organizing your words…")}</p><button className="button button-quiet" onClick={cancelTranscription} type="button">{t("Cancel")}</button></div>}
             <div className="voice-actions">
               {textEntry ? <button className="button button-primary" disabled={!transcript.trim() || busy || transcript.trim().length > textEntry.maxLength} onClick={() => { textEntry.onApply(transcript.trim()); reset(); onClose(); }} type="button"><Check size={16}/>{t("Add to my vision")}</button> : <button className="button button-primary" disabled={!transcript.trim() || busy} onClick={() => void propose()} type="button">
                 {phase === "structuring" ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}

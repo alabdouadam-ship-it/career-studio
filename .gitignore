@@ -10,3 +10,7 @@ next-env.d.ts
 !.env.example
 .vercel/
 *-debug.log*
+
+# Local visual checks may contain real profile data.
+/docs/verification-*.png
+/docs/verification-*.jpg

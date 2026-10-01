@@ -8,8 +8,9 @@ import type { CalendarBooking } from "./types.ts";
 type Booking = Pick<CalendarBooking, "id" | "status" | "ends_at" | "history">;
 
 export type CalendarAttention = {
-  /** Requests awaiting approval that have not ended. */
+  /** All requests needing a decision, including past requests. */
   pending: string[];
+  pastPending: string[];
   /** Appointments with recruiter activity after `seenAt`, with the latest action. */
   fresh: Array<{ id: string; action: string; at: string }>;
   /** Latest recruiter activity in the calendar (ISO time), "" when none. */
@@ -36,8 +37,9 @@ export function calendarAttention(bookings: Booking[], seenAt: string | null, no
     if (time(last.at) > seen) fresh.push({ id: booking.id, action: last.action, at: last.at });
   }
   fresh.sort((a, b) => time(b.at) - time(a.at));
-  const pending = bookings.filter((booking) => booking.status === "pending" && time(booking.ends_at) > now).map((booking) => booking.id);
-  return { pending, fresh, latest, count: new Set([...pending, ...fresh.map((item) => item.id)]).size };
+  const pending = bookings.filter((booking) => booking.status === "pending").map((booking) => booking.id);
+  const pastPending = bookings.filter((booking) => booking.status === "pending" && time(booking.ends_at) <= now).map((booking) => booking.id);
+  return { pending, pastPending, fresh, latest, count: new Set([...pending, ...fresh.map((item) => item.id)]).size };
 }
 
 const key = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();

@@ -1,10 +1,131 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { REJECTED_MESSAGE, SaveQueue, type SaveResult } from "../lib/save-queue.ts";
+import { authSaveFailure, saveFailure, SESSION_SAVE_ERROR } from "../lib/career/save-errors.ts";
+import { clearAfterPendingSaves } from "../lib/career/clear-workspace.ts";
 
 const ok: SaveResult = { ok: true };
 const rejected: SaveResult = { ok: false, error: "Some information is invalid or too long.", retryable: false };
 const offline: SaveResult = { ok: false, error: "Your changes could not be saved. Please try again.", retryable: true };
+
+test("clearing waits for the active write and discards pending writes only after success", async () => {
+  const calls: string[] = [];
+  let finish!: (result: SaveResult) => void;
+  const queue = new SaveQueue<string>(value => {
+    calls.push(value);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  queue.save("active");
+  queue.save("pending");
+  queue.saveDebounced("profile", "typing", { delay: 5 });
+  const clearing = clearAfterPendingSaves([queue], async () => {
+    calls.push("delete");
+    assert.deepEqual(queue.recoverable.map(entry => entry.changes), ["pending", "typing"]);
+    return ok;
+  });
+  await new Promise(resolve => setTimeout(resolve, 15));
+  assert.deepEqual(calls, ["active"], "no writes or deletion can overtake the in-flight request");
+  finish(ok);
+  assert.deepEqual(await clearing, ok);
+  await queue.flush();
+  assert.deepEqual(calls, ["active", "delete"]);
+  assert.deepEqual(queue.recoverable, []);
+});
+
+for (const throws of [false, true]) {
+  test(`failed deletion preserves pending work and recovery copies (${throws ? "network throw" : "server refusal"})`, async () => {
+    const queue = new SaveQueue<string>(async () => offline);
+    queue.save("unsaved", { key: "profile" });
+    await queue.flush();
+    let journal: string[] = [];
+    queue.setJournal(entries => { journal = entries.map(entry => entry.changes); });
+    queue.saveDebounced("profile", "typing", { delay: 5 });
+    const result = await clearAfterPendingSaves([queue], async () => {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      assert.deepEqual(journal, ["unsaved", "typing"]);
+      if (throws) throw new Error("Network lost");
+      return rejected;
+    });
+    await queue.flush();
+    assert.equal(result.ok, false);
+    assert.deepEqual(queue.recoverable.map(entry => entry.changes), ["unsaved", "typing"]);
+    assert.deepEqual(journal, ["unsaved", "typing"]);
+    assert.equal(queue.status.state, "error");
+  });
+}
+
+test("known permanent service errors require intervention, while temporary errors remain retryable", () => {
+  for (const code of ["42501", "42703", "42P01", "42883", "PGRST202", "PGRST204", "PGRST205", "PGRST301", "PGRST302", "PGRST303", "23505", "22001"]) {
+    assert.equal(saveFailure({ code }).retryable, false, code);
+  }
+  for (const code of ["08006", "40001", "40P01", "57014", "53300", "PGRST000", "PGRST003", ""]) {
+    assert.equal(saveFailure({ code }).retryable, true, code);
+  }
+  for (const status of [429, 500, 503, 504, 0]) assert.equal(authSaveFailure({ status }).retryable, true);
+  assert.deepEqual(authSaveFailure({ status: 400 }), SESSION_SAVE_ERROR);
+  assert.deepEqual(authSaveFailure({ status: 401 }), SESSION_SAVE_ERROR);
+});
+
+test("permission, schema and session failures preserve work without blocking later saves", async () => {
+  const failures = [saveFailure({ code: "42501" }), saveFailure({ code: "42703" }), SESSION_SAVE_ERROR];
+  for (const failure of failures) {
+    const sent: string[] = [];
+    const queue: SaveQueue<string> = new SaveQueue<string>(async (value): Promise<SaveResult> => {
+      sent.push(value);
+      return value === "needs intervention" ? failure : ok;
+    });
+    queue.save("needs intervention", { key: "profile", label: "Profile" });
+    queue.save("later", { key: "skill" });
+    await queue.flush();
+    assert.deepEqual(sent, ["needs intervention", "later"]);
+    assert.equal(queue.status.state, "error");
+    assert.equal(queue.status.retryable, false);
+    assert.equal(queue.status.rejected[0].reason, failure.error);
+    assert.deepEqual(queue.recoverable.map(entry => entry.changes), ["needs intervention"]);
+    queue.retry();
+    await queue.flush();
+    assert.equal(sent.length, 2, "unchanged rejected data is not repeatedly resent");
+  }
+});
+
+for (const outcome of ["success", "rejected", "offline", "throw"] as const) {
+  test(`reset during an in-flight ${outcome} preserves new saves and ignores the old result`, async () => {
+    const sent: string[] = [];
+    let finish!: (result: SaveResult) => void;
+    let fail!: (reason: Error) => void;
+    const oldRequest = new Promise<SaveResult>((resolve, reject) => { finish = resolve; fail = reject; });
+    const queue = new SaveQueue<string>(async (change) => {
+      sent.push(change);
+      return change === "old" ? oldRequest : ok;
+    });
+    queue.save("old", { key: "profile" });
+    queue.save("discarded");
+    queue.reset();
+    queue.save("new", { key: "profile" });
+    queue.save("next");
+    assert.deepEqual(sent, ["old"], "requests remain serialized across reset");
+    assert.deepEqual(queue.recoverable.map(entry => entry.changes), ["new", "next"]);
+    if (outcome === "throw") fail(new Error("lost connection"));
+    else finish(outcome === "success" ? ok : outcome === "rejected" ? rejected : offline);
+    await queue.flush();
+    assert.deepEqual(sent, ["old", "new", "next"]);
+    assert.equal(queue.status.state, "saved");
+    assert.equal(queue.status.error, "");
+    assert.deepEqual(queue.recoverable, []);
+    assert.equal(queue.hasUnsaved, false);
+  });
+}
+
+test("reset without new saves does not resurrect a late rejection", async () => {
+  let finish!: (result: SaveResult) => void;
+  const queue = new SaveQueue<string>(() => new Promise(resolve => { finish = resolve; }));
+  queue.save("old");
+  queue.reset();
+  finish(rejected);
+  await queue.flush();
+  assert.equal(queue.status.state, "saved");
+  assert.deepEqual(queue.recoverable, []);
+});
 
 function queueWith(results: Record<string, SaveResult[]>) {
   const sent: string[] = [];

@@ -1,5 +1,6 @@
 import { createClient } from "@/lib/supabase/server";
 import { audioType, resolveTranscriptionConfig, transcribeAudio, TranscriptionError } from "@/lib/voice/transcription";
+import { billedSeconds } from "@/lib/voice/duration";
 
 export const runtime = "nodejs";
 
@@ -11,6 +12,28 @@ function json(body: object, status = 200) {
   return Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 const fail = (code: string, message: string, status: number) => json({ error: { code, message } }, status);
+
+// Error codes for a database function or table that does not exist yet.
+const MISSING = ["42883", "42P01", "PGRST202", "PGRST205"];
+type Supabase = Awaited<ReturnType<typeof createClient>>;
+
+/**
+ * Reserves seconds against the daily limit. The key returned with the claim is
+ * only known here: the browser cannot give seconds back. Until the migration
+ * adding reserve_voice_seconds is applied, the previous functions are used.
+ */
+async function reserveSeconds(supabase: Supabase, requested: number, dailyLimit: number): Promise<{ ok: true; release: () => Promise<void> } | { ok: false; code: string }> {
+  const reserved = await supabase.rpc("reserve_voice_seconds", { requested, daily_limit: dailyLimit });
+  if (!reserved.error) {
+    const claim = reserved.data as { id?: unknown; key?: unknown } | null;
+    if (typeof claim?.id !== "number" || typeof claim.key !== "string") return { ok: false, code: "invalid_claim" };
+    return { ok: true, release: async () => { await supabase.rpc("return_voice_seconds", { claim_id: claim.id, claim_key: claim.key }); } };
+  }
+  if (!MISSING.includes(reserved.error.code ?? "")) return { ok: false, code: reserved.error.code ?? "" };
+  const legacy = await supabase.rpc("claim_voice_seconds", { requested, daily_limit: dailyLimit });
+  if (legacy.error) return { ok: false, code: legacy.error.code ?? "" };
+  return { ok: true, release: async () => { await supabase.rpc("release_voice_seconds", { claim_id: legacy.data }); } };
+}
 
 export async function POST(request: Request) {
   const siteUrl = process.env.SITE_URL;
@@ -54,13 +77,19 @@ export async function POST(request: Request) {
     audio = Buffer.concat(chunks);
     chunks.forEach((chunk) => chunk.fill(0));
 
+    // The length counted against the daily limit is read from the audio itself;
+    // the length the browser reports is only a minimum.
+    const billed = billedSeconds(audio, type, seconds);
+    // An estimate based on file size is not safe for enforcing a duration quota.
+    if (billed.measured === null) return fail("unsupported_audio", "This recording format is not supported.", 415);
+    if (billed.measured !== null && billed.measured > config.maxSeconds + 2) return fail("too_long", "The recording is too long.", 413);
+
     // Reserve the seconds against the daily limit before calling the provider.
-    const claim = await supabase.rpc("claim_voice_seconds", { requested: Math.min(seconds, 3600), daily_limit: config.dailySeconds });
-    if (claim.error) {
-      if (claim.error.code === "CS429") return fail("limit_reached", "You reached today’s voice entry limit. You can still type your description.", 429);
-      if (["42883", "42P01", "PGRST202", "PGRST205"].includes(claim.error.code ?? "")) {
-        return fail("migration_needed", "Voice entry needs the latest database migration.", 503);
-      }
+    if (billed.seconds > 3600) return fail("too_long", "The recording is too long.", 413);
+    const claim = await reserveSeconds(supabase, billed.seconds, config.dailySeconds);
+    if (!claim.ok) {
+      if (claim.code === "CS429") return fail("limit_reached", "You reached today’s voice entry limit. You can still type your description.", 429);
+      if (MISSING.includes(claim.code)) return fail("migration_needed", "Voice entry needs the latest database migration.", 503);
       return fail("unavailable", "Voice entry is temporarily unavailable. Please try again.", 503);
     }
     try {
@@ -69,7 +98,7 @@ export async function POST(request: Request) {
       return json({ data: { text: result.text } });
     } catch (error) {
       // Nothing was transcribed: the seconds are given back.
-      await supabase.rpc("release_voice_seconds", { claim_id: claim.data });
+      await claim.release();
       throw error;
     }
   } catch (error) {

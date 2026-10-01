@@ -36,7 +36,11 @@ export async function measureCvPages(source: HTMLElement): Promise<number | null
     if (!printRules.length) return null;
     const style = doc.createElement("style"); style.textContent = printRules.join("\n"); doc.head.append(style);
     doc.documentElement.lang = document.documentElement.lang;
-    doc.body.append(source.cloneNode(true));
+    // The isolated measurement copy must render pages even before export approval.
+    // This does not authorize printing in the actual workspace.
+    const copy = source.cloneNode(true) as HTMLElement;
+    copy.setAttribute("data-export-approved", "true");
+    doc.body.append(copy);
     const ruler = doc.createElement("div"); ruler.style.height = "297mm"; doc.body.append(ruler);
     await Promise.race([Promise.all(loads).then(async () => { doc.body.getBoundingClientRect(); await doc.fonts.ready; }), new Promise((_, reject) => setTimeout(() => reject(new Error("Measurement timed out")), 5000))]);
     const paper = doc.querySelector<HTMLElement>(".resume-paper");

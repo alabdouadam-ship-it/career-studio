@@ -27,10 +27,21 @@ async function transaction<T>(mode: IDBTransactionMode, run: (store: IDBObjectSt
 }
 // Serialize calls, including deletes, so a slow write cannot resurrect a discarded draft.
 let pending: Promise<unknown> = Promise.resolve();
+const suspendedOwners = new Set<string>();
+export const VOICE_RECOVERY_STOP = "career:stop-voice-recovery";
+export function suspendVoiceRecovery(owner: string) {
+  suspendedOwners.add(owner);
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(VOICE_RECOVERY_STOP, { detail: owner }));
+}
+export function resumeVoiceRecovery(owner: string) { suspendedOwners.delete(owner); }
 function ordered<T>(run: () => Promise<T>): Promise<T> {
   const result = pending.then(run, run); pending = result.catch(() => undefined); return result;
 }
-export function saveVoiceRecovery(value: VoiceRecoveryRecord) { return ordered(() => transaction("readwrite", store => store.put(value))); }
+export function saveVoiceRecovery(value: VoiceRecoveryRecord) {
+  return ordered(async () => {
+    if (!suspendedOwners.has(value.owner)) await transaction("readwrite", store => store.put(value));
+  });
+}
 export function deleteVoiceRecovery(id: string) { return ordered(() => transaction("readwrite", store => store.delete(id))); }
 /** Interrupted voice work of this account: excludes copies of windows still open in another tab. */
 export async function listVoiceRecovery(owner: string): Promise<VoiceRecoveryRecord[]> {
@@ -41,5 +52,8 @@ export async function listVoiceRecovery(owner: string): Promise<VoiceRecoveryRec
   return own.filter(r => Date.now() - r.updatedAt <= RECOVERY_MAX_AGE).sort((a,b) => b.updatedAt - a.updatedAt);
 }
 export async function clearVoiceRecovery(owner: string) {
-  for (const record of await listVoiceRecovery(owner)) await deleteVoiceRecovery(record.id);
+  suspendVoiceRecovery(owner);
+  // Explicit account cleanup also removes drafts whose editor is still open.
+  const records = await ordered(() => transaction<VoiceRecoveryRecord[]>("readonly", store => store.getAll()));
+  for (const record of records.filter(record => record.owner === owner)) await deleteVoiceRecovery(record.id);
 }

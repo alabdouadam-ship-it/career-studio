@@ -25,11 +25,12 @@ export function EntryForm({ item, initialStart, busy, save }: { item?: CalendarE
   </fieldset></form>;
 }
 
-export function InvitationForm({ item, entries, busy, save }: { item?: CalendarInvitation; entries: CalendarEntry[]; busy: boolean; save:(p:unknown)=>void }) {
+export function InvitationForm({ item, ownerName, entries, busy, save }: { ownerName: string; item?: CalendarInvitation; entries: CalendarEntry[]; busy: boolean; save:(p:unknown)=>void }) {
   const {t}=usePreferences(); const [all,setAll]=useState(item?.slot_ids==null); const [ids,setIds]=useState(item?.slot_ids??[]); const [error,setError]=useState("");
-  return <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{save({...(item?{id:item.id,revision:item.revision}:{}),label:f.get("label"),company:f.get("company"),active:f.has("active"),approval:f.has("approval"),expires_at:f.get("expires")?fromLocalInput(String(f.get("expires"))):null,total_limit:Number(f.get("total")),active_limit:Number(f.get("simultaneous")),cutoff_hours:Number(f.get("cutoff")),slot_ids:all?null:ids});}catch{setError("Check the expiration date.");}}}><fieldset disabled={busy} className="calendar-form">
+  return <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{save({...(item?{id:item.id,revision:item.revision}:{}),label:f.get("label"),company:f.get("company"),host_name:f.get("host_name"),host_email:f.get("host_email"),active:f.has("active"),approval:f.has("approval"),expires_at:f.get("expires")?fromLocalInput(String(f.get("expires"))):null,total_limit:Number(f.get("total")),active_limit:Number(f.get("simultaneous")),cutoff_hours:Number(f.get("cutoff")),slot_ids:all?null:ids});}catch{setError("Check the expiration date.");}}}><fieldset disabled={busy} className="calendar-form">
     <label>{t("Recruiter / invitation name")}<input name="label" required maxLength={200} defaultValue={item?.label??""}/></label>
     <label>{t("Company")}<input name="company" maxLength={200} defaultValue={item?.company??""}/></label>
+    <fieldset className="invitation-host-fields"><legend>{t("Your identity on the recruiter page")}</legend><p className="field-help">{t("Only the name and optional contact email entered here are shared with the invitation holder.")}</p><label>{t("Candidate name (visible to the recruiter)")}<input name="host_name" required maxLength={200} defaultValue={item?.host_name || ownerName}/></label><label>{t("Contact email (optional, visible to the recruiter)")}<input name="host_email" type="email" maxLength={320} defaultValue={item?.host_email ?? ""}/></label></fieldset>
     <label className="calendar-check"><input type="checkbox" name="active" defaultChecked={item?.active??true}/>{t("Invitation active")}</label>
     <label>{t("Expires on (optional)")}<input type="datetime-local" name="expires" defaultValue={item?.expires_at?toLocalInput(item.expires_at):""}/></label>
     <label>{t("Total interviews allowed")}<input type="number" name="total" required min={1} max={100} defaultValue={item?.total_limit??1}/></label>
@@ -39,6 +40,7 @@ export function InvitationForm({ item, entries, busy, save }: { item?: CalendarI
     <label className="calendar-check"><input type="checkbox" checked={all} onChange={e=>setAll(e.target.checked)}/>{t("All interview availability, including future additions")}</label>
     {!all&&<div className="calendar-slot-checks">{entries.filter(e=>e.category==="availability").map(e=><label className="calendar-check" key={e.id}><input type="checkbox" checked={ids.includes(e.id)} onChange={v=>setIds(v.target.checked?[...ids,e.id]:ids.filter(id=>id!==e.id))}/>{e.title} · {new Date(e.starts_at).toLocaleString()}</label>)}</div>}
     <p className="field-help">{t("Cancelled or declined reservations release quota. Moving an appointment does not consume another interview. Changes keep the same link and do not cancel existing appointments.")}</p>
+    <p className="field-help">{t("Past unapproved requests do not consume invitation quotas.")}</p>
     <p className="field-help">{t("Anyone with this link can see and manage its appointments. Email addresses are not verified. Share one invitation per recruiter.")}</p>
     {error&&<p role="alert">{t(error)}</p>}<button className="button button-primary">{t(busy?"Saving…":"Save")}</button>
   </fieldset></form>;

@@ -4,6 +4,7 @@ import { careerChangesSchema, careerDataFromRows, toRpcPayload } from "../lib/ca
 import { saveExperienceChanges, upsertInList } from "../lib/career/changes.ts";
 import { fingerprint, newId } from "../lib/career/ids.ts";
 import { EMPTY_DATA } from "../lib/career/types.ts";
+import { savePayloadFits, MAX_SAVE_BYTES } from "../lib/career/payload-size.ts";
 
 const A = "00000000-0000-4000-8000-00000000000a";
 const B = "00000000-0000-4000-8000-00000000000b";
@@ -91,4 +92,11 @@ test("edited records keep their place; ids are UUIDs; fingerprints are stable", 
   assert.equal(fingerprint("same"), fingerprint("same"));
   assert.notEqual(fingerprint("a"), fingerprint("b"));
   assert.equal(fingerprint("x").length, 16);
+});
+test("save size counts encoded bytes and accepts imports above the old 1 MiB transport limit", () => {
+  assert.equal(savePayloadFits({ text: "x".repeat(1100000) }), true);
+  assert.equal(savePayloadFits({ text: "é".repeat(1600000) }), false);
+  assert.equal(savePayloadFits("x".repeat(MAX_SAVE_BYTES - 2)), true);
+  assert.equal(savePayloadFits("x".repeat(MAX_SAVE_BYTES - 1)), false);
+  assert.equal(savePayloadFits({ text: "\n".repeat(1600000) }), false, "JSON escaping counts too");
 });

@@ -41,7 +41,7 @@ export type Application = {
   matchKey: string;
 };
 
-export type ApplicationSummary = { id: string; name: string; jobTitle: string; company: string; updatedAt: string; hasTarget?: boolean; hasDocuments?: boolean };
+export type ApplicationSummary = { id: string; name: string; jobTitle: string; company: string; updatedAt: string; hasTarget?: boolean; hasDocuments?: boolean; hasCv?: boolean; hasLetter?: boolean };
 
 export function hasJobTarget(app: { jobTitle: string; company: string; jobOffer?: string; hasTarget?: boolean }) {
   return app.hasTarget ?? Boolean(app.jobTitle.trim() || app.company.trim() || app.jobOffer?.trim());
@@ -49,7 +49,7 @@ export function hasJobTarget(app: { jobTitle: string; company: string; jobOffer?
 
 export function summaryOf(app: Application, updatedAt = ""): ApplicationSummary {
   return { id: app.id, name: app.name, jobTitle: app.jobTitle, company: app.company, updatedAt,
-    hasTarget: hasJobTarget(app), hasDocuments: Boolean(app.tailoredCv || app.letterGenerated) };
+    hasTarget: hasJobTarget(app), hasCv: Boolean(app.tailoredCv), hasLetter: app.letterGenerated, hasDocuments: Boolean(app.tailoredCv || app.letterGenerated) };
 }
 
 /** Create an independent draft: only the offer and its assessment come from the target. */
@@ -161,13 +161,13 @@ export function applicationFromRow(row: unknown): Application | null {
 }
 
 export function summaryFromRow(row: unknown): ApplicationSummary | null {
-  const parsed = z.object({ id: z.string(), name: str, job_title: str, company: str, job_offer: str, tailored_cv_key: str, letter_generated: z.unknown(), updated_at: str }).safeParse(row);
+  const parsed = z.object({ id: z.string(), name: str, job_title: str, company: str, job_offer: str, tailored_cv_key: str, cv_title: z.unknown().optional(), letter_generated: z.unknown(), updated_at: str }).safeParse(row);
   return parsed.success
-    ? { id: parsed.data.id, name: parsed.data.name, jobTitle: parsed.data.job_title, company: parsed.data.company, updatedAt: parsed.data.updated_at, hasTarget: Boolean(parsed.data.job_title.trim() || parsed.data.company.trim() || parsed.data.job_offer.trim()), hasDocuments: Boolean(parsed.data.tailored_cv_key || parsed.data.letter_generated === true) }
+    ? { id: parsed.data.id, name: parsed.data.name, jobTitle: parsed.data.job_title, company: parsed.data.company, updatedAt: parsed.data.updated_at, hasTarget: Boolean(parsed.data.job_title.trim() || parsed.data.company.trim() || parsed.data.job_offer.trim()), hasCv: (parsed.data.cv_title === undefined ? Boolean(parsed.data.tailored_cv_key) : typeof parsed.data.cv_title === "string"), hasLetter: parsed.data.letter_generated === true, hasDocuments: Boolean((parsed.data.cv_title === undefined ? parsed.data.tailored_cv_key : typeof parsed.data.cv_title === "string") || parsed.data.letter_generated === true) }
     : null;
 }
 
-export const APPLICATION_SUMMARY_COLUMNS = "id, name, job_title, company, job_offer, tailored_cv_key, letter_generated, updated_at";
+export const APPLICATION_SUMMARY_COLUMNS = "id, name, job_title, company, job_offer, tailored_cv_key, cv_title:tailored_cv->>title, letter_generated, updated_at";
 
 // Input accepted by the save action; limits mirror the database constraints.
 const key = z.string().max(64);

@@ -23,6 +23,11 @@ export type AIConfig = {
   fallbackModels?: string[];
 };
 
+export const TASK_OUTPUT_TOKENS: Record<AIRequest["task"],number> = {
+  name_application:512, generate_letter:4096, analyze_job:4096, review_experience:4096,
+  structure_experience:8192, contextualize_transcript:16384, rewrite_cv:16384, extract_profile:32768,
+};
+
 export class AIError extends Error {
   code: string;
   status: number;
@@ -42,7 +47,7 @@ export class AIError extends Error {
 
 // This is the routing seam for future task/user policy. No client-supplied
 // provider, model, endpoint, or credentials may override this configuration.
-export function resolveConfig(env: Record<string, string | undefined>): AIConfig {
+export function resolveConfig(env: Record<string, string | undefined>, task?: AIRequest["task"]): AIConfig {
   const provider = z.enum(["openai", "anthropic", "openrouter", "gemini", "compatible"]).safeParse(env.AI_PROVIDER);
   const model = env.AI_MODEL?.trim();
   if (!provider.success || !model) throw new AIError("not_configured", "AI is not configured yet.", 503);
@@ -52,7 +57,7 @@ export function resolveConfig(env: Record<string, string | undefined>): AIConfig
   };
   const apiKey = env[keys[provider.data]]?.trim();
   if (!apiKey) throw new AIError("not_configured", "AI is not configured yet.", 503);
-  const maxTokens = Number(env.AI_MAX_OUTPUT_TOKENS || 4096);
+  const maxTokens = Number((task && env["AI_MAX_OUTPUT_TOKENS_" + task.toUpperCase()]) || (task ? Math.min(32768,Math.max(256,Math.round(TASK_OUTPUT_TOKENS[task]*Number(env.AI_MAX_OUTPUT_TOKENS||4096)/4096))) : Number(env.AI_MAX_OUTPUT_TOKENS||4096)));
   const timeoutMs = Number(env.AI_TIMEOUT_MS || 60000);
   if (!Number.isInteger(maxTokens) || maxTokens < 256 || maxTokens > 32768 ||
       !Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120000) {
@@ -204,6 +209,7 @@ export async function runAI(
   config: AIConfig,
   transport: typeof fetch = fetch,
   wait: (ms: number) => Promise<void> = sleep,
+  options: { signal?: AbortSignal; beforeAttempt?: () => Promise<void> } = {},
 ): Promise<{ text: string }> {
   const request = requestSchema.parse(input);
   const models = [config.model, ...(config.fallbackModels ?? []).filter((model) => model !== config.model)];
@@ -215,9 +221,20 @@ export async function runAI(
   for (const step of plan) {
     if (last && !RETRIABLE.has(last.code) && !NEXT_MODEL.has(last.code)) break;
     if (last && NEXT_MODEL.has(last.code) && step.model === lastModel) continue;
-    if (last && step.delay) await wait(step.delay);
+    options.signal?.throwIfAborted();
+    if (last && step.delay) {
+      if(options.signal)await new Promise<void>((resolve,reject)=>{
+        const signal=options.signal!;
+        const abort=()=>{signal.removeEventListener("abort",abort);reject(signal.reason);};
+        signal.addEventListener("abort",abort,{once:true});
+        wait(step.delay).then(()=>{signal.removeEventListener("abort",abort);resolve();},reject);
+      }); else await wait(step.delay);
+    }
+    options.signal?.throwIfAborted();
     try {
-      return await runOnce(request, { ...config, model: step.model }, transport);
+      await options.beforeAttempt?.();
+      options.signal?.throwIfAborted();
+      return await runOnce(request, { ...config, model: step.model }, transport, options.signal);
     } catch (error) {
       if (!(error instanceof AIError)) throw error;
       last = error;
@@ -227,7 +244,7 @@ export async function runAI(
   throw last ?? new AIError("provider_error", "AI could not complete this request. Please try again.");
 }
 
-async function runOnce(request: AIRequest, config: AIConfig, transport: typeof fetch): Promise<{ text: string }> {
+async function runOnce(request: AIRequest, config: AIConfig, transport: typeof fetch, signal?: AbortSignal): Promise<{ text: string }> {
   const { system, user } = buildPrompt(request);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   let url: string;
@@ -252,7 +269,7 @@ async function runOnce(request: AIRequest, config: AIConfig, transport: typeof f
     body = { model: config.model, messages: [{ role: "system", content: system }, { role: "user", content: user }], max_tokens: config.maxTokens, stream: false };
   }
   try {
-    const response = await transport(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(config.timeoutMs), cache: "no-store", redirect: "error" });
+    const response = await transport(url, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.any([AbortSignal.timeout(config.timeoutMs), ...(signal ? [signal] : [])]), cache: "no-store", redirect: "error" });
     if (!response.ok) {
       const failure = await readProviderFailure(response);
       const log = `${config.provider} ${config.model}: ${failure.detail}${failure.message ? " - " + failure.message : ""}`;
@@ -268,6 +285,7 @@ async function runOnce(request: AIRequest, config: AIConfig, transport: typeof f
     }
     const parsed = responseSchema.safeParse(await response.json());
     if (!parsed.success || parsed.data.error) throw new AIError("invalid_response", "AI returned an unusable response. Please try again.");
+    signal?.throwIfAborted();
     const data = parsed.data;
     let text = "";
     if (config.provider === "openai" && data.status === "completed") {
@@ -289,6 +307,7 @@ async function runOnce(request: AIRequest, config: AIConfig, transport: typeof f
     }
     return { text: text.trim() };
   } catch (error) {
+    if (signal?.aborted) throw signal.reason;
     if (error instanceof AIError) throw error;
     if (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) {
       throw new AIError("timeout", "AI took too long. Please try again.", 504, "timeout", `${config.provider} ${config.model}: no answer within ${config.timeoutMs} ms`);

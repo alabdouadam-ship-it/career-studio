@@ -123,7 +123,7 @@ test("only applications with content are stored; input limits apply", () => {
   assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), cvTheme: "neon" }).success, false);
   assert.equal(applicationInputSchema.safeParse({ ...emptyApplication(ID), letterText: "x".repeat(30001) }).success, false);
   assert.deepEqual(summaryFromRow({ id: ID, job_title: "Dev", company: null, updated_at: "2026-09-27T10:00:00Z" }),
-    { id: ID, name: "", jobTitle: "Dev", company: "", updatedAt: "2026-09-27T10:00:00Z", hasTarget: true, hasDocuments: false });
+    { id: ID, name: "", jobTitle: "Dev", company: "", updatedAt: "2026-09-27T10:00:00Z", hasTarget: true, hasDocuments: false, hasCv: false, hasLetter: false });
 });
 
 test("application names: label fallback, cleaning, and limits", () => {
@@ -150,4 +150,31 @@ test("general document drafts are saved without becoming job applications", () =
   assert.equal(restored.cvInstructions, draft.cvInstructions);
   assert.equal(hasJobTarget(restored), false);
   assert.equal(summaryFromRow({ id: ID, job_offer: "Offer only" })?.hasTarget, true);
+});
+
+import { documentMatches, evaluatedOffers } from "../lib/career/library.ts";
+import { readWorkspaceRoute, workspaceRouteUrl } from "../lib/career/navigation.ts";
+test("document search includes the displayed fallback and distinguishes document types", () => {
+  const draft = summaryOf(emptyApplication(ID));
+  assert.equal(documentMatches(draft, "sans offre", "Documents sans offre"), true);
+  assert.equal(documentMatches(draft, "absent", "Documents sans offre"), false);
+  assert.equal(documentMatches({ ...draft, hasLetter: true }, "lettre", "Documents sans offre"), true);
+});
+test("evaluated offers use the current dossier identity and retain only the latest analysis", () => {
+  const app = summaryOf({ ...emptyApplication(ID), name: "Acme — Engineer", jobOffer: "Description" });
+  const base = { id: "old", applicationId: ID, kind: "match_report" as const, createdAt: "2026-09-01", jobTitle: "", company: "", score: 70, verdict: null, method: "ai" as const };
+  const offers = evaluatedOffers([base, { ...base, id: "new", createdAt: "2026-09-30" }], [app]);
+  assert.equal(offers.length, 1); assert.equal(offers[0].id, "new"); assert.equal(offers[0].title, "Acme — Engineer");
+});
+test("workspace URLs restore known sections and steps without adding profile data", () => {
+  assert.deepEqual(readWorkspaceRoute("?view=create&step=review", "offer"), { view: "create", step: "review" });
+  assert.deepEqual(readWorkspaceRoute("?view=invalid&step=invalid", "documents"), { view: "overview", step: "documents" });
+  assert.equal(workspaceRouteUrl("https://example.test/?view=create&step=offer", { view: "experience", step: "review" }), "/?view=experience");
+});
+
+test("document metadata identifies manually edited CVs without relying on a generation key", () => {
+  const row = { id: ID, name: "Draft", cv_title: "", tailored_cv_key: "", letter_generated: false };
+  assert.equal(summaryFromRow(row)?.hasCv, true);
+  assert.equal(summaryFromRow({ ...row, cv_title: null, tailored_cv_key: "old-key" })?.hasCv, false);
+  assert.equal(summaryFromRow({ ...row, cv_title: null, letter_generated: true })?.hasLetter, true);
 });

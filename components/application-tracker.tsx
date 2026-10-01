@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { usePreferences } from "@/components/preferences";
 import { loadTrackers, saveTracker } from "@/app/actions/tracker";
-import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, localToday, type Tracker, type TrackerEvent, type ApplicationStatus } from "@/lib/career/tracker";
+import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, localToday, formatTrackerDate, trackerFormInput, type Tracker, type TrackerEvent, type ApplicationStatus } from "@/lib/career/tracker";
 
 export function ApplicationTracker({ initial, title, onSaved, onClose }: { initial: Tracker; title: string; onSaved: (tracker: Tracker) => void; onClose: () => void }) {
   const { t, locale } = usePreferences();
@@ -18,8 +18,10 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
   const [note, setNote] = useState("");
   const [editing, setEditing] = useState<TrackerEvent | null>(null);
   const [busy, setBusy] = useState(false);
+  const saving = useRef(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
+  const [savedScope, setSavedScope] = useState(false);
   const dirty = action !== (tracker.reminder?.action ?? "") || reminderDate !== (tracker.reminder?.date ?? "") || done !== (tracker.reminder?.done ?? false) || notes !== tracker.notes || note !== (editing?.note ?? "") || status !== (editing?.status ?? tracker.status) || date !== (editing?.date ?? localToday());
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (dirty || busy) event.preventDefault(); };
@@ -30,16 +32,19 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
     if (!busy && (!dirty || window.confirm(t("Discard unsaved tracker changes?")))) onClose();
   }
   async function persist(withEvent: boolean) {
+    if (saving.current) return;
+    saving.current = true;
     setBusy(true); setError(""); setSaved(false);
     try {
-      const result = await saveTracker({ applicationId: tracker.application_id, revision: tracker.revision, notes, reminder: action.trim() || reminderDate ? { action, date: reminderDate, done } : null,
-        event: withEvent ? { id: editing?.id ?? crypto.randomUUID(), status, date, note } : null, edit: Boolean(editing) });
+      const result = await saveTracker(trackerFormInput(tracker, withEvent
+        ? { kind: "event", event: { id: editing?.id ?? crypto.randomUUID(), status, date, note }, edit: Boolean(editing) }
+        : { kind: "notes", notes, reminder: action.trim() || reminderDate ? { action, date: reminderDate, done } : null }));
       if (!result.ok) { setError(result.error); return; }
-      setAction(result.tracker.reminder?.action ?? ""); setReminderDate(result.tracker.reminder?.date ?? ""); setDone(result.tracker.reminder?.done ?? false);
-      setTracker(result.tracker); onSaved(result.tracker); setSaved(true);
+      if (!withEvent) { setAction(result.tracker.reminder?.action ?? ""); setReminderDate(result.tracker.reminder?.date ?? ""); setDone(result.tracker.reminder?.done ?? false); setNotes(result.tracker.notes); }
+      setTracker(result.tracker); onSaved(result.tracker); setSavedScope(withEvent); setSaved(true);
       if (withEvent) { setEditing(null); setNote(""); setDate(localToday()); setStatus(result.tracker.status); }
     } catch { setError("The tracker could not be saved. Your draft is still open."); }
-    finally { setBusy(false); }
+    finally { saving.current = false; setBusy(false); }
   }
   async function reload() {
     if (dirty && !window.confirm(t("Discard unsaved tracker changes?"))) return;
@@ -56,7 +61,8 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
     <DialogContent className="record-dialog tracker-dialog" closeLabel={t("Close")}>
       <DialogHeader><DialogTitle>{t("Application tracker")} · {title}</DialogTitle><DialogDescription>{t("Current status: ") + t(STATUS_LABELS[tracker.status])}</DialogDescription></DialogHeader>
-      <form onSubmit={(event) => { event.preventDefault(); void persist(true); }}>
+      <p className="field-help">{t("Notes and reminders are saved separately from status changes.")}</p>
+      <form aria-label={t("Save notes and reminder")} onSubmit={(event) => { event.preventDefault(); void persist(false); }}>
         <fieldset disabled={busy} className="tracker-fields">
           <label className="form-field"><span className="field-label">{t("Application notes")}</span><textarea maxLength={10000} rows={4} value={notes} onChange={(event) => { setNotes(event.target.value); setSaved(false); }} /></label>
           <h3>{t("Next action and reminder")}</h3>
@@ -65,7 +71,11 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
           <label className="form-field"><span>{t("Reminder date")}</span><input type="date" value={reminderDate} onChange={(event) => { setReminderDate(event.target.value); setSaved(false); }} /></label>
           <label><input type="checkbox" disabled={!action.trim() || !reminderDate} checked={done} onChange={(event) => { setDone(event.target.checked); setSaved(false); }} /> {t("Action completed")}</label>
           {(action || reminderDate) && <button className="button button-quiet small-button" type="button" onClick={() => { setAction(""); setReminderDate(""); setDone(false); setSaved(false); }}>{t("Remove reminder (save to apply)")}</button>}
-          <button className="button button-outline small-button tracker-save-notes" type="button" onClick={() => void persist(false)}>{t("Save notes and reminder")}</button>
+          <button className="button button-outline small-button tracker-save-notes" type="submit">{t("Save notes and reminder")}</button>
+        </fieldset>
+      </form>
+      <form aria-label={t("Record a status")} onSubmit={(event) => { event.preventDefault(); void persist(true); }}>
+        <fieldset disabled={busy} className="tracker-fields">
           <h3 className="tracker-heading">{t(editing ? "Edit status event" : "Record a status")}</h3>
           <div className="form-grid">
             <label className="form-field"><span className="field-label">{t("Status")}</span><select disabled={Boolean(editing)} value={status} onChange={(event) => { setStatus(event.target.value as ApplicationStatus); setSaved(false); }}>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>
@@ -77,11 +87,11 @@ export function ApplicationTracker({ initial, title, onSaved, onClose }: { initi
         </fieldset>
       </form>
       {error && <div role="alert" className="inline-error">{t(error)} <button className="button button-outline" disabled={busy} onClick={() => void reload()}>{t("Reload tracker")}</button></div>}
-      {saved && <p role="status">{t("Saved")}</p>}
+      <p role="status" aria-atomic="true">{saved ? t(savedScope ? "Status saved." : "Notes and reminder saved.") : ""}</p>
       <h3 className="tracker-heading">{t("Status history")}</h3>
       {!tracker.events.length && <p>{t("No status events yet. Record your first step above.")}</p>}
       <ol className="tracker-timeline">{[...tracker.events].reverse().map((event) => <li key={event.id}>
-        <span><strong>{t(STATUS_LABELS[event.status])}</strong> · <time dateTime={event.date}>{new Date(event.date + "T12:00:00Z").toLocaleDateString(locale)}</time></span>
+        <span><strong>{t(STATUS_LABELS[event.status])}</strong> · <time dateTime={event.date}>{formatTrackerDate(event.date, locale)}</time></span>
         {event.note && <p>{event.note}</p>}
         <button className="button button-outline small-button" disabled={busy} onClick={() => {
           if ((note !== (editing?.note ?? "") || date !== (editing?.date ?? localToday()) || status !== (editing?.status ?? tracker.status)) && !window.confirm(t("Discard unsaved tracker changes?"))) return;

@@ -68,14 +68,14 @@ const pair = (...parts: string[]) => (parts.some((part) => normalizeText(part)) 
 
 const CONFIG: { [K in ImportSection]: Config<RecordOf[K]> } = {
   experiences: {
-    key: (item) => pair(item.role, item.company),
+    key: (item) => pair(item.role, item.company, item.startDate),
     similar: (a, b) =>
       (same(a.company, b.company) && (tokenSimilarity(a.role, b.role) >= 0.5 || same(a.startDate, b.startDate))) ||
       (same(a.role, b.role) && same(a.startDate, b.startDate)),
     fields: ["role", "company", "location", "startDate", "endDate", "current", "description", "notes"],
   },
   education: {
-    key: (item) => pair(item.qualification, item.institution),
+    key: (item) => pair(item.qualification, item.institution, item.startDate),
     similar: (a, b) =>
       (same(a.institution, b.institution) && tokenSimilarity(a.qualification, b.qualification) >= 0.5) ||
       (same(a.qualification, b.qualification) && (!normalizeText(a.institution) || !normalizeText(b.institution))),
@@ -132,13 +132,25 @@ function planSection<T extends { id: string; sourceImportId?: string | null; edi
   const used = new Set<string>();
   const seen = new Set<string>();
   const items: PlanItem<T>[] = [];
-  for (const incoming of incomingList) {
+  const incomingUnique = incomingList.filter(incoming => {
     const key = config.key(incoming);
+    // Only identical content is redundant; different periods/details need review.
+    const signature = JSON.stringify([key, ...config.fields.map(field => incoming[field]), (incoming as unknown as Experience).skills ?? []]);
     if (key) {
-      if (seen.has(key)) continue; // the CV lists the same item twice
-      seen.add(key);
+      if (seen.has(signature)) return false;
+      seen.add(signature);
     }
+    return true;
+  });
+  // Reserve all exact matches before any approximate match can consume them.
+  const exactMatches = incomingUnique.map(incoming => {
+    const key = config.key(incoming);
     const exact = key ? existingList.find((item) => !used.has(item.id) && config.key(item) === key) : undefined;
+    if (exact) used.add(exact.id);
+    return exact;
+  });
+  for (const [index, incoming] of incomingUnique.entries()) {
+    const exact = exactMatches[index];
     const match = exact ?? existingList.find((item) => !used.has(item.id) && Boolean(config.similar?.(item, incoming)));
     if (match) {
       used.add(match.id);

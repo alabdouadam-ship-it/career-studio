@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { INITIAL_SAVE_STATUS, SaveQueue, type Sender, type SaveEntry } from "@/lib/save-queue";
 import { holdRecoveryLock, liveRecoveryIds, readRecovery, writeRecovery, removeRecovery, type Recovery } from "@/lib/recovery";
 
@@ -14,6 +14,7 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
   const [queue] = useState(() => new SaveQueue<T>(send, setStatus));
   const [recovery, setRecovery] = useState<Recovery<SaveEntry<T>[]>[]>([]);
   const [recoveryError, setRecoveryError] = useState(false);
+  const journalHealthy = useRef(false);
   // Everything not saved yet is copied to this browser (owner and kind given),
   // so a forced close does not lose it. Copies left by closed pages are offered
   // back; copies of pages still open in another tab are not.
@@ -31,8 +32,9 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
       try {
         if (entries.length) writeRecovery(localStorage, { id, owner, kind, updatedAt: Date.now(), data: entries });
         else removeRecovery(localStorage, id);
+        journalHealthy.current = true;
         setRecoveryError(false);
-      } catch { setRecoveryError(true); }
+      } catch { journalHealthy.current = false; setRecoveryError(true); }
     });
     return () => { active = false; queue.setJournal(null); release(); };
   }, [queue, owner, kind]);
@@ -42,11 +44,14 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
     catch { setRecoveryError(true); }
   }
 
-  /** Removes a recovered copy from the offer; its entries are then saved again by this page. */
+  /** Read first; retain the original until its replacement has been journaled. */
   function takeRecovery(id: string) {
     const found = recovery.find((item) => item.id === id);
-    dismissRecovery(id);
     return found?.data ?? [];
+  }
+
+  function completeRecovery(id: string) {
+    if (journalHealthy.current) dismissRecovery(id);
   }
 
   useEffect(() => {
@@ -58,13 +63,15 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
   }, [queue]);
 
   return {
-    recovery, recoveryError, dismissRecovery, takeRecovery,
+    recovery, recoveryError, dismissRecovery, takeRecovery, completeRecovery,
     ...status,
     rejectedCount: status.rejected.length,
     save: queue.save,
     saveDebounced: queue.saveDebounced,
     retry: queue.retry,
     reset: queue.reset,
+    pause: queue.pause,
+    resume: queue.resume,
     cancel: queue.cancel,
     discardRejected: queue.discardRejected,
   };

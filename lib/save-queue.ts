@@ -40,6 +40,7 @@ export class SaveQueue<T> {
   private rejectedChanges: RejectedChange[] = [];
   private timers = new Map<string, { timer: ReturnType<typeof setTimeout>; entry: Entry<T> }>();
   private current: Promise<void> | null = null;
+  private paused = false;
   private retryError = "";
   private readonly send: Sender<T>;
   private readonly onStatus: (status: SaveStatus) => void;
@@ -74,6 +75,8 @@ export class SaveQueue<T> {
 
   save = (changes: T, meta: SaveMeta = {}) => {
     this.queue.push({ changes, meta });
+    // Journal immediately, even when another request is still in flight.
+    this.emit();
     void this.flush();
   };
 
@@ -85,6 +88,7 @@ export class SaveQueue<T> {
     const timer = setTimeout(() => {
       this.timers.delete(key);
       this.queue.push(entry);
+      this.emit();
       void this.flush();
     }, options.delay ?? 700);
     this.timers.set(key, { timer, entry });
@@ -102,6 +106,17 @@ export class SaveQueue<T> {
 
   /** Resends a change that failed for a temporary reason. */
   retry = () => {
+    void this.flush();
+  };
+
+  /** Stop dispatching, retain all pending work, and wait for the active request. */
+  pause = (): Promise<void> => {
+    this.paused = true;
+    return this.current ?? Promise.resolve();
+  };
+
+  resume = () => {
+    this.paused = false;
     void this.flush();
   };
 
@@ -125,6 +140,7 @@ export class SaveQueue<T> {
 
   /** Sends everything queued; resolves when the queue is idle or stopped by a temporary failure. */
   flush = (): Promise<void> => {
+    if (this.paused) return this.current ?? Promise.resolve();
     if (!this.current) {
       this.current = this.run().finally(() => {
         this.current = null;
@@ -137,9 +153,13 @@ export class SaveQueue<T> {
   private async run() {
     this.retryError = "";
     this.emit();
-    while (this.queue.length) {
+    while (this.queue.length && !this.paused) {
       const entry = this.queue[0];
       const result = await this.send(entry.changes).catch(() => NETWORK_ERROR);
+      // reset() may have removed this entry while its request was in flight.
+      // Keep requests serialized, but never apply its result to the new queue
+      // (even when the next entry has the same record key).
+      if (this.queue[0] !== entry) continue;
       if (result.ok) {
         this.queue.shift();
         // A newer version of the same record is saved: its earlier rejection no longer applies.

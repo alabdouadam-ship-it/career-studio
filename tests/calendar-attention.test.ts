@@ -17,15 +17,16 @@ test("pending requests and recruiter activity since the last visit need attentio
     booking(5, "cancelled", [{ at: "2026-09-20T08:00:00Z", action: "book", by: "recruiter" }, { at: "2026-09-30T12:00:00Z", action: "cancel", by: "recruiter" }]),
   ];
   const result = calendarAttention(bookings, "2026-09-30T09:00:00Z", now);
-  // A request that already ended no longer waits for approval.
-  assert.deepEqual(result.pending, [id(1)]);
+  // Past requests still need a decision and must not disappear from attention.
+  assert.deepEqual(result.pending, [id(1), id(4)]);
+  assert.deepEqual(result.pastPending, [id(4)]);
   // The owner's own actions are never "new"; the latest recruiter action is reported.
   assert.deepEqual(result.fresh.map((item) => [item.id, item.action]), [[id(2), "move"], [id(5), "cancel"]]);
   assert.equal(result.latest, "2026-10-01T09:00:00Z");
-  assert.equal(result.count, 3);
+  assert.equal(result.count, 4);
   // Without a last visit, nothing is new, but pending requests still count.
   assert.deepEqual(calendarAttention(bookings, null, now).fresh, []);
-  assert.equal(calendarAttention(bookings, "", now).count, 1);
+  assert.equal(calendarAttention(bookings, "", now).count, 2);
   assert.equal(calendarAttention([], "2026-09-30T09:00:00Z", now).latest, "");
 });
 

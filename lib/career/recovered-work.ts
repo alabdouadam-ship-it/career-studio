@@ -15,6 +15,7 @@ import type { SaveEntry } from "../save-queue.ts";
 export type ApplicationOperation =
   | { kind: "save"; app: Application }
   | { kind: "delete"; id: string }
+  | { kind: "delete_history"; id: string }
   | { kind: "history"; app: Application; entry: HistoryInput };
 
 const meta = z.object({ key: z.string().max(300).optional(), label: z.string().max(500).optional() }).catch({});
@@ -35,6 +36,7 @@ export function usableCareerEntries(value: unknown): { entries: SaveEntry<Career
 const applicationOperation = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("save"), app: applicationInputSchema.passthrough() }),
   z.object({ kind: z.literal("delete"), id: z.string().uuid() }),
+  z.object({ kind: z.literal("delete_history"), id: z.string().uuid() }),
   z.object({ kind: z.literal("history"), app: applicationInputSchema.passthrough(), entry: historyInputSchema }),
 ]);
 
@@ -62,6 +64,6 @@ export function applyCareerEntries(data: CareerData, entries: SaveEntry<CareerCh
 
 /** Names of what a recovered set contains, e.g. ["Experience · Developer"], without repeats. */
 export function recoveredLabels(entries: Array<SaveEntry<unknown>>, max = 3): { labels: string[]; more: number } {
-  const labels = Array.from(new Set(entries.map((entry) => entry.meta.label?.trim() ?? "").filter(Boolean)));
+  const labels = Array.from(new Set(entries.map((entry) => typeof entry?.meta?.label === "string" ? entry.meta.label.trim() : "").filter(Boolean)));
   return { labels: labels.slice(0, max), more: Math.max(0, labels.length - max) };
 }

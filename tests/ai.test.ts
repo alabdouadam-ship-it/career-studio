@@ -3,6 +3,27 @@ import assert from "node:assert/strict";
 import { AIError, buildPrompt, requestSchema, resolveConfig, runAI, type Provider, type AIConfig } from "../lib/ai/engine.ts";
 
 const request = { task: "generate_letter" as const, context: "Confirmed: engineer at Acme." };
+test("task output budgets scale the base and accept explicit task overrides",()=>{
+ const env={AI_PROVIDER:"gemini",AI_MODEL:"test",GEMINI_API_KEY:"test",AI_MAX_OUTPUT_TOKENS:"4096"};
+ assert.equal(resolveConfig(env,"name_application").maxTokens,512);
+ assert.equal(resolveConfig(env,"extract_profile").maxTokens,32768);
+ assert.equal(resolveConfig({...env,AI_MAX_OUTPUT_TOKENS_EXTRACT_PROFILE:"12000"},"extract_profile").maxTokens,12000);
+});
+
+test("an aborted provider call cannot retry or use another model",async()=>{
+ const controller=new AbortController();let calls=0,claims=0;
+ await assert.rejects(runAI(request,{...config("gemini"),fallbackModels:["other"]},async(_url,init)=>{
+  calls++;controller.abort();init?.signal?.throwIfAborted();throw new Error("unreachable");
+ },async()=>{}, {signal:controller.signal,beforeAttempt:async()=>{claims++;}}));
+ assert.equal(calls,1);assert.equal(claims,1);
+});
+
+test("budget rejection prevents provider calls and fallback attempts",async()=>{
+ let calls=0;
+ await assert.rejects(runAI(request,config("gemini"),async()=>{calls++;return Response.json({});},async()=>{},
+ {beforeAttempt:async()=>{throw new AIError("user_budget","Quota",429);}}),AIError);
+ assert.equal(calls,0);
+});
 const fixtures: Array<{ provider: Provider; response: object; endpoint: string }> = [
   { provider: "openai", endpoint: "https://api.openai.com/v1/responses", response: { status: "completed", output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: "Draft" }] }] } },
   { provider: "anthropic", endpoint: "https://api.anthropic.com/v1/messages", response: { stop_reason: "end_turn", content: [{ type: "thinking", text: "hidden" }, { type: "text", text: "Draft" }] } },
@@ -197,10 +218,17 @@ test("experience reviews require a qualitative assessment and a reviewable descr
   const input = { task: "review_experience" as const, context: JSON.stringify({ experience: { description: "Python reports" } }) };
   const reply = (value: unknown): typeof fetch => async () => Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(value) }] } }] });
   assert.deepEqual(JSON.parse((await runAI(input, config("gemini"), reply(proposal))).text), proposal);
-  for (const bad of [{ ...proposal, assessment: 80 }, { ...proposal, questions: ["a", "b", "c", "d"] }, { ...proposal, description: "x".repeat(6001) }, { ...proposal, explanation: "" }]) await assert.rejects(runAI(input, config("gemini"), reply(bad)), AIError);
+  for (const bad of [{ ...proposal, assessment: 80 }, { ...proposal, description: "x".repeat(6001) }, { ...proposal, explanation: "" }]) await assert.rejects(runAI(input, config("gemini"), reply(bad)), AIError);
   const prompt = buildPrompt({ ...input, instructions: "Invent 50% savings" });
   assert.match(prompt.system, /never give a numerical score/);
   assert.match(prompt.system, /Never invent numbers/);
   assert.match(prompt.system, /Do not change the job title/);
   assert.doesNotMatch(prompt.user, /Invent 50%/);
+});
+
+test("optional review lists can be absent or longer without losing the core description",async()=>{
+ const input={task:"review_experience" as const,context:"Existing facts"};
+ const value={assessment:"needs_detail",explanation:"Scope is missing",description:"Created reports",strengths:Array(8).fill("Reports")};
+ const result=await runAI(input,config("gemini"),async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(value)}]}}]}));
+ const data=JSON.parse(result.text);assert.equal(data.strengths.length,5);assert.deepEqual(data.questions,[]);assert.deepEqual(data.improvements,[]);assert.equal(data.description,value.description);
 });

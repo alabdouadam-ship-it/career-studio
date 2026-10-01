@@ -78,6 +78,7 @@ import { usePreferences, PreferenceControls } from "@/components/preferences";
 import { CareerCalendar } from "@/components/career-calendar";
 import { useCalendarFeed, useCalendarSeen } from "@/components/use-calendar-feed";
 import { calendarAttention } from "@/lib/calendar/attention";
+import { useWorkspaceNavigation } from "@/hooks/use-workspace-navigation";
 import { ApplicationReminders } from "@/components/application-reminders";
 import { ApplicationTracker } from "@/components/application-tracker";
 import { loadTrackers } from "@/app/actions/tracker";
@@ -92,7 +93,6 @@ import { parseExperienceSkills } from "@/lib/experience-skills";
 import { SuggestionInput } from "@/components/suggestion-input";
 import { skillSuggestions, hobbySuggestions } from "@/lib/suggestions";
 import {
-  EMPTY_DATA,
   EMPTY_PROFILE,
   type CareerChanges,
   type CareerData,
@@ -105,6 +105,7 @@ import {
   type Skill,
 } from "@/lib/career/types";
 import { fingerprint, newId } from "@/lib/career/ids";
+import { careerFacts, legacyCareerFacts } from "@/lib/career/facts";
 import {
   CV_STRUCTURES,
   CV_THEMES,
@@ -159,11 +160,13 @@ import { ResumeDocument } from "@/components/resume-document";
 import { linkedinHref, shortLink } from "@/lib/links";
 import { deleteCvImport } from "@/app/actions/imports";
 import { clearCareerData, saveCareerChanges } from "@/app/actions/career";
+import { clearAfterPendingSaves } from "@/lib/career/clear-workspace";
+import { savePayloadFits, SAVE_SIZE_MESSAGE } from "@/lib/career/payload-size";
 import { useCareerSync } from "@/hooks/use-career-sync";
 import { RecoveredWork, type RecoveredItem } from "@/components/recovered-work";
 import { applyCareerEntries, recoveredLabels, usableApplicationEntries, usableCareerEntries, type ApplicationOperation } from "@/lib/career/recovered-work";
 import { clearRecovery } from "@/lib/recovery";
-import { clearVoiceRecovery, deleteVoiceRecovery, listVoiceRecovery, type VoiceRecoveryRecord } from "@/lib/voice/recovery";
+import { clearVoiceRecovery, deleteVoiceRecovery, listVoiceRecovery, suspendVoiceRecovery, resumeVoiceRecovery, type VoiceRecoveryRecord } from "@/lib/voice/recovery";
 
 type ViewKey =
   | "calendar"
@@ -242,103 +245,7 @@ const NAV_ITEMS = [
   { id: "cleanup", label: "Profile cleanup", icon: Sparkles },
 ] as const;
 
-const STOP_WORDS = new Set(
-  [
-    "the",
-    "and",
-    "for",
-    "with",
-    "from",
-    "that",
-    "this",
-    "you",
-    "your",
-    "our",
-    "will",
-    "have",
-    "has",
-    "are",
-    "was",
-    "were",
-    "who",
-    "what",
-    "when",
-    "where",
-    "how",
-    "all",
-    "can",
-    "may",
-    "must",
-    "not",
-    "but",
-    "into",
-    "about",
-    "their",
-    "they",
-    "them",
-    "role",
-    "work",
-    "working",
-    "job",
-    "position",
-    "team",
-    "company",
-    "company's",
-    "our",
-    "a",
-    "an",
-    "to",
-    "of",
-    "in",
-    "on",
-    "at",
-    "as",
-    "by",
-    "or",
-    "be",
-    "is",
-    "it",
-    "we",
-    "i",
-    "my",
-    "me",
-    "la",
-    "le",
-    "les",
-    "des",
-    "de",
-    "du",
-    "et",
-    "en",
-    "un",
-    "une",
-    "pour",
-    "avec",
-    "dans",
-    "sur",
-    "par",
-    "au",
-    "aux",
-    "est",
-    "sont",
-    "vous",
-    "votre",
-    "nous",
-    "leur",
-    "leurs",
-    "qui",
-    "que",
-    "quoi",
-    "plus",
-    "tout",
-    "tous",
-    "toute",
-    "toutes",
-    "poste",
-    "équipe",
-    "entreprise",
-  ].map((word) => word.toLowerCase()),
-);
+
 
 const SECTION_HEADING_PATTERNS: Array<[string, RegExp]> = [
   [
@@ -600,18 +507,6 @@ async function extractProfileWithAI(fileName: string, text: string, locale: Loca
   return draft;
 }
 
-// Career facts sent to AI for documents; imported raw text is not a confirmed fact.
-function careerFacts(workspace: CareerData) {
-  return {
-    profile: workspace.profile,
-    experiences: workspace.experiences,
-    education: workspace.education,
-    skills: workspace.skills,
-    credentials: workspace.credentials,
-    hobbies: workspace.hobbies,
-  };
-}
-
 // Keeps only experiences and skills that exist in the profile, so an AI result
 // cannot add records. Skill names are restored to the profile's spelling.
 function sanitizeTailoredCv(value: TailoredCv, experiences: Experience[], skills: Skill[]): TailoredCv {
@@ -623,28 +518,6 @@ function sanitizeTailoredCv(value: TailoredCv, experiences: Experience[], skills
     experiences: value.experiences.filter((item) => ids.has(item.id) && !seen.has(item.id) && Boolean(seen.add(item.id))),
     skills: Array.from(new Set(value.skills.map((name) => skillNames.get(name.toLocaleLowerCase())).filter((name): name is string => Boolean(name)))),
   };
-}
-
-function words(text: string) {
-  return Array.from(
-    new Set(
-      (text.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(
-        (word) => !STOP_WORDS.has(word),
-      ),
-    ),
-  );
-}
-
-function getExperienceScore(item: Experience, offer: string) {
-  const offerWords = words(offer);
-  if (!offerWords.length) return 0;
-  const sourceWords = new Set(
-    words([item.role, item.company, item.description].join(" ")),
-  );
-  return offerWords.reduce(
-    (score, word) => score + (sourceWords.has(word) ? 1 : 0),
-    0,
-  );
 }
 
 function humanDate(start: string, end: string, current?: boolean, locale: Locale = "fr") {
@@ -673,108 +546,6 @@ function sectionLabel(view: ViewKey) {
   return labels[view];
 }
 
-function makeLetter(
-  profile: Profile,
-  experiences: Experience[],
-  skills: Skill[],
-  role: string,
-  company: string,
-  offer: string,
-  locale: Locale,
-) {
-  const bestExperience = [...experiences].sort(
-    (a, b) => getExperienceScore(b, offer) - getExperienceScore(a, offer),
-  )[0];
-  const offerWords = words(offer);
-  const skillMatches = skills
-    .filter((skill) =>
-      offerWords.some((word) => skill.name.toLocaleLowerCase().includes(word)),
-    )
-    .map((skill) => skill.name)
-    .slice(0, 4);
-  const profileWords = new Set(
-    words(
-      [
-        profile.summary,
-        ...experiences.map((item) => [item.role, item.company, item.description].join(" ")),
-        ...skills.map((item) => item.name),
-      ].join(" "),
-    ),
-  );
-  const sharedOfferTerms = offerWords.filter((word) => profileWords.has(word)).slice(0, 4);
-  const evidence = bestExperience
-    ? "My profile includes experience as " +
-      bestExperience.role +
-      (bestExperience.company ? " at " + bestExperience.company : "") +
-      (bestExperience.description
-        ? ", including " +
-          bestExperience.description
-            .split(/\n|[.!?]/)
-            .map((item) => item.trim())
-            .find(Boolean)
-        : ".")
-    : "";
-  const skillsLine = skillMatches.length
-    ? "The skills in my profile that match this role include " +
-      skillMatches.join(", ") +
-      "."
-    : "";
-  const offerLine = sharedOfferTerms.length
-    ? "The offer highlights " +
-      sharedOfferTerms.join(", ") +
-      ", which also appear in my profile."
-    : "";
-  const summary = profile.summary.trim();
-  const position = role.trim() || "[Position]";
-  const organization = company.trim() || "[Company]";
-
-  if (locale === "fr") {
-    const poste = role.trim() || "[Poste]";
-    const entreprise = company.trim() || "[Entreprise]";
-    return [
-      profile.name || "[Votre nom]",
-      [profile.email, profile.phone, profile.location].filter(Boolean).join(" · "),
-      profile.website || profile.linkedin,
-      "", new Date().toLocaleDateString("fr-FR"), "",
-      "À l’attention du service recrutement", entreprise, "",
-      "Objet : candidature au poste de " + poste, "", "Madame, Monsieur,", "",
-      "Je vous présente ma candidature au poste de " + poste + " au sein de " + entreprise + ".",
-      summary,
-      bestExperience ? "Mon parcours comprend une expérience en tant que " + bestExperience.role + (bestExperience.company ? " chez " + bestExperience.company : "") + "." : "",
-      skillMatches.length ? "Mes compétences pertinentes pour ce poste comprennent : " + skillMatches.join(", ") + "." : "",
-      "Je serais heureux de pouvoir échanger avec vous sur la contribution de mon expérience et de mes compétences à votre équipe.",
-      "", "Cordialement,", profile.name || "[Votre nom]",
-    ].filter((line, index, all) => line || (index > 0 && all[index - 1])).join("\n");
-  }
-
-  return [
-    profile.name || "[Your name]",
-    [profile.email, profile.phone, profile.location].filter(Boolean).join(" · "),
-    profile.website || profile.linkedin,
-    "",
-    new Date().toLocaleDateString("en-GB"),
-    "",
-    "Hiring Manager",
-    organization,
-    "",
-    "Re: Application for " + position,
-    "",
-    "Dear Hiring Manager,",
-    "",
-    "I am applying for the " + position + " role at " + organization + ".",
-    summary,
-    evidence,
-    skillsLine,
-    offerLine,
-    "I would welcome the opportunity to discuss how my experience and skills could contribute to your team.",
-    "",
-    "Kind regards,",
-    profile.name || "[Your name]",
-  ]
-    .filter((line, index, all) => line || (index > 0 && all[index - 1]))
-    .join("\n");
-}
-
 /** Current values of a form, to tell whether the user changed anything. */
 function formSnapshot(form: HTMLFormElement) {
   return JSON.stringify([...new FormData(form).entries()].map(([name, value]) => [name, typeof value === "string" ? value : value.name]));
@@ -785,6 +556,7 @@ function formSnapshot(form: HTMLFormElement) {
 function sendApplicationOperation(operation: ApplicationOperation) {
   if (operation.kind === "save") return saveApplication(operation.app);
   if (operation.kind === "delete") return deleteApplication(operation.id);
+  if (operation.kind === "delete_history") return deleteHistoryEntry(operation.id);
   return recordHistory({ application: operation.app, entry: operation.entry });
 }
 
@@ -814,7 +586,7 @@ export default function CareerWorkspace({
   ownerId?: string;
 }) {
   const { t, locale } = usePreferences();
-  const [view, setView] = useState<ViewKey>("overview");
+  const { view, setView, step: studioStep, setStep: setStudioStep, blocked: navigationBlocked } = useWorkspaceNavigation(studioStepFor(initialApplication));
   // Calendar data for the whole workspace: refreshed when the owner comes back
   // to the page, so external bookings show up and the menu can flag them.
   const calendarFeed = useCalendarFeed(view === "calendar");
@@ -848,6 +620,10 @@ export default function CareerWorkspace({
   }
   // Loaded on the server from Supabase; every change is saved back through Server Actions.
   const [workspace, setWorkspace] = useState<CareerData>(initialData);
+  const latestWorkspace = useRef(workspace);
+  useEffect(() => { latestWorkspace.current = workspace; }, [workspace]);
+  const importBasis = useRef("");
+  const [signingOut, setSigningOut] = useState(false);
   const sync = useCareerSync<CareerChanges>(saveCareerChanges, ownerId, "career");
 
   const [activeForm, setActiveForm] = useState<{
@@ -859,7 +635,7 @@ export default function CareerWorkspace({
     draft?: boolean;
   } | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
-  const [sharingOpen, setSharingOpen] = useState(false);
+  const [sharingOpen, setSharingOpen] = useState<false | "list" | "create">(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [reviewExperience, setReviewExperience] = useState<Experience | null>(null);
   // Selector of a field to focus once the view showing it has rendered.
@@ -896,6 +672,9 @@ export default function CareerWorkspace({
   // Every CV imported into this account; the files themselves are not stored.
   const [cvImports, setCvImports] = useState(initialImports);
   const [importing, setImporting] = useState(false);
+  const importRunning = useRef(false);
+  const [clearing, setClearing] = useState(false);
+  const clearingRef = useRef(false);
   const [importStage, setImportStage] = useState<"" | "reading" | "sorting">("");
   const [importError, setImportError] = useState("");
   // The open job application; every field below is saved with it.
@@ -923,7 +702,6 @@ export default function CareerWorkspace({
   const [generating, setGenerating] = useState<GeneratedDoc[]>([]);
   const [generationNotices, setGenerationNotices] = useState<string[]>([]);
   const [outputTab, setOutputTab] = useState<OutputTab>(initialApplication.tailoredCv || !initialApplication.letterGenerated ? "cv" : "letter");
-  const [studioStep, setStudioStep] = useState<StudioStep>(studioStepFor(initialApplication));
   const [jobMatch, setJobMatch] = useState<JobMatch | null>(initialApplication.matchReport);
   const [jobMatchSnapshot, setJobMatchSnapshot] = useState(initialApplication.matchKey);
   const [analyzingMatch, setAnalyzingMatch] = useState(false);
@@ -968,6 +746,7 @@ export default function CareerWorkspace({
   const [switchingApplication, setSwitchingApplication] = useState(false);
   // Dated record of match analyses, tailored CVs, and letters (newest first).
   const [history, setHistory] = useState(initialHistory);
+  const [historyAnalyzedOnly,setHistoryAnalyzedOnly]=useState(false);
   const [printMode, setPrintMode] = useState<PrintMode>("both");
   const [exportCheck, setExportCheck] = useState<{ mode: PrintMode; checking: boolean; warnings: ExportWarning[] } | null>(null);
   const exportBusy = useRef(false);
@@ -1028,7 +807,8 @@ export default function CareerWorkspace({
     const { entries, skipped } = usableCareerEntries(sync.takeRecovery(id));
     setWorkspace((current) => applyCareerEntries(current, entries));
     for (const entry of entries) sync.save(entry.changes, entry.meta);
-    setRecoveryNotice(skipped ? t("Changes resumed. Some could not be read and were left out: ") + skipped : t("Changes resumed and being saved."));
+    if (!skipped && entries.length) sync.completeRecovery(id);
+    setRecoveryNotice(skipped ? t("Changes resumed. Unreadable changes remain in the recovery copy: ") + skipped : t("Changes resumed and being saved."));
   }
 
   function resumeApplications(id: string) {
@@ -1042,12 +822,15 @@ export default function CareerWorkspace({
       } else if (operation.kind === "delete") {
         setApplications((list) => list.filter((item) => item.id !== operation.id));
         if (operation.id === applicationId) showApplication(emptyApplication(newId(), locale));
+      } else if (operation.kind === "delete_history") {
+        setHistory((list) => list.filter((item) => item.id !== operation.id));
       } else {
         setHistory((list) => [historySummaryOf(operation.entry, operation.app, now), ...list.filter((item) => item.id !== operation.entry.id)]);
       }
       applicationSync.save(operation, meta);
     }
-    setRecoveryNotice(skipped ? t("Changes resumed. Some could not be read and were left out: ") + skipped : t("Changes resumed and being saved."));
+    if (!skipped && entries.length) applicationSync.completeRecovery(id);
+    setRecoveryNotice(skipped ? t("Changes resumed. Unreadable changes remain in the recovery copy: ") + skipped : t("Changes resumed and being saved."));
   }
 
   async function resumeVoice(record: VoiceRecoveryRecord) {
@@ -1099,10 +882,10 @@ export default function CareerWorkspace({
   }
 
   /** Removes this account's local copies (sign-out, clearing the workspace). */
-  function forgetLocalCopies() {
+  async function forgetLocalCopies() {
     if (!ownerId) return;
-    try { clearRecovery(localStorage, ownerId); } catch { /* storage unavailable */ }
-    void clearVoiceRecovery(ownerId).catch(() => undefined);
+    clearRecovery(localStorage, ownerId);
+    await clearVoiceRecovery(ownerId);
   }
 
   // The mobile navigation drawer closes with Escape.
@@ -1122,16 +905,25 @@ export default function CareerWorkspace({
 
   // Inputs each generated document depends on; a change marks that draft outdated.
   // Stored with the application as short fingerprints.
-  const factsJson = JSON.stringify(careerFacts(workspace));
+  // Computed once per profile change, not on every keystroke in the studio.
+  const factsJson = useMemo(() => JSON.stringify(careerFacts(workspace)), [workspace]);
+  // Drafts saved before the facts were made canonical carry a fingerprint of
+  // the records as held in memory; they stay current until regenerated.
+  const legacyFactsJson = useMemo(() => JSON.stringify(legacyCareerFacts(workspace)), [workspace]);
   // Documents depend on their own language, not on the interface language. The
   // field keeps its former name, so drafts made in the same language stay current.
-  const cvKey = fingerprint(JSON.stringify({ locale: documentLanguage, factsJson, jobTitle, company, jobOffer, cvInstructions }));
-  const letterKey = fingerprint(JSON.stringify({ locale: documentLanguage, factsJson, jobTitle, company, jobOffer, letterInstructions }));
-  const isCvOutdated = tailoredCv !== null && cvSnapshot !== cvKey;
-  const isLetterOutdated = generated && Boolean(letterDraft) && letterSnapshot !== letterKey;
-  // The match report depends on the profile facts and the job only.
-  const matchKey = fingerprint(JSON.stringify({ locale, factsJson, jobTitle, company, jobOffer }));
-  const isMatchOutdated = jobMatch !== null && jobMatchSnapshot !== matchKey;
+  const { cvKey, letterKey, matchKey, legacyCvKey, legacyLetterKey, legacyMatchKey } = useMemo(() => {
+    const cvKeyFor = (facts: string) => fingerprint(JSON.stringify({ locale: documentLanguage, factsJson: facts, jobTitle, company, jobOffer, cvInstructions }));
+    const letterKeyFor = (facts: string) => fingerprint(JSON.stringify({ locale: documentLanguage, factsJson: facts, jobTitle, company, jobOffer, letterInstructions }));
+    const matchKeyFor = (facts: string) => fingerprint(JSON.stringify({ locale, factsJson: facts, jobTitle, company, jobOffer }));
+    return {
+      cvKey: cvKeyFor(factsJson), letterKey: letterKeyFor(factsJson), matchKey: matchKeyFor(factsJson),
+      legacyCvKey: cvKeyFor(legacyFactsJson), legacyLetterKey: letterKeyFor(legacyFactsJson), legacyMatchKey: matchKeyFor(legacyFactsJson),
+    };
+  }, [factsJson, legacyFactsJson, documentLanguage, locale, jobTitle, company, jobOffer, cvInstructions, letterInstructions]);
+  const isCvOutdated = tailoredCv !== null && cvSnapshot !== cvKey && cvSnapshot !== legacyCvKey;
+  const isLetterOutdated = generated && Boolean(letterDraft) && letterSnapshot !== letterKey && letterSnapshot !== legacyLetterKey;
+  const isMatchOutdated = jobMatch !== null && jobMatchSnapshot !== matchKey && jobMatchSnapshot !== legacyMatchKey;
 
   // The open application, saved automatically (debounced) once it has content.
   const currentApplication: Application = {
@@ -1170,7 +962,7 @@ export default function CareerWorkspace({
   }, [applicationId, applicationJson, saveApplicationDebounced]);
 
   const applicationList: ApplicationSummary[] = hasApplicationContent(currentApplication)
-    ? [summaryOf(currentApplication), ...applications.filter((item) => item.id !== applicationId)]
+    ? [summaryOf(currentApplication, applications.find(item => item.id === applicationId)?.updatedAt), ...applications.filter((item) => item.id !== applicationId)]
     : applications.filter((item) => item.id !== applicationId);
 
   // Adds a dated history line for a result, saved with the application it belongs to.
@@ -1183,17 +975,17 @@ export default function CareerWorkspace({
     });
   }
 
-  async function removeHistoryEntry(id: string) {
+  function removeHistoryEntry(id: string) {
     if (!window.confirm(t("Delete this history entry?"))) return;
-    const result = await deleteHistoryEntry(id);
-    if (!result.ok) {
-      window.alert(t(result.error));
-      return;
-    }
+    applicationSync.save({ kind: "delete_history", id }, {
+      key: "history:" + id,
+      label: t("Delete history entry"),
+    });
     setHistory((current) => current.filter((item) => item.id !== id));
   }
 
   async function openHistoryApplication(applicationId: string) {
+    if (switchingApplication || generating.length || analyzingMatch) return;
     setView("create");
     if (applicationId !== currentApplication.id) await openApplication(applicationId);
   }
@@ -1244,6 +1036,7 @@ export default function CareerWorkspace({
     const app = await loadApplication(id).catch(() => null);
     setSwitchingApplication(false);
     if (!app) {
+      setView("documents");
       window.alert(t("This application could not be opened."));
       return;
     }
@@ -1262,6 +1055,12 @@ export default function CareerWorkspace({
     }
     setView("create");
   }
+  function startOfferAnalysis() {
+    if(generating.length || analyzingMatch || switchingApplication)return;
+    startNewApplication();
+    setView("create");
+  }
+  function showAnalyzedOffers(){setHistoryAnalyzedOnly(true);setView("history");}
   function createGeneralCv() {
     if (generating.length || analyzingMatch || switchingApplication) return;
     rememberCurrentApplication();
@@ -1283,7 +1082,7 @@ export default function CareerWorkspace({
       draft.name = cleanApplicationName([applicationLabel(target), t("Document adaptation")].filter(Boolean).join(" - "));
       if (hasApplicationContent(source)) {
         applicationSync.cancel("application:" + source.id);
-        applicationSync.save({ kind: "save", app: source }, { key: "application:" + source.id, label: applicationLabel(source) || t("General CV") });
+        applicationSync.save({ kind: "save", app: source }, { key: "application:" + source.id, label: applicationLabel(source) || t("Documents without an offer") });
         setApplications(list => [summaryOf(source, new Date().toISOString()), ...list.filter(a => a.id !== source.id)]);
       }
       showApplication(draft);
@@ -1351,6 +1150,7 @@ export default function CareerWorkspace({
 
   /** Names the open application. force: explicit request, replaces an existing name. */
   async function nameOpenApplication(app: Application, force: boolean) {
+    if (clearingRef.current) return;
     const hasDetails = Boolean(app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim());
     if (!force && (app.name.trim() || !hasDetails || namingTried.current.has(app.id))) return;
     if (!hasDetails) {
@@ -1378,6 +1178,7 @@ export default function CareerWorkspace({
       .filter((item) => item.id !== applicationId && !item.name.trim() && !namingTried.current.has(item.id))
       .slice(0, 5);
     for (const target of targets) {
+      if (clearingRef.current) return;
       namingTried.current.add(target.id);
       markNaming(target.id, true);
       const result = await nameSavedApplication({ id: target.id, language: locale, onlyIfUnnamed: true }).catch(() => null);
@@ -1459,9 +1260,12 @@ export default function CareerWorkspace({
 
   async function handleImport(event: FormEvent<HTMLInputElement>) {
     const input = event.currentTarget;
+    if (importRunning.current || importDraft) return;
     const file = input.files?.[0];
     if (!file) return;
+    importRunning.current = true;
     setImportError("");
+    setImportReviewError("");
     setImporting(true);
     setImportStage("reading");
     try {
@@ -1481,7 +1285,9 @@ export default function CareerWorkspace({
       draft.imageOnlyPages = document.imageOnlyPages;
       setImportSelection({ contact: Object.values(draft.profile).some(Boolean) });
       // Every CV item is compared with the profile; merge is the default mode.
-      setImportPlan(buildImportPlan(workspace, {
+      const current = latestWorkspace.current;
+      importBasis.current = JSON.stringify(current);
+      setImportPlan(buildImportPlan(current, {
         experiences: draft.experience,
         education: draft.education,
         skills: draft.skills,
@@ -1494,10 +1300,21 @@ export default function CareerWorkspace({
         error instanceof Error ? error.message : "The file could not be read.";
       setImportError(message);
     } finally {
+      importRunning.current = false;
       setImporting(false);
       setImportStage("");
       input.value = "";
     }
+  }
+
+  function cancelImportReview() {
+    if (importDraft && !window.confirm(t("Discard this import review? Your choices have not been saved."))) return;
+    setImportDraft(null);
+    setImportPlan(null);
+    setImportReviewError("");
+    setImportError("");
+    setImportSelection({ contact: true });
+    importBasis.current = "";
   }
 
   // Applies the reviewed import plan (merge, replace, or start from scratch)
@@ -1506,6 +1323,15 @@ export default function CareerWorkspace({
   function applyImport() {
     if (!importDraft || !importPlan) return;
     const current = workspace;
+    if (importBasis.current !== JSON.stringify(current)) {
+      setImportPlan(buildImportPlan(current, {
+        experiences: importDraft.experience, education: importDraft.education,
+        skills: importDraft.skills, credentials: importDraft.credentials, hobbies: importDraft.hobbies,
+      }, importPlan.mode));
+      importBasis.current = JSON.stringify(current);
+      setImportReviewError(t("Your profile changed during import. The comparison has been refreshed; review your choices again before saving."));
+      return;
+    }
     const importId = newId();
     const profile = { ...current.profile };
     if (importSelection.contact) {
@@ -1526,6 +1352,10 @@ export default function CareerWorkspace({
       profile,
     };
     // Checked like the server does: the review stays open instead of showing unsaved items.
+    if (!savePayloadFits(batch)) {
+      setImportReviewError(t(SAVE_SIZE_MESSAGE));
+      return;
+    }
     const problem = changesProblem(batch);
     if (problem) {
       setImportReviewError(describeProblem(problem));
@@ -1792,29 +1622,26 @@ export default function CareerWorkspace({
       } else if (cvResult.status === "rejected") {
         notices.push("cv:" + reason(cvResult));
       }
-      if (!next) next = { title: workspace.profile.title.slice(0,200), summary: workspace.profile.summary.slice(0,3000), experiences: workspace.experiences.slice(0,80).map(e => ({ id: e.id, description: e.description.slice(0,6000) })), skills: workspace.skills.slice(0,300).map(s => s.name.slice(0,120)), experienceOrder: cvOrder };
+      if(next){
       setTailoredCv(next);
       setCvSnapshot(startCvKey);
       application = { ...application, tailoredCv: next, tailoredCvKey: startCvKey };
-      if (next) recordHistoryEntry(application, { id: newId(), kind: "tailored_cv", cv: next });
+      recordHistoryEntry(application, { id: newId(), kind: "tailored_cv", cv: next });
+      }
     }
     if (docs.includes("letter")) {
-      let text: string;
-      let method: "ai" | "template" = "ai";
-      if (letterResult.status === "fulfilled" && letterResult.value) {
-        text = letterResult.value.text;
-      } else {
-        if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
-        text = makeLetter(workspace.profile, workspace.experiences, workspace.skills, jobTitle, company, jobOffer, documentLanguage);
-        method = "template";
-      }
+      if(letterResult.status === "fulfilled" && letterResult.value){
+      const text=letterResult.value.text;
+      const method="ai" as const;
       setLetterDraft(text);
       setLetterSnapshot(startLetterKey);
       application = { ...application, letterText: text.slice(0, 30000), letterGenerated: true, letterKey: startLetterKey };
       recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: text.slice(0, 30000) });
+      setGenerated(true);
+      }else if(letterResult.status === "rejected")notices.push("letter:" + reason(letterResult));
     }
     setGenerationNotices((current) => [...current, ...notices]);
-    if (docs.includes("letter")) setGenerated(true);
+
     setGenerating([]);
     if (hasJobTarget(application)) void nameOpenApplication(application, false);
     setOutputTab(docs.includes("cv") ? "cv" : "letter");
@@ -1824,7 +1651,10 @@ export default function CareerWorkspace({
   function finishPrint() {
     setExportCheck(null);
     // Let React remove the modal and its focus lock before opening print preview.
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => window.print()));
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      document.getElementById("print-area")?.setAttribute("data-export-approved","true");
+      window.print();
+    }));
   }
 
   async function printDocuments(mode: PrintMode) {
@@ -1846,6 +1676,20 @@ export default function CareerWorkspace({
       else finishPrint();
     } finally { exportBusy.current = false; }
   }
+
+  // Browser shortcuts use the currently visible document, not the last export choice.
+  // Native browser-menu printing cannot be cancelled: CSS shows guidance until approved.
+  useEffect(()=>{
+    const keyboard=(event:KeyboardEvent)=>{
+      if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==="p"){
+        event.preventDefault();
+        if(!exportCheck)void printDocuments(view==="create"&&outputTab==="letter"&&letterDraft.trim()?"letter":"cv");
+      }
+    };
+    const after=()=>document.getElementById("print-area")?.removeAttribute("data-export-approved");
+    window.addEventListener("keydown",keyboard);window.addEventListener("afterprint",after);
+    return ()=>{window.removeEventListener("keydown",keyboard);window.removeEventListener("afterprint",after);};
+  });
 
   function fixExportWarning(warning: ExportWarning) {
     setExportCheck(null);
@@ -1912,22 +1756,26 @@ export default function CareerWorkspace({
   }
 
   // Deletes all career data and applications in the database after confirmation.
+  const clearBlocked = generating.length > 0 || analyzingMatch || importing || switchingApplication || namingIds.length > 0 || recoveryBusy;
   async function clearWorkspace() {
-    if (!window.confirm(t("Delete all your career data and applications? This cannot be undone."))) return;
-    sync.reset();
-    forgetLocalCopies();
-    setVoiceRecoveries([]);
-    const result = await clearCareerData();
+    if (clearingRef.current || clearBlocked) return;
+    if (!window.confirm(t("Delete all your career data, applications, calendar and sharing links? Links given to recruiters will stop working. This cannot be undone."))) return;
+    clearingRef.current = true;
+    setClearing(true);
+    const result = await clearAfterPendingSaves([sync, applicationSync], clearCareerData);
     if (!result.ok) {
+      clearingRef.current = false;
+      setClearing(false);
       window.alert(t(result.error));
       return;
     }
-    setWorkspace(EMPTY_DATA);
-    applicationSync.reset();
-    setApplications([]);
-    setHistory([]);
-    setCvImports([]);
-    showApplication(emptyApplication(newId(), locale));
+    // Only a confirmed deletion may erase recovery copies. Keep queues paused
+    // and reload every view (including calendar and sharing) from the server.
+    if (ownerId) {
+      try { clearRecovery(localStorage, ownerId); } catch { /* storage unavailable */ }
+      await clearVoiceRecovery(ownerId).catch(() => undefined);
+    }
+    window.location.reload();
   }
 
   function fieldValue(name: string) {
@@ -1945,6 +1793,9 @@ export default function CareerWorkspace({
       : printMode === "letter"
         ? "print-only-letter"
         : "print-both";
+
+  if (clearing) return <main className="auth-page" aria-busy="true"><section className="auth-card" role="status"><LoaderCircle className="spin" aria-hidden="true" /><p>{t("Deleting your data. Please keep this page open.")}</p></section></main>;
+  if (signingOut) return <main className="auth-page" aria-busy="true"><section className="auth-card" role="status">{t("Signing out…")}</section></main>;
 
   return (
     <>
@@ -1968,17 +1819,24 @@ export default function CareerWorkspace({
 
           <div className="sidebar-caption">{t("WORKSPACE")}</div>
           <nav className="primary-nav" aria-label={t("Main navigation")}>
-            {NAV_ITEMS.map((item) => {
+            {[
+              { label: "Overview", ids: ["overview"] },
+              { label: "My profile", ids: ["profile", "experience", "education", "skills", "credentials", "hobbies"] },
+              { label: "Documents & applications", ids: ["create", "documents", "history"] },
+              { label: "Appointments", ids: ["calendar"] },
+              { label: "Tools", ids: ["cleanup"] },
+            ].map(group => <div className="nav-group" key={group.label}><div className="nav-group-label">{t(group.label)}</div>{NAV_ITEMS.filter(item => group.ids.includes(item.id)).map((item) => {
               const Icon = item.icon;
               const active = item.id === view;
               return (
                 <button
+                  aria-current={active ? "page" : undefined}
                   className={"nav-item" + (active ? " active" : "")}
                   key={item.id}
                   onClick={() => {
                     if (item.id === "history") openHistory();
                     else if (item.id === "create") createGeneralCv();
-                    else setView(item.id);
+                    else {setHistoryAnalyzedOnly(false);setView(item.id);}
                     setIsMobileMenuOpen(false);
                   }}
                   type="button"
@@ -1997,15 +1855,30 @@ export default function CareerWorkspace({
                 </button>
               );
             })}
-            <button className="nav-item" onClick={() => { setSharingOpen(true); setIsMobileMenuOpen(false); }}><LinkIcon size={18} /><span>{t("My sharing links")}</span></button>
-            <button className="nav-item" disabled={syncState !== "saved" || generating.length > 0 || analyzingMatch} onClick={() => { setVersionsOpen(true); setIsMobileMenuOpen(false); }}><HistoryIcon size={18} /><span>{t("Version history")}</span></button>
+            {group.label === "Documents & applications" && <button className="nav-item" onClick={() => { setSharingOpen("list"); setIsMobileMenuOpen(false); }}><LinkIcon size={18} /><span>{t("My sharing links")}</span></button>}
+            {group.label === "Tools" && <button className="nav-item" disabled={syncState !== "saved" || generating.length > 0 || analyzingMatch} onClick={() => { setVersionsOpen(true); setIsMobileMenuOpen(false); }}><HistoryIcon size={18} /><span>{t("Version history")}</span></button>}
+            </div>)}
           </nav>
 
           <div className="sidebar-bottom">
             <PreferenceControls />
             <AccountCard account={account} />
             <form
-              action={signOut}
+              action={async () => {
+                setSigningOut(true);
+                suspendVoiceRecovery(ownerId);
+                await Promise.all([sync.pause(), applicationSync.pause()]);
+                sync.reset(); applicationSync.reset();
+                try { await forgetLocalCopies(); }
+                catch {
+                  sync.resume(); applicationSync.resume();
+                  resumeVoiceRecovery(ownerId);
+                  setSigningOut(false);
+                  window.alert(t("Local copies could not be removed. Please try signing out again."));
+                  return;
+                }
+                await signOut();
+              }}
               onSubmit={(event) => {
                 // On a shared computer, nothing of this account stays in the browser after signing out.
                 const unsaved = syncState !== "saved" || recoveredItems.length > 0;
@@ -2013,7 +1886,6 @@ export default function CareerWorkspace({
                   event.preventDefault();
                   return;
                 }
-                forgetLocalCopies();
               }}
             >
               <button className="nav-item" type="submit">{t("Sign out")}</button>
@@ -2099,26 +1971,26 @@ export default function CareerWorkspace({
                       </button>
                     </PopoverContent>
                   </Popover>
-                ) : <span>{t(saveStatus)}</span>}
+                ) : <span>{t(activeForm && syncState !== "saving" && syncState !== "error" ? "Form draft — save to apply" : saveStatus)}</span>}
                 {rejectedChanges.length > 0 ? null : syncState === "error" && (
                   <button className="text-button" onClick={retrySync} type="button">{t("Retry")}</button>
                 )}
               </div>
               <button
                 className="button button-outline top-import-button"
+                disabled={importing || Boolean(importDraft)}
                 onClick={() => importInput.current?.click()}
                 type="button"
               >
                 {importing ? <LoaderCircle className="spin" size={17} /> : <Upload size={16} />}
                 <span>{t("Import CV")}</span>
               </button>
-              {importStage && (
-                <span className="import-stage" role="status">
-                  {importStage === "reading" ? t("Reading the text of your CV…") : t("Sorting your information with AI…")}
-                </span>
-              )}
+              <span className="import-stage" role="status" aria-atomic="true">
+                  {importStage ? (importStage === "reading" ? t("Reading the text of your CV…") : t("Sorting your information with AI…")) : ""}
+              </span>
               <input
                 accept=".pdf,.docx,.txt"
+                disabled={importing || Boolean(importDraft)}
                 className="visually-hidden"
                 onChange={handleImport}
                 ref={importInput}
@@ -2129,14 +2001,16 @@ export default function CareerWorkspace({
 
           <main className="main-content">
             <RecoveredWork items={recoveredItems} busy={recoveryBusy || switchingApplication || generating.length > 0 || analyzingMatch} onResume={(id) => void resumeRecovered(id)} onDiscard={(id) => void discardRecovered(id)} />
-            {recoveryNotice && <p className="recovered-work-notice" role="status">{recoveryNotice}</p>}
+            <p className="recovered-work-notice" role="status" aria-atomic="true">{recoveryNotice}</p>
             {(sync.recoveryError || applicationSync.recoveryError) && syncState !== "saved" && (
               <p className="inline-error" role="alert">{t("The backup copy in this browser is unavailable (storage full or blocked). Keep this page open until your changes are saved.")}</p>
             )}
-            {(view === "overview" || view === "history") && <ApplicationReminders trackers={trackers} applications={applicationList.filter(hasJobTarget)} onOpen={(id) => void openTracker(id)} busy={trackingBusy} />}
+            {navigationBlocked && <p role="status">{t("Close or save the current dialog before navigating back.")}</p>}
+            {(view === "overview" || view === "history") && applicationList.some(app => hasJobTarget(app) && trackers[app.id]?.reminder && !trackers[app.id].reminder?.done) && <ApplicationReminders trackers={trackers} applications={applicationList.filter(hasJobTarget)} onOpen={(id) => void openTracker(id)} busy={trackingBusy} />}
             {view === "calendar" && (
               <CareerCalendar
                 feed={calendarFeed}
+                ownerName={workspace.profile.name}
                 seenAt={calendarSeen}
                 onSeen={markCalendarSeen}
                 applications={applicationList.filter(hasJobTarget)}
@@ -2155,9 +2029,13 @@ export default function CareerWorkspace({
                 importedLabel={importedLabel}
                 onAdd={(section) => openForm(section)}
                 onImport={() => importInput.current?.click()}
+                importDisabled={importing || Boolean(importDraft)}
                 onNavigate={setView}
                 onCreateCv={createGeneralCv}
-                onOpenStudio={() => openNewInStudio("offer")}
+                onOpenStudio={startOfferAnalysis}
+                onAnalyzedOffers={showAnalyzedOffers}
+                analyzedOfferCount={new Set(history.filter(entry=>entry.kind==="match_report"&&applicationList.some(app=>app.id===entry.applicationId&&hasJobTarget(app))).map(entry=>entry.applicationId)).size}
+                studioBusy={switchingApplication || generating.length>0 || analyzingMatch}
                 account={account}
               />
             )}
@@ -2190,7 +2068,7 @@ export default function CareerWorkspace({
               >
                 {workspace.experiences.length ? (
                   <div className="record-list">
-                    {workspace.experiences.map((item) => (
+                    {sortByRecent(workspace.experiences).map((item) => (
                       <ExperienceCard
                         item={item}
                         key={item.id}
@@ -2342,7 +2220,7 @@ export default function CareerWorkspace({
             )}
 
             {view === "documents" && <DocumentLibrary applications={applicationList} onOpen={openHistoryApplication} onCreate={createGeneralCv} busy={switchingApplication || generating.length > 0 || analyzingMatch}/>}
-            {view === "create" && (
+            {view === "create" && (switchingApplication ? <section className="panel dossier-loading" role="status" aria-live="polite" aria-busy="true"><LoaderCircle className="spin" size={22}/><p>{t("Opening the dossier…")}</p></section> :
               <>
               <StudioHeader
                 general={!hasJobTarget(currentApplication)}
@@ -2363,7 +2241,7 @@ export default function CareerWorkspace({
                 documentsStatus={[tailoredCv && t("CV"), generated && t("Letter")].filter(Boolean).join(" · ")}
               />
               {hasJobTarget(currentApplication) && <div className="tracker-strip"><button className="button button-outline" disabled={trackingBusy} onClick={() => void openTracker(applicationId)}>{t("Application tracker")} · {t(STATUS_LABELS[trackers[applicationId]?.status ?? "preparing"])}</button></div>}
-              {adaptationNotice && <p className="panel document-adaptation-notice" role="status">{t(adaptationNotice)}</p>}
+              <div role="status" aria-atomic="true">{adaptationNotice && <p className="panel document-adaptation-notice">{t(adaptationNotice)}</p>}</div>
               <CreateDocumentsView
                 cvOrder={cvOrder}
                 onCvOrderChange={setCvOrder}
@@ -2406,7 +2284,7 @@ export default function CareerWorkspace({
                 onLetterInstructionsChange={setLetterInstructions}
                 recoveryOwner={ownerId}
                 recoveryApplication={currentApplication}
-                onTailoredCvChange={setTailoredCv}
+                onTailoredCvChange={(next) => { if (next && !tailoredCv) setCvSnapshot(cvKey); setTailoredCv(next); }}
                 onIncludeCvChange={setIncludeCv}
                 onIncludeLetterChange={setIncludeLetter}
                 onIncludeImportedTextChange={setIncludeImportedText}
@@ -2420,7 +2298,7 @@ export default function CareerWorkspace({
                 onLetterChange={setLetterDraft}
                 onOutputTabChange={setOutputTab}
                 onPrint={printDocuments}
-                onShare={() => setSharingOpen(true)}
+                onShare={() => setSharingOpen("create")}
               />
               {studioStep !== "offer" && <section className="panel studio-offer-choice">
                 <h2>{t(hasJobTarget(currentApplication) ? "Selected offer" : "Adapt your documents to an offer?")}</h2>
@@ -2433,6 +2311,7 @@ export default function CareerWorkspace({
 
             {view === "history" && (
               <HistoryView
+                initialAnalyzedOnly={historyAnalyzedOnly}
                 trackers={trackers}
                 onTrack={(id) => void openTracker(id)}
                 trackingBusy={trackingBusy}
@@ -2448,6 +2327,7 @@ export default function CareerWorkspace({
               />
             )}
 
+{(view === "overview" || view === "history") && !applicationList.some(app => hasJobTarget(app) && trackers[app.id]?.reminder && !trackers[app.id].reminder?.done) && <ApplicationReminders trackers={trackers} applications={applicationList.filter(hasJobTarget)} onOpen={(id) => void openTracker(id)} busy={trackingBusy} />}
             <div hidden={view !== "cleanup"}><ProfileCleanup data={workspace} initial={initialCleanup} onReview={openPrompt} onSkills={() => setView("skills")} /></div>
             {view === "settings" && (
               <SettingsView
@@ -2455,6 +2335,7 @@ export default function CareerWorkspace({
                 importedFileName={workspace.importedFileName}
                 onExport={exportBackup}
                 onClear={clearWorkspace}
+                clearDisabled={clearBlocked}
                 importsPanel={<CvImportsPanel imports={cvImports} itemCounts={importItemCounts} onDelete={removeCvImport} />}
               />
             )}
@@ -2465,7 +2346,7 @@ export default function CareerWorkspace({
 
       {trackingId && <ApplicationTracker key={trackingId} initial={trackers[trackingId] ?? emptyTracker(trackingId)} title={applicationLabel(applicationList.find((item) => item.id === trackingId) ?? { name: "", jobTitle: "", company: "" }) || t("Untitled application")} onSaved={(item) => setTrackers((current) => ({ ...current, [item.application_id]: item }))} onClose={() => setTrackingId(null)} />}
       {versionsOpen && <VersionHistory canRestore={syncState === "saved" && generating.length === 0 && !analyzingMatch} onClose={() => setVersionsOpen(false)} />}
-      {sharingOpen && <CvSharing letter={letterDraft} letterOutdated={isLetterOutdated} data={workspace} tailored={tailoredCv} theme={theme} structure={structure} linkedinQr={showLinkedinQr} language={documentLanguage} applicationId={applicationId} outdated={isCvOutdated} onClose={() => setSharingOpen(false)} />}
+      {sharingOpen && <CvSharing initialMode={sharingOpen} letter={letterDraft} letterOutdated={isLetterOutdated} data={workspace} tailored={tailoredCv} theme={theme} structure={structure} linkedinQr={showLinkedinQr} language={documentLanguage} applicationId={applicationId} outdated={isCvOutdated} onClose={() => setSharingOpen(false)} />}
       {reviewExperience && <ExperienceReviewDialog item={reviewExperience} onClose={() => setReviewExperience(null)} onApply={(description) => {
         const position = workspace.experiences.findIndex((item) => item.id === reviewExperience.id);
         const current = workspace.experiences[position];
@@ -2528,7 +2409,7 @@ export default function CareerWorkspace({
                     : activeForm?.section === "hobby" ? t("hobby") : t("credential")}
             </DialogTitle>
             <DialogDescription>
-              {t("Saved to your career profile in your account.")}</DialogDescription>
+              {t("Changes in this form are added to your profile only when you save.")}</DialogDescription>
           </DialogHeader>
           {activeForm && (
             <form className="record-form" onSubmit={saveRecord} ref={recordFormRef}>
@@ -2664,12 +2545,12 @@ export default function CareerWorkspace({
               {activeForm.section === "skill" && (
                 <div className="form-grid">
                   <SuggestionInput key={String(activeForm.item?.id ?? "new-skill")} name="name" label={t("Skill")} initial={fieldValue("name")} catalog={skillSuggestions} existing={workspace.skills.map((skill) => skill.name)} required />
-                  <FormField label={t("Category (optional)")}>
-                    <input
+                  <FormField label={t("Category (optional)")} help={t("Choose an existing category or type your own. This makes your skills easier to find.")}>
+                    <input list="profile-skill-categories"
                       defaultValue={fieldValue("category")}
                       name="category"
                       placeholder={t("e.g. Leadership, software, language")}
-                    />
+                    /><datalist id="profile-skill-categories">{[...new Set(workspace.skills.map(s => s.category.trim()).filter(Boolean))].sort((a,b) => a.localeCompare(b,locale)).map(category => <option key={category} value={category}/>)}</datalist>
                   </FormField>
                 </div>
               )}
@@ -2781,12 +2662,7 @@ export default function CareerWorkspace({
 
       <Dialog
         open={Boolean(importDraft)}
-        onOpenChange={(open) => {
-          if (!open) {
-            setImportDraft(null);
-            setImportReviewError("");
-          }
-        }}
+        onOpenChange={(open) => { if (!open) cancelImportReview(); }}
       >
         <DialogContent className="import-dialog" closeLabel={t("Close")}>
           <DialogHeader>
@@ -2881,7 +2757,7 @@ export default function CareerWorkspace({
           <DialogFooter className="form-actions">
             <button
               className="button button-quiet"
-              onClick={() => setImportDraft(null)}
+              onClick={cancelImportReview}
               type="button"
             >
               {t("Cancel")}</button>
@@ -2928,7 +2804,9 @@ export default function CareerWorkspace({
         className={"print-area " + printClass}
         data-print-mode={printMode}
         id="print-area"
+        data-export-guard="true"
       >
+        <p className="print-check-required">{t("Close this print preview and use Export or Ctrl+P in the application to check and choose your documents.")}</p>
         {/* The export menu chooses what is printed, independent of the Documents step toggles. */}
         {printMode !== "letter" && (
           <div className="print-page print-cv">
@@ -2985,9 +2863,13 @@ function OverviewView({
   importedLabel,
   onAdd,
   onImport,
+  importDisabled,
   onNavigate,
   onCreateCv,
   onOpenStudio,
+  onAnalyzedOffers,
+  analyzedOfferCount,
+  studioBusy,
   account,
 }: {
   workspace: CareerData;
@@ -2997,11 +2879,15 @@ function OverviewView({
   importedLabel: string;
   onAdd: (section: RecordSection) => void;
   onImport: () => void;
+  importDisabled: boolean;
   onNavigate: (view: ViewKey) => void;
   /** Starts a new, blank application showing the general CV. */
   onCreateCv: () => void;
   /** Starts a new, blank application on the offer step. */
   onOpenStudio: () => void;
+  onAnalyzedOffers: () => void;
+  analyzedOfferCount: number;
+  studioBusy: boolean;
   account: AccountIdentity;
 }) {
   const { t, locale } = usePreferences();
@@ -3034,10 +2920,19 @@ function OverviewView({
           <h1>{firstName ? t("Welcome back, ") + firstName : t("Your career profile")}</h1>
           <p>{t("Keep your experience in one place. Shape a clear version for every opportunity.")}</p>
         </div>
-        <button className="button button-primary heading-action" onClick={onCreateCv} type="button">
-          <Sparkles size={16} />
-          {t("Create a CV")}<ArrowRight size={16} />
-        </button>
+        <div className="overview-actions">
+          <div className="overview-action-buttons">
+            <button className="button button-primary" disabled={studioBusy} onClick={onCreateCv} type="button">
+              <FileText size={16} aria-hidden="true" />{t("Create documents")}
+            </button>
+            <button className="button button-outline" disabled={studioBusy} onClick={onOpenStudio} type="button">
+              <Sparkles size={16} aria-hidden="true" />{t("Analyze an offer")}
+            </button>
+          </div>
+          <button className="text-button overview-analyzed-link" onClick={onAnalyzedOffers} type="button">
+            {t("Analyzed offers")} <span className="overview-offer-count">{analyzedOfferCount.toLocaleString(locale)}</span><ArrowRight size={14} aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
       <div className="overview-stats">
@@ -3106,11 +3001,11 @@ function OverviewView({
           <div className="eyebrow">{t("START WITH A CV")}</div>
           <h2>{t("Import your existing CV")}</h2>
           <p>{t("Extract contact details, roles, study, skills, and certificates. Review everything before it enters your profile.")}</p>
-          <button className="button button-primary import-call-to-action" onClick={onImport} type="button">
+          <button className="button button-primary import-call-to-action" disabled={importDisabled} onClick={onImport} type="button">
             <Upload size={16} /> {t("Import a CV")}</button>
           <span className="file-types">{t("PDF, DOCX or TXT · up to 20 MB")}</span>
           {importedLabel && (
-            <div className="imported-file-note"><Check size={14} /> {t("Last imported:")}{importedLabel}</div>
+            <div className="imported-file-note"><Check size={14} /> {t("Last imported:")}{" "}{importedLabel}</div>
           )}
           {importError && <p className="inline-error">{t(importError)}</p>}
           <div className="local-note"><span className="local-note-dot" /> {t("Read in your browser, saved to your account")}</div>
@@ -3123,8 +3018,8 @@ function OverviewView({
           <strong>{t("Ready to tailor a CV?")}</strong>
           <span>{t("Paste a job offer to rank matching experience and draft a motivation letter.")}</span>
         </div>
-        <button className="button button-light" onClick={onOpenStudio} type="button">
-          {t("Open document studio")}<ArrowRight size={15} />
+        <button className="button button-light" disabled={studioBusy} onClick={onOpenStudio} type="button">
+          {t("Analyze an offer")}<ArrowRight size={15} />
         </button>
       </section>
     </div>
@@ -3365,6 +3260,7 @@ function ExperienceCard({
   onRemove: () => void;
 }) {
   const { t, locale } = usePreferences();
+  const [expanded, setExpanded] = useState(false);
   return (
     <article className="record-card">
       <div className="record-symbol experience-symbol"><BriefcaseBusiness size={18} /></div>
@@ -3374,13 +3270,14 @@ function ExperienceCard({
             <h3>{item.role || t("Untitled role")}</h3>
             <div className="record-subtitle">{[item.company, item.location].filter(Boolean).join(" · ") || t("Add a company or location")}</div>
           </div>
-          <RecordActions label={item.role || "experience"} onEdit={onEdit} onRemove={onRemove} />
+          <RecordActions label={item.role || t("experience")} onEdit={onEdit} onRemove={onRemove} />
         </div>
         {(item.startDate || item.endDate || item.current) && <div className="record-date">{humanDate(item.startDate, item.endDate, item.current, locale)}</div>}
-        {item.description && <p className="record-description">{item.description}</p>}
-        <RecordNotes notes={item.notes} />
+        {item.description && <p className={"record-description" + (expanded ? "" : " record-description-compact")}>{item.description}</p>}
+        {expanded && <RecordNotes notes={item.notes} />}
+        <button className="text-button experience-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} type="button">{t(expanded ? "Show less" : "Show experience details")}{!expanded && !!item.skills?.length && ` · ${item.skills.length} ${t("Skills")}`}</button>
         <button className="button experience-review-button small-button" onClick={onReview} type="button"><Sparkles size={14} /> {t("Review with AI")}</button>
-        {!!item.skills?.length && (
+        {expanded && !!item.skills?.length && (
           <div className="experience-skills">
             <span className="field-label">{t("Skills used in this experience")}</span>
             <ul>{item.skills.map((skill) => <li key={skill}>{skill}</li>)}</ul>
@@ -3410,7 +3307,7 @@ function EducationCard({
             <h3>{item.qualification || t("Untitled qualification")}</h3>
             <div className="record-subtitle">{[item.institution, item.location].filter(Boolean).join(" · ") || t("Add an institution or location")}</div>
           </div>
-          <RecordActions label={item.qualification || "education"} onEdit={onEdit} onRemove={onRemove} />
+          <RecordActions label={item.qualification || t("education")} onEdit={onEdit} onRemove={onRemove} />
         </div>
         {(item.startDate || item.endDate) && <div className="record-date">{humanDate(item.startDate, item.endDate, false, locale)}</div>}
         {item.details && <p className="record-description">{item.details}</p>}
@@ -3439,11 +3336,11 @@ function CredentialCard({
             <h3>{item.name || t("Untitled credential")}</h3>
             <div className="record-subtitle">{[item.type, item.issuer].filter(Boolean).join(" · ") || t("Add a type or issuer")}</div>
           </div>
-          <RecordActions label={item.name || "credential"} onEdit={onEdit} onRemove={onRemove} />
+          <RecordActions label={item.name || t("credential")} onEdit={onEdit} onRemove={onRemove} />
         </div>
         <div className="credential-meta">
-          {item.issueDate && <span>{t("Issued")}{item.issueDate}</span>}
-          {item.expiryDate && <span>{t("Expires")}{item.expiryDate}</span>}
+          {item.issueDate && <span>{t("Issued")}{" "}{item.issueDate}</span>}
+          {item.expiryDate && <span>{t("Expires")}{" "}{item.expiryDate}</span>}
           {item.credentialId && <span>ID {item.credentialId}</span>}
           {item.url && <a href={item.url} rel="noreferrer" target="_blank"><LinkIcon size={13} /> {t("Verify")}</a>}
         </div>
@@ -3633,6 +3530,11 @@ function CreateDocumentsView({
 
   return (
     <div className="view-stack studio">
+      <p className="visually-hidden" role="status" aria-atomic="true">{[
+        ...cvNotices.map(notice=>t("AI could not update the CV. Your existing document is kept.")+" "+t(notice.slice(3))),
+        ...letterNotices.map(notice=>t("AI could not update the letter. Your existing document is kept.")+" "+t(notice.slice(7))),
+        outdatedDocs.length?t(hasJobTarget ? "Your profile, the offer, your vision or the document language changed since these documents were generated." : "Your profile, your vision or the document language changed since these documents were generated."):"",
+      ].filter(Boolean).join(" ")}</p>
       {voiceVision && <VoiceExperienceDialog open settings={voice} profileSkills={[]} onClose={() => setVoiceVision(null)} recoveryOwner={recoveryOwner} recoveryTarget={{ application: recoveryApplication, field: voiceVision }} textEntry={{
         title: voiceVision === "cv" ? "Your vision for the CV (optional)" : "Your vision for the letter (optional)",
         maxLength: remainingVision,
@@ -3655,6 +3557,7 @@ function CreateDocumentsView({
             </div>
             <FormField label={t("Job offer")}>
               <textarea
+                maxLength={30000}
                 onChange={(event) => onJobOfferChange(event.target.value)}
                 placeholder={t("Paste the job description here. AI compares it with your profile and uses it to tailor your documents.")}
                 rows={10}
@@ -3668,7 +3571,7 @@ function CreateDocumentsView({
                 {analyzingMatch ? t("Analyzing with AI…") : jobMatch ? t("Analyze again") : t("Analyze the offer")}
               </button>
               <button className={"button " + (analyzed ? "button-primary" : "button-quiet")} onClick={() => onStepChange("documents")} type="button">
-                {t("Continue to documents")} <ArrowRight size={16} />
+                {t(analyzed ? "Adapt my documents to this offer" : "Continue to documents")} <ArrowRight size={16} />
               </button>
             </div>
             {analyzeHint && <p className="studio-hint">{analyzeHint}</p>}
@@ -3729,7 +3632,7 @@ function CreateDocumentsView({
                 <div className="doc-toggle-icon letter-toggle-icon"><Mail size={18} /></div>
                 <div>
                   <strong>{t("Motivation letter")}</strong>
-                  <small>{letterReady ? t("Written for this job and company, using only your profile.") : t("Add a profile summary or experience")}</small>
+                  <small>{letterReady ? t(hasJobTarget ? "Written for this job and company, using only your profile." : "Write a general cover letter from your profile and instructions, without a job offer.") : t("Add a profile summary or experience")}</small>
                 </div>
                 <Switch checked={includeLetter} onCheckedChange={onIncludeLetterChange} aria-label={t("Include motivation letter")} />
               </div>
@@ -3752,13 +3655,13 @@ function CreateDocumentsView({
           {selectedDocs.length > 0 && <div className="studio-preparation-options">
             {/* The documents' own language: the interface can stay in French for an English letter. */}
             <label className="form-field"><span>{t("Document language")}</span><DocumentLanguageSelect value={documentLanguage} onChange={onDocumentLanguageChange} /><small className="field-help">{t(documentLanguage === locale ? "Same as the interface." : "Different from the interface, which stays unchanged.")}</small></label>
-            {includeCv && <>
+            {includeCv && <details className="studio-presentation-options"><summary>{t("Document presentation")}</summary><div className="studio-preparation-options">
               <label className="form-field"><span>{t("Theme")}</span><select value={theme} onChange={e => onThemeChange(e.target.value)}>{[["cobalt","Cobalt & ink"],["ocean","Deep ocean"],["plum","Plum & slate"],["forest","Forest"],["mono","Monochrome"]].map(([value,label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
               <label className="form-field"><span>{t("Structure")}</span><select value={structure} onChange={e => onStructureChange(e.target.value)}><option value="single">{t("Single column")}</option><option value="sidebar">{t("Profile sidebar")}</option></select></label>
               <label className="form-field"><span>{t("Experience order")}</span><select value={cvOrder} onChange={e => onCvOrderChange(e.target.value as "recent" | "relevance")}><option value="recent">{t("Most recent first")}</option><option value="relevance">{t("Most relevant first")}</option></select></label>
-            </>}
+            </div></details>}
           </div>}
-          <div className="studio-actions">
+          <div className="studio-actions studio-generate-actions">
             <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
               {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
               {busy ? t("Generating with AI…") : t("Generate")}
@@ -3768,7 +3671,7 @@ function CreateDocumentsView({
                 {t("See my documents")} <ArrowRight size={16} />
               </button>
             )}
-            <button className="button button-quiet" onClick={() => onStepChange("offer")} type="button">← {t("Back to the offer")}</button>
+            {hasJobTarget && <button className="button button-quiet" onClick={() => onStepChange("offer")} type="button">← {t("Back to the offer")}</button>}
           </div>
         </section>
       )}
@@ -3776,27 +3679,29 @@ function CreateDocumentsView({
       {step === "review" && (
         <section className="panel studio-review">
           {outdatedDocs.length > 0 && (
-            <div className="studio-stale" role="status">
+            <div className="studio-stale">
               <RotateCcw size={15} />
-              <span>{t("Your profile, the offer, your vision or the document language changed since these documents were generated.")}</span>
+              <span>{t(hasJobTarget ? "Your profile, the offer, your vision or the document language changed since these documents were generated." : "Your profile, your vision or the document language changed since these documents were generated.")}</span>
               <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}</button>
             </div>
           )}
+          <div>
           {cvNotices.map((notice) => (
             <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
-              {t("AI could not tailor the CV, so the general CV is shown.")} {t(notice.slice(3))}
+              {t("AI could not update the CV. Your existing document is kept.")} {t(notice.slice(3))}
             </GenerationNotice>
           ))}
           {letterNotices.map((notice) => (
             <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
-              {t("AI could not write the letter, so a basic template was prepared instead.")} {t(notice.slice(7))}
+              {t("AI could not update the letter. Your existing document is kept.")} {t(notice.slice(7))}
             </GenerationNotice>
           ))}
 
+          </div>
           {!hasJobTarget && (
             <div className="studio-general-hint" role="note">
               <FileText size={15} aria-hidden="true" />
-              <span>{t("General CV, built from your profile, without a job offer. To tailor it to an offer, add the offer first.")}</span>
+              <span>{t(outputTab === "letter" ? "This cover letter is based on your profile, without a job offer. You can add an offer to tailor it." : "This CV is based on your profile, without a job offer. You can add an offer to tailor it.")}</span>
               <button className="button button-outline small-button" onClick={() => onStepChange("offer")} type="button">{t("Add a job offer")}</button>
             </div>
           )}
@@ -3807,7 +3712,7 @@ function CreateDocumentsView({
                 <TabsTrigger value="letter"><Mail size={15} /> {t("Letter")}</TabsTrigger>
               </TabsList>
               <div className="studio-toolbar-actions">
-                {outputTab === "cv" && <span className="studio-badge">{hasJobTarget && tailoredCv ? t("Tailored by AI") : t("General CV")}</span>}
+                {outputTab === "cv" && <span className="studio-badge">{tailoredCv ? t("Personalized CV") : t("General CV")}</span>}
                 {/* Shown when the documents are not in the interface language, so the difference is never a surprise. */}
                 {documentLanguage !== locale && <span className="studio-badge studio-language-badge">{t("Document language: ")}<span lang={documentLanguage}>{DOCUMENT_LANGUAGE_NAMES[documentLanguage]}</span></span>}
                 <Popover>
@@ -3867,8 +3772,8 @@ function CreateDocumentsView({
                     )}
                   </PopoverContent>
                 </Popover>
-                {outputTab === "cv" && tailoredCv && (
-                  <button className="button button-outline small-button" onClick={() => setEditorOpen(true)} type="button"><Pencil size={15} /> {t("Edit")}</button>
+                {outputTab === "cv" && (
+                  <button className="button button-outline small-button" disabled={busy} onClick={() => { if (!tailoredCv) onTailoredCvChange({ title: profile.title, summary: profile.summary, experiences: workspace.experiences.map(({ id, description }) => ({ id, description })), skills: workspace.skills.map(skill => skill.name), experienceOrder: cvOrder }); setEditorOpen(true); }} type="button"><Pencil size={15} /> {t("Choose content and edit")}</button>
                 )}
                 {outputTab === "cv" ? (
                   hasJobTarget && cvReady && (
@@ -3886,7 +3791,7 @@ function CreateDocumentsView({
                 <button className="button button-outline small-button" disabled={busy || (!cvReady && !letterExportable)} onClick={onShare} type="button"><LinkIcon size={15} /> {t("Share documents")}</button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button className="button button-primary small-button" disabled={busy} type="button"><ArrowDownToLine size={15} /> {t("Export PDF")}</button>
+                    <button className="button button-primary small-button" disabled={busy} type="button"><ArrowDownToLine size={15} /> {t("Check and export PDF")}</button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
                     <DropdownMenuItem disabled={!cvReady} onSelect={() => onPrint("cv")}><FileText size={15} /> {t("CV")}</DropdownMenuItem>
@@ -3907,7 +3812,7 @@ function CreateDocumentsView({
                 </div>
               )}
               <div className="document-preview-scroll">
-                <ResumeDocument
+                <ResumeDocument showGuidance
                   profile={profile}
                   experiences={workspace.experiences}
                   education={workspace.education}
@@ -3955,7 +3860,7 @@ function CreateDocumentsView({
       <Sheet open={editorOpen && Boolean(tailoredCv)} onOpenChange={setEditorOpen}>
         <SheetContent className="tailored-sheet w-full sm:max-w-2xl" showCloseButton={false} side="right">
           <SheetHeader>
-            <SheetTitle>{t("Edit the tailored CV")}</SheetTitle>
+            <SheetTitle>{t("Edit this CV")}</SheetTitle>
             <SheetDescription>{t("Changes appear in the preview right away.")}</SheetDescription>
           </SheetHeader>
           <div className="tailored-sheet-body">
@@ -3964,7 +3869,7 @@ function CreateDocumentsView({
             )}
           </div>
           <SheetFooter className="tailored-sheet-footer">
-            <button className="button button-quiet" onClick={() => { onTailoredCvChange(null); setEditorOpen(false); }} type="button">{t("Use general CV")}</button>
+            <button className="button button-quiet" onClick={() => { if(!window.confirm(t("Replace this edited CV with the general CV? Your current wording and selection will be removed from this document.")))return; onTailoredCvChange(null); setEditorOpen(false); }} type="button">{t("Use general CV")}</button>
             <button className="button button-primary" onClick={() => setEditorOpen(false)} type="button">{t("Done")}</button>
           </SheetFooter>
         </SheetContent>
@@ -4025,6 +3930,7 @@ function buildOfferLines(entries: HistorySummary[], applications: ApplicationSum
 }
 
 function HistoryView({
+  initialAnalyzedOnly = false,
   trackers,
   onTrack,
   trackingBusy,
@@ -4038,6 +3944,7 @@ function HistoryView({
   onRename,
   onNameWithAI,
 }: {
+  initialAnalyzedOnly?: boolean;
   entries: HistorySummary[];
   trackers: Record<string, Tracker>;
   onTrack: (id: string) => void;
@@ -4054,7 +3961,7 @@ function HistoryView({
 }) {
   const { t, locale } = usePreferences();
   // Optional filters: show only offers that have all the selected results.
-  const [required, setRequired] = useState<HistoryKind[]>([]);
+  const [required, setRequired] = useState<HistoryKind[]>(initialAnalyzedOnly?["match_report"]:[]);
   const [query, setQuery] = useState("");
   // Inline rename of one line.
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(null);
@@ -4338,7 +4245,7 @@ function StudioHeader({
   const isSaved = applications.some((item) => item.id === currentId);
   const others = applications.filter((item) => item.id !== currentId);
   const label = (item: ApplicationSummary) => {
-    const title = applicationLabel(item) || t(hasJobTarget(item) ? "Untitled application" : "General CV");
+    const title = applicationLabel(item) || t(hasJobTarget(item) ? "Untitled application" : "Documents without an offer");
     const date = item.updatedAt ? new Date(item.updatedAt).toLocaleDateString(locale === "fr" ? "fr-FR" : "en-GB") : "";
     return date ? `${title} · ${date}` : title;
   };
@@ -4355,7 +4262,7 @@ function StudioHeader({
           <input
             maxLength={MAX_APPLICATION_NAME}
             onChange={(event) => onNameChange(event.target.value)}
-            placeholder={fallbackName || t(general ? "General CV" : "Untitled application")}
+            placeholder={fallbackName || t(general ? "Documents without an offer" : "Untitled application")}
             value={name}
           />
         </label>
@@ -4371,7 +4278,7 @@ function StudioHeader({
         </button>}
         <div className="studio-header-menus">
           <button className="button button-outline small-button studio-new" disabled={busy} onClick={onNew} type="button">
-            <Plus size={15} /> {t(general ? "Create a general CV" : "New application")}
+            <Plus size={15} /> {t(general ? "Create documents" : "New application")}
           </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
@@ -4538,7 +4445,7 @@ function JobMatchReport({
         </div>
       </header>
       {outdated && (
-        <div className="generation-notice" role="status">
+        <div className="generation-notice">
           <RotateCcw size={15} />
           <span>{t("Your profile or the offer changed. Analyze again for an up-to-date report.")}</span>
         </div>
@@ -4589,7 +4496,7 @@ function JobMatchReport({
 function GenerationNotice({ children, onDismiss }: { children: ReactNode; onDismiss: () => void }) {
   const { t } = usePreferences();
   return (
-    <div className="generation-notice" role="status">
+    <div className="generation-notice">
       <CircleHelp size={15} />
       <span>{children}</span>
       <button aria-label={t("Dismiss")} className="mini-icon-button" onClick={onDismiss} type="button"><X size={14} /></button>
@@ -4612,6 +4519,7 @@ function TailoredCvEditor({
   onChange: (value: TailoredCv) => void;
 }) {
   const { t, locale } = usePreferences();
+  const [skillSearch, setSkillSearch] = useState("");
   const byId = new Map(experiences.map((item) => [item.id, item]));
   const order = value.experienceOrder ?? "relevance";
   // By date, the list is shown sorted; the saved order (AI + manual moves) is kept for "most relevant first".
@@ -4642,6 +4550,20 @@ function TailoredCvEditor({
   return (
     <div className="tailored-editor">
       <div className="tailored-editor-body">
+        {skills.length > 0 && (
+          <div className="tailored-group" role="group" aria-label={t("Skills shown on this CV")}>
+            <strong>{t("Skills shown on this CV")} · {value.skills.length}/{skills.length}</strong>
+            <p className="field-help">{t("Select the skills relevant to this document. Your profile stays unchanged.")}</p>
+            <input type="search" aria-label={t("Search skills")} placeholder={t("Search skills")} value={skillSearch} onChange={event => setSkillSearch(event.target.value)} />
+            <div className="tailored-skills">
+              {skills.filter(skill => skill.name.toLocaleLowerCase().includes(skillSearch.trim().toLocaleLowerCase())).map((skill) => (
+                <button aria-pressed={selectedSkills.has(skill.name.toLocaleLowerCase())} key={skill.id} onClick={() => toggleSkill(skill.name)} type="button">
+                  {skill.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <FormField label={t("Professional title")}>
           <input onChange={(event) => onChange({ ...value, title: event.target.value })} value={value.title} />
         </FormField>
@@ -4697,18 +4619,7 @@ function TailoredCvEditor({
             </div>
           )}
         </div>
-        {skills.length > 0 && (
-          <div className="tailored-group" role="group" aria-label={t("Skills shown on this CV")}>
-            <strong>{t("Skills shown on this CV")}</strong>
-            <div className="tailored-skills">
-              {skills.map((skill) => (
-                <button aria-pressed={selectedSkills.has(skill.name.toLocaleLowerCase())} key={skill.id} onClick={() => toggleSkill(skill.name)} type="button">
-                  {skill.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+
       </div>
     </div>
   );
@@ -4719,12 +4630,14 @@ function SettingsView({
   importedFileName,
   onExport,
   onClear,
+  clearDisabled,
   importsPanel,
 }: {
   saveStatus: string;
   importedFileName: string;
   onExport: () => void;
   onClear: () => void;
+  clearDisabled: boolean;
   importsPanel: ReactNode;
 }) {
   const { t } = usePreferences();
@@ -4757,8 +4670,9 @@ function SettingsView({
           <div className="settings-card-icon delete-icon"><X size={19} /></div>
           <div className="eyebrow">{t("RESET")}</div>
           <h2>{t("Clear this workspace")}</h2>
-          <p>{t("Permanently delete your career details, imported CV text, and applications from your account. Your sign-in stays active.")}</p>
-          <button className="button button-danger-outline" onClick={onClear} type="button">{t("Delete all saved data")}</button>
+          <p>{t("Permanently delete your career details, imported CV text, applications, calendar and sharing links from your account. Your sign-in stays active.")}</p>
+          <button className="button button-danger-outline" disabled={clearDisabled} onClick={onClear} type="button">{t("Delete all saved data")}</button>
+          {clearDisabled && <p role="status">{t("Wait for the current operation to finish before deleting your data.")}</p>}
         </section>
       </div>
     </div>

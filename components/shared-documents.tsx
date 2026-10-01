@@ -6,7 +6,7 @@ import type { SharedCv } from "@/lib/career/sharing";
 /** The public page and owner preview render exactly the same frozen documents, in the language they were published in. */
 export function SharedDocuments({ snapshot }: { snapshot: SharedCv }) {
   return <>
-    {snapshot.documentMode !== "letter" && <div className="print-page print-cv"><ResumeDocument {...snapshot}
+    {snapshot.documentMode !== "letter" && <div className="print-page print-cv"><ResumeDocument {...snapshot} formatDescriptions={false}
       credentials={snapshot.credentials.map((item) => ({ ...item, type: "", expiryDate: "", credentialId: "", url: "" }))}
       includeImportedText={false} importedText="" language={snapshot.locale} /></div>}
     {snapshot.documentMode !== "cv" && <div className={"print-page" + (snapshot.documentMode === "both" ? " print-letter-page" : "")}>

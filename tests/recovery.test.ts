@@ -5,8 +5,73 @@ import { applyCareerEntries, recoveredLabels, usableApplicationEntries, usableCa
 import { SaveQueue } from "../lib/save-queue.ts";
 import { emptyApplication } from "../lib/career/applications.ts";
 import { EMPTY_DATA, type CareerData } from "../lib/career/types.ts";
+import type { ApplicationOperation } from "../lib/career/recovered-work.ts";
+import type { SaveEntry, SaveResult } from "../lib/save-queue.ts";
+import { saveVoiceRecovery, suspendVoiceRecovery, resumeVoiceRecovery, type VoiceRecoveryRecord } from "../lib/voice/recovery.ts";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+test("sign-out blocks queued and late audio checkpoints before they access local storage", async () => {
+  // Node has no IndexedDB: touching it would reject this test.
+  const record: VoiceRecoveryRecord = { id: "audio", owner: "leaving-account", kind: "voice", updatedAt: Date.now(), data: {
+    transcript: "My work", originalTranscript: "", questions: [], proposal: null, chosen: [], keepTranscript: false, audio: null,
+  } };
+  const queued = saveVoiceRecovery(record);
+  suspendVoiceRecovery(record.owner);
+  await queued;
+  await saveVoiceRecovery(record);
+  resumeVoiceRecovery(record.owner);
+});
+
+test("history deletion waits for insertion and is recoverable immediately during an in-flight save", async () => {
+  const app = emptyApplication(id(80));
+  const event = { id: id(81), kind: "letter" as const, method: "ai" as const, text: "Letter" };
+  const rows = new Set<string>();
+  const calls: string[] = [];
+  let finish!: () => void;
+  const waiting = new Promise<void>(resolve => { finish = resolve; });
+  let journal: SaveEntry<ApplicationOperation>[] = [];
+  const queue = new SaveQueue<ApplicationOperation>(async operation => {
+    calls.push(operation.kind);
+    if (operation.kind === "history") { await waiting; rows.add(operation.entry.id); }
+    if (operation.kind === "delete_history") rows.delete(operation.id);
+    return { ok: true };
+  });
+  queue.setJournal(entries => { journal = entries; });
+  queue.save({ kind: "history", app, entry: event }, { key: "history:" + event.id });
+  queue.save({ kind: "delete_history", id: event.id }, { key: "history:" + event.id });
+  assert.deepEqual(calls, ["history"]);
+  const restored = usableApplicationEntries(JSON.parse(JSON.stringify(journal)));
+  assert.equal(restored.skipped, 0);
+  assert.deepEqual(restored.entries.map(entry => entry.changes.kind), ["history", "delete_history"]);
+  finish();
+  await queue.flush();
+  assert.deepEqual(calls, ["history", "delete_history"]);
+  assert.equal(rows.size, 0);
+  assert.equal(queue.status.state, "saved");
+});
+
+test("failed history deletion stays recoverable and retries before reporting saved", async () => {
+  let attempts = 0;
+  const queue = new SaveQueue<ApplicationOperation>(async (): Promise<SaveResult> => ++attempts === 1
+    ? { ok: false, error: "Offline", retryable: true } : { ok: true });
+  const operation: ApplicationOperation = { kind: "delete_history", id: id(82) };
+  queue.save(operation, { key: "history:" + operation.id });
+  await queue.flush();
+  assert.equal(queue.status.state, "error");
+  assert.deepEqual(queue.recoverable[0].changes, operation);
+  queue.retry();
+  await queue.flush();
+  assert.equal(attempts, 2);
+  assert.equal(queue.status.state, "saved");
+  assert.deepEqual(queue.recoverable, []);
+  assert.equal(usableApplicationEntries([{ changes: { kind: "delete_history", id: "invalid" } }]).skipped, 1);
+});
+
+test("malformed recovery labels do not prevent access to interrupted work", () => {
+  const entries = JSON.parse('[null, {}, {"meta":{"label":12}}, {"meta":{"label":"Experience"}}]');
+  assert.deepEqual(recoveredLabels(entries), { labels: ["Experience"], more: 0 });
+});
 
 class MemoryStorage {
   private items = new Map<string, string>();

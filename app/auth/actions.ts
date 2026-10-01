@@ -22,3 +22,11 @@ export async function signOut() {
   if (error) redirect("/login?error=signout");
   redirect("/login");
 }
+
+export async function recoverSession() {
+  if (getSupabaseConfig()) {
+    const supabase = await createClient();
+    await supabase.auth.signOut({ scope: "local" }).catch(() => undefined);
+  }
+  redirect("/login?error=session");
+}
