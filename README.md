@@ -1,12 +1,15 @@
 # Career Studio
 
-A portable Next.js application for building a career profile, importing CVs,
-and preparing CVs and motivation letters. This is the source handoff for
-continued development in Codex.
+A Next.js App Router platform for candidates, recruiters, and administrators:
+structured career profiles, honest AI job-fit analysis, tailored ATS CVs and
+motivation letters (PDF & Word `.docx`), interview preparation, application
+tracking, booking calendars, revocable public showcases, points & Stripe
+checkout, an admin console, and a companion browser extension (Edge, Chrome,
+Firefox).
 
-The application runs on the official **Next.js 16.3.4 App Router**, with React
-19.2.6 and TypeScript. Its development and production commands invoke `next`
-directly. No Vinext, Vite, Cloudflare adapter, or hosted editor is required.
+The application runs on **Next.js 16.3.4 App Router**, React 19.2.6, and
+TypeScript, deployed as a standalone container on **Google Cloud Run
+(`europe-west1`)** with **Supabase Auth & Postgres**.
 
 ## Run locally
 
@@ -42,13 +45,16 @@ PDF.js package. If lifecycle scripts were disabled during installation, run
 ```sh
 pnpm lint
 pnpm typecheck
+pnpm test
 pnpm build
 pnpm start
 ```
 
-`pnpm start` serves the production build. Standard Next.js deployment is
-possible on a compatible Node.js host; hosting configuration and deployment
-credentials are intentionally not included in the source archive.
+`pnpm test` runs `scripts/run-tests.mjs`, which discovers and executes all
+`*.test.ts` and `*.test.mjs` unit test suites under `tests/` (356 unit tests).
+`cloudbuild.yaml` runs `npm run lint`, `npm run typecheck`, and `npm test` in a
+pre-build verification step before building and pushing the production Docker
+image to Artifact Registry.
 
 ## Current functionality
 
@@ -83,32 +89,48 @@ credentials are intentionally not included in the source archive.
   of each imported CV, and every job application (offer, vision, tailored CV,
   letter, match report). Download the profile as JSON from Settings.
 
-## Current limits
+## Current limits & compliance
 
-This prototype includes Supabase Google authentication and database storage.
-It does not yet have cloud file storage (original CV files are not kept), OCR,
-backup restore, or full account deletion. A shared AI
-controller supports configurable providers and models; real-provider validation
-requires credentials. Without AI, CV extraction falls back to rules for
-headings and dates, and letters to an editable template. The job match report
-requires AI. Imported results, generated wording, and match reports need review. AI configuration currently
-uses server environment variables; an admin configuration screen and usage quotas
-are not implemented yet.
+- Original uploaded CV files are never stored; only extracted text is saved.
+  Image-only (scanned) PDFs are not processed by OCR yet.
+- JSON profile export and self-service account deletion (`/privacy/rights`) are
+  implemented; automated purge execution is gated behind
+  `ACCOUNT_PURGE_ENABLED=true`.
+- Admin management consoles (`/admin/*` and `/ai-routing`) manage AI budgets,
+  quotas, Gemini key failover, point packs, launch promos, site announcements,
+  support tickets, registration gating, and account access.
+- Remaining pre-launch GDPR checklist items (AI provider DPAs, retention
+  schedule sign-off) are tracked in [RGPD-A-COMPLETER.md](./RGPD-A-COMPLETER.md).
 
-## Database
+## Database & security boundaries
 
-Career data lives in the Supabase project's Postgres database. The schema is
-in `supabase/migrations/`; every table has Row Level Security so a user can
-only read and change their own rows, and anonymous access is revoked. The app
-uses only the publishable key and the signed-in user's session; no service-role
-key is needed. Browser `localStorage` is no longer used.
+Career data lives in Supabase Postgres (`supabase/migrations/`, 75 SQL
+migrations). Every user table enforces Row Level Security (RLS), and anonymous
+access is revoked. Multi-record changes and financial operations run inside
+transactional Postgres RPCs with optimistic concurrency checks.
 
-Apply the schema with the pinned Supabase CLI (no Docker needed):
+- **User-scoped requests** (profile, experiences, applications, history,
+  tracker, shared CV management) use the publishable key and the signed-in
+  user's Supabase session so RLS applies directly.
+- **Server-only `SUPABASE_SERVICE_ROLE_KEY` paths** are strictly confined to
+  server code and never exposed to the browser. They are used via
+  `lib/points/server.ts` (`pointsDb()`), `lib/email-notifications.ts`,
+  `app/api/showcase-audience/route.ts`, `app/auth/callback/route.ts`, and
+  `app/api/internal/purge-archives/route.ts` for points/Stripe fulfillment,
+  admin consoles, AI routing/budgeting, transactional emails, public showcase
+  analytics, account enrollment, and scheduled archive expiration. Every route
+  enforces explicit guards (`pointsSession()` + `.admin` for admin routes,
+  `accountAccess()` suspension checks, `checkOrigin()` on mutations, HMAC-SHA256
+  signatures for Stripe webhooks and audience tickets, or `timingSafeEqual`
+  bearer tokens for internal cron jobs).
+
+Apply schema changes with the pinned Supabase CLI (using an authorized project
+owner account):
 
 ```sh
 pnpm db:login      # opens the browser to authorize the CLI
 pnpm db:link       # links project qkdefxsbthsqqoqkwoln; asks for the database password
-pnpm db:push:dry   # shows the migrations that would run
+pnpm db:push:dry   # shows pending migrations
 pnpm db:push       # applies them
 ```
 
@@ -157,10 +179,13 @@ The broader reusable UI component catalog is included for further development.
 
 ## Verification
 
-The official Next.js production build, TypeScript check, and ESLint check pass.
-A production-server HTTP check verified the home page, its JavaScript and CSS
-assets, the PDF worker, and the favicon. Browser interaction and printed-page
-layout were not re-tested during this framework migration.
+- `pnpm lint`: passes with 0 errors.
+- `pnpm typecheck`: `next typegen && tsc --noEmit` passes with 0 errors.
+- `pnpm test`: all 356 unit tests across `tests/*.test.{ts,mjs}` pass.
+- `tests/*.integration.sql`: 33 SQL integration test files cover RLS, RPCs,
+  points, deletion, recruiter, and support flows.
+- Cloud Build (`cloudbuild.yaml`) runs `lint`, `typecheck`, and `test` before
+  building the standalone Docker image for Cloud Run.
 
 ## Third-party notices
 

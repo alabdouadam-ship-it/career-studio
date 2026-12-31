@@ -33,7 +33,10 @@ Use project qkdefxsbthsqqoqkwoln.
    - Site URL: http://localhost:3000
    - Redirect URLs: http://localhost:3000/auth/callback
 4. Copy the project URL and publishable API key from the Connect dialog or API
-   settings. No service-role key is needed for this login integration.
+   settings. For full server-side features (role enrollment in `/auth/callback`,
+   points/Stripe fulfillment, admin consoles, and transactional emails), also
+   configure `SUPABASE_SERVICE_ROLE_KEY` strictly on the server (for example in
+   Google Secret Manager on Cloud Run — never in client code).
 
 Google redirects to Supabase's /auth/v1/callback; Supabase then redirects to
 the application's /auth/callback. These are different URLs.
@@ -64,27 +67,24 @@ first name. Pictures are accepted only from https *.googleusercontent.com
 
 ## Production
 
-Once a domain is chosen, configure its HTTPS origin in Google, set the
-Supabase Site URL to that origin, and allow its exact /auth/callback URL.
-Set the deployment's SITE_URL and both NEXT_PUBLIC_SUPABASE_* values before
-building. The hosted Supabase callback in Google remains the same unless you
-configure a custom Supabase auth domain. Complete Google's audience/publishing
-and branding requirements before opening registration to the public.
+Production runs at `https://careerstudio.botsify.app` on Google Cloud Run
+(`europe-west1`). Configure its HTTPS origin in Google, set the Supabase Site
+URL to `https://careerstudio.botsify.app`, and allow
+`https://careerstudio.botsify.app/auth/callback`. Set `SITE_URL` and both
+`NEXT_PUBLIC_SUPABASE_*` values before building, and mount
+`SUPABASE_SERVICE_ROLE_KEY` via Secret Manager at runtime.
 
 ## Verification
 
-Without configuration, / redirects to /login and the Google button is disabled.
-After configuration, test a new account, returning account, canceling Google
-consent, refreshing the workspace, signing out, and switching accounts.
-Check that a signed-out request to / redirects to /login.
+Without configuration, `/` redirects to `/login` and the Google button is
+disabled. After configuration, test a new account, returning account, canceling
+Google consent, refreshing the workspace, signing out, and switching accounts.
+Check that a signed-out request to `/` redirects to `/login`.
 
-Career data is still browser-local, now keyed by authenticated user ID. This
-is not database persistence or a security boundary against someone with access
-to the browser profile. The old unscoped local-storage record is preserved but
-not automatically assigned to a Google account. Restore an existing JSON backup
-through Settings & privacy to populate the appropriate account.
-
-Cloud career-data persistence, roles, and row-level security are future work.
+All career data, applications, roles (`candidate` / `recruiter`), points, and
+sharing settings persist in Supabase Postgres under Row Level Security (RLS).
+Account role enrollment and private-signup checks run server-side in
+`app/auth/callback/route.ts`.
 
 References:
 - https://supabase.com/docs/guides/auth/social-login/auth-google

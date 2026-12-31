@@ -58,7 +58,7 @@ export async function notifyProfileContactMessage(args: {
     if (!db) return;
 
     let ownerId: string | null = null;
-    const dir = await db.from("member_directory").select("user_id").eq("token", args.token).maybeSingle();
+    const dir = await db.from("member_directory").select("user_id").eq("share_token", args.token).maybeSingle();
     if (!dir.error && dir.data?.user_id) {
       ownerId = String(dir.data.user_id);
     } else {
