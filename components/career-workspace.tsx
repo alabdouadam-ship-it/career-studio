@@ -152,7 +152,10 @@ import {
   classifyRemoteSync,
   decidePreExportAction,
   isSelfWorkspaceMessage,
+  shouldOpenExportDialog,
   shouldSkipAutosave,
+  summarizeApplicationConflictDiff,
+  type TextDiffSegment,
 } from "@/lib/career/sync-policy";
 import {
   deleteApplication,
@@ -1006,7 +1009,7 @@ export default function CareerWorkspace({
 
   const [historyAnalyzedOnly,setHistoryAnalyzedOnly]=useState(false);
   const [printMode, setPrintMode] = useState<PrintMode>("both");
-  const [exportCheck, setExportCheck] = useState<{ mode: PrintMode; format: "pdf" | "word"; checking: boolean; warnings: ExportWarning[]; onConfirmWord?: () => Promise<void> } | null>(null);
+  const [exportCheck, setExportCheck] = useState<{ mode: PrintMode; format: "pdf" | "word"; checking: boolean; warnings: ExportWarning[]; unsavedLocalExport?: string; onConfirmWord?: () => Promise<void> } | null>(null);
   const exportBusy = useRef(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -2086,7 +2089,7 @@ export default function CareerWorkspace({
     showApplication(remoteConflict.app, false, remoteConflict.updatedAt);
   }
 
-  async function refreshBeforeExport(): Promise<{ app: Application; refreshed: boolean; blocked?: boolean }> {
+  async function refreshBeforeExport(): Promise<{ app: Application; refreshed: boolean; blocked?: boolean; localSaveFailed?: boolean; saveError?: string }> {
     const isDirtyOrBusy =
       applicationSync.state !== "saved" ||
       applicationJson !== lastSavedJsonRef.current ||
@@ -2131,8 +2134,16 @@ export default function CareerWorkspace({
             });
             return { app: appToSave, refreshed: false, blocked: true };
           }
+          return { app: appToSave, refreshed: false, localSaveFailed: true, saveError: res.error };
         }
         return { app: appToSave, refreshed: false };
+      } catch {
+        return {
+          app: appToSave,
+          refreshed: false,
+          localSaveFailed: true,
+          saveError: "Your application could not be saved. Please try again.",
+        };
       } finally {
         applicationSync.resume();
       }
@@ -2280,7 +2291,7 @@ export default function CareerWorkspace({
         setExportCheck(null);
         return;
       }
-      const { app: freshApp } = refreshRes;
+      const { app: freshApp, localSaveFailed, saveError } = refreshRes;
       const freshCvOutdated = freshApp.tailoredCv !== null && freshApp.tailoredCvKey !== cvKey && freshApp.tailoredCvKey !== legacyCvKey;
       const freshLetterOutdated = freshApp.letterGenerated && Boolean(freshApp.letterText) && freshApp.letterKey !== letterKey && freshApp.letterKey !== legacyLetterKey;
       const area = document.getElementById("print-area");
@@ -2290,7 +2301,13 @@ export default function CareerWorkspace({
         // The letter's recipient is checked against the selected offer and the other applications' companies.
         company: freshApp.company, otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company), employers: workspace.experiences.map((item) => item.company),
       });
-      setExportCheck({ mode, format: "pdf", checking: false, warnings });
+      setExportCheck({
+        mode,
+        format: "pdf",
+        checking: false,
+        warnings,
+        unsavedLocalExport: localSaveFailed ? t(saveError || "Your application could not be saved. Please try again.") : undefined,
+      });
     } finally { exportBusy.current = false; }
   }
 
@@ -2303,7 +2320,7 @@ export default function CareerWorkspace({
         setExportCheck(null);
         return;
       }
-      const { app: freshApp, refreshed } = refreshRes;
+      const { app: freshApp, refreshed, localSaveFailed, saveError } = refreshRes;
       const freshCvOutdated = freshApp.tailoredCv !== null && freshApp.tailoredCvKey !== cvKey && freshApp.tailoredCvKey !== legacyCvKey;
       const freshLetterOutdated = freshApp.letterGenerated && Boolean(freshApp.letterText) && freshApp.letterKey !== letterKey && freshApp.letterKey !== legacyLetterKey;
       const warnings = preExportWarnings({
@@ -2319,14 +2336,21 @@ export default function CareerWorkspace({
         otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company),
         employers: workspace.experiences.map((item) => item.company),
       });
-      if (warnings.length === 0) {
+      if (!shouldOpenExportDialog({ warningsCount: warnings.length, localSaveFailed: Boolean(localSaveFailed) })) {
         if (refreshed) {
           await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
         }
         await executeDownload();
         return;
       }
-      setExportCheck({ mode, format: "word", checking: false, warnings, onConfirmWord: executeDownload });
+      setExportCheck({
+        mode,
+        format: "word",
+        checking: false,
+        warnings,
+        unsavedLocalExport: localSaveFailed ? t(saveError || "Your application could not be saved. Please try again.") : undefined,
+        onConfirmWord: executeDownload,
+      });
     } finally { exportBusy.current = false; }
   }
 
@@ -2797,73 +2821,292 @@ export default function CareerWorkspace({
                 </div>
               </div>
             )}
-            {remoteConflict && (
-              <div className="workspace-recovery-notice" role="alert" ref={conflictBannerRef} tabIndex={-1}>
-                <p>
-                  <strong>
-                    {remoteConflict.thirdEditArrived
-                      ? (locale === "fr"
-                        ? "Une nouvelle modification a encore été enregistrée depuis un autre onglet."
-                        : "Another newer edit was saved in another tab.")
-                      : (locale === "fr"
-                        ? "Une version plus récente de ce dossier a été enregistrée dans un autre onglet."
-                        : "A newer version of this dossier was saved in another tab.")}
-                  </strong>
-                </p>
-                <p>
-                  {locale === "fr"
-                    ? "Vos modifications locales ne sont pas encore enregistrées sur le serveur. Choisissez la version à conserver avant d’exporter."
-                    : "Your local edits are not saved on the server yet. Choose which version to keep before exporting."}
-                </p>
-                {conflictError && <p className="inline-error" role="alert">{conflictError}</p>}
-                <details style={{ margin: "6px 0 10px" }}>
-                  <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
-                    {locale === "fr" ? "Comparer les deux versions" : "Compare both versions"}
-                  </summary>
-                  <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", marginTop: 8 }}>
-                    <div style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)" }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-                        {locale === "fr" ? "Votre version locale" : "Your local version"}
-                        {` · ${letterDraft.length} ${locale === "fr" ? "car." : "chars"}`}
-                        {tailoredCv ? ` · ${tailoredCv.skills.length} ${locale === "fr" ? "compétences" : "skills"}` : ""}
-                      </div>
-                      <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, maxHeight: 160, overflow: "auto" }}>
-                        {letterDraft || (locale === "fr" ? "(Aucune lettre)" : "(No letter)")}
-                      </pre>
+            {remoteConflict && (() => {
+              const conflictDiff = summarizeApplicationConflictDiff(currentApplication, remoteConflict.app);
+              const fr = locale === "fr";
+              const hasSkillDiff =
+                conflictDiff.skills.onlyInLocal.length > 0 ||
+                conflictDiff.skills.onlyInRemote.length > 0 ||
+                conflictDiff.skills.orderChanged;
+              const hasCvContentDiff =
+                Boolean(conflictDiff.cv.presenceChanged) ||
+                Boolean(conflictDiff.cv.titleDiff) ||
+                Boolean(conflictDiff.cv.summaryDiff) ||
+                Boolean(conflictDiff.cv.orderDiff) ||
+                conflictDiff.cv.experienceDiffs.length > 0 ||
+                conflictDiff.cv.presentationChanged;
+              let firstDiffAssigned = false;
+              const takeFirstDiffAttr = () => {
+                if (firstDiffAssigned) return {};
+                firstDiffAssigned = true;
+                return { "data-conflict-first-diff": "true" as const };
+              };
+              const renderExcerpt = (segment: TextDiffSegment, tone: "local" | "remote") => (
+                <>
+                  {segment.hasMoreBefore && <span style={{ opacity: 0.6 }}>…</span>}
+                  {segment.prefix}
+                  <mark
+                    style={{
+                      background: tone === "local" ? "#dbeafe" : "#fef3c7",
+                      color: "inherit",
+                      padding: "0 3px",
+                      borderRadius: 3,
+                      fontWeight: 600,
+                    }}
+                  >
+                    {segment.changed || (fr ? "(supprimé)" : "(removed)")}
+                  </mark>
+                  {segment.suffix}
+                  {segment.hasMoreAfter && <span style={{ opacity: 0.6 }}>…</span>}
+                </>
+              );
+              const fieldLabel = (field: (typeof conflictDiff.otherFields)[number]) => {
+                const labels: Record<(typeof conflictDiff.otherFields)[number], [string, string]> = {
+                  name: ["Nom du dossier", "Dossier name"],
+                  jobTitle: ["Intitulé du poste", "Job title"],
+                  company: ["Entreprise", "Company"],
+                  jobOffer: ["Texte de l’offre", "Job offer text"],
+                  cvInstructions: ["Vision pour le CV", "CV vision"],
+                  letterInstructions: ["Vision pour la lettre", "Letter vision"],
+                  includeCv: ["Option CV", "CV selection"],
+                  includeLetter: ["Option lettre", "Letter selection"],
+                };
+                return fr ? labels[field][0] : labels[field][1];
+              };
+              return (
+                <div className="workspace-recovery-notice" role="alert" ref={conflictBannerRef} tabIndex={-1}>
+                  <p>
+                    <strong>
+                      {remoteConflict.thirdEditArrived
+                        ? (fr
+                          ? "Une nouvelle modification a encore été enregistrée depuis un autre onglet."
+                          : "Another newer edit was saved in another tab.")
+                        : (fr
+                          ? "Une version plus récente de ce dossier a été enregistrée dans un autre onglet."
+                          : "A newer version of this dossier was saved in another tab.")}
+                    </strong>
+                  </p>
+                  <p>
+                    {fr
+                      ? "Vos modifications locales ne sont pas encore enregistrées sur le serveur. Choisissez la version à conserver avant d’exporter."
+                      : "Your local edits are not saved on the server yet. Choose which version to keep before exporting."}
+                  </p>
+                  {conflictError && <p className="inline-error" role="alert">{conflictError}</p>}
+                  <details
+                    open
+                    style={{ margin: "6px 0 10px" }}
+                    onToggle={(event) => {
+                      if (event.currentTarget.open) {
+                        event.currentTarget
+                          .querySelector<HTMLElement>('[data-conflict-first-diff="true"]')
+                          ?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+                      }
+                    }}
+                  >
+                    <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
+                      {fr ? "Comparer les deux versions" : "Compare both versions"}
+                    </summary>
+                    <div style={{ display: "grid", gap: 10, marginTop: 8 }}>
+                      {hasSkillDiff && (
+                        <div
+                          {...takeFirstDiffAttr()}
+                          style={{ padding: 10, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)" }}
+                        >
+                          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+                            {fr
+                              ? `Compétences du CV (locale : ${conflictDiff.skills.localCount} · enregistrée : ${conflictDiff.skills.remoteCount})`
+                              : `CV skills (local: ${conflictDiff.skills.localCount} · saved: ${conflictDiff.skills.remoteCount})`}
+                          </div>
+                          {conflictDiff.skills.onlyInLocal.length > 0 && (
+                            <div style={{ marginBottom: 6 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                                {fr ? "Présentes uniquement dans votre version locale :" : "Only in your local version:"}
+                              </div>
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                {conflictDiff.skills.onlyInLocal.map((skill) => (
+                                  <span
+                                    key={"local-" + skill}
+                                    style={{ fontSize: 12, padding: "2px 8px", borderRadius: 999, background: "#dbeafe", color: "#1e3a8a", fontWeight: 600 }}
+                                  >
+                                    + {skill}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {conflictDiff.skills.onlyInRemote.length > 0 && (
+                            <div style={{ marginBottom: 4 }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                                {fr ? "Présentes uniquement dans la version enregistrée :" : "Only in the saved version:"}
+                              </div>
+                              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                                {conflictDiff.skills.onlyInRemote.map((skill) => (
+                                  <span
+                                    key={"remote-" + skill}
+                                    style={{ fontSize: 12, padding: "2px 8px", borderRadius: 999, background: "#fef3c7", color: "#92400e", fontWeight: 600 }}
+                                  >
+                                    + {skill}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                          {conflictDiff.skills.orderChanged && (
+                            <div style={{ fontSize: 12 }}>
+                              {fr ? "Les mêmes compétences sont sélectionnées, mais dans un ordre différent." : "The same skills are selected, but in a different order."}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {hasCvContentDiff && (
+                        <div
+                          {...takeFirstDiffAttr()}
+                          style={{ padding: 10, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)", display: "grid", gap: 8 }}
+                        >
+                          <div style={{ fontSize: 12, fontWeight: 700 }}>
+                            {fr ? "Différences dans le CV" : "CV differences"}
+                          </div>
+                          {conflictDiff.cv.presenceChanged && (
+                            <div style={{ fontSize: 12 }}>
+                              {conflictDiff.cv.presenceChanged === "local_only"
+                                ? (fr ? "CV personnalisé présent uniquement dans votre version locale." : "Tailored CV exists only in your local version.")
+                                : (fr ? "CV personnalisé présent uniquement dans la version enregistrée." : "Tailored CV exists only in the saved version.")}
+                            </div>
+                          )}
+                          {conflictDiff.cv.titleDiff && (
+                            <div style={{ fontSize: 12 }}>
+                              <strong>{fr ? "Titre du CV :" : "CV title:"}</strong>{" "}
+                              <mark style={{ background: "#dbeafe", padding: "0 3px", borderRadius: 3 }}>{conflictDiff.cv.titleDiff.local || "—"}</mark>
+                              {" / "}
+                              <mark style={{ background: "#fef3c7", padding: "0 3px", borderRadius: 3 }}>{conflictDiff.cv.titleDiff.remote || "—"}</mark>
+                            </div>
+                          )}
+                          {conflictDiff.cv.summaryDiff && (
+                            <div style={{ display: "grid", gap: 6, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", fontSize: 12 }}>
+                              <div>
+                                <div style={{ fontWeight: 600, marginBottom: 2 }}>{fr ? "Résumé (local)" : "Summary (local)"}</div>
+                                <div style={{ whiteSpace: "pre-wrap" }}>{renderExcerpt(conflictDiff.cv.summaryDiff.local, "local")}</div>
+                              </div>
+                              <div>
+                                <div style={{ fontWeight: 600, marginBottom: 2 }}>{fr ? "Résumé (enregistré)" : "Summary (saved)"}</div>
+                                <div style={{ whiteSpace: "pre-wrap" }}>{renderExcerpt(conflictDiff.cv.summaryDiff.remote, "remote")}</div>
+                              </div>
+                            </div>
+                          )}
+                          {conflictDiff.cv.experienceDiffs.map((expDiff) => {
+                            const expMeta = workspace.experiences.find((item) => item.id === expDiff.id);
+                            const expTitle = expMeta
+                              ? [expMeta.role, expMeta.company].filter(Boolean).join(" — ")
+                              : (fr ? "Expérience modifiée" : "Changed experience");
+                            return (
+                              <div key={expDiff.id} style={{ borderTop: "1px solid var(--border)", paddingTop: 6 }}>
+                                <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>{expTitle}</div>
+                                <div style={{ display: "grid", gap: 6, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", fontSize: 12 }}>
+                                  <div>
+                                    <div style={{ fontWeight: 600, marginBottom: 2 }}>{fr ? "Version locale" : "Local version"}</div>
+                                    <div style={{ whiteSpace: "pre-wrap" }}>{renderExcerpt(expDiff.local, "local")}</div>
+                                  </div>
+                                  <div>
+                                    <div style={{ fontWeight: 600, marginBottom: 2 }}>{fr ? "Version enregistrée" : "Saved version"}</div>
+                                    <div style={{ whiteSpace: "pre-wrap" }}>{renderExcerpt(expDiff.remote, "remote")}</div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                          {conflictDiff.cv.orderDiff && (
+                            <div style={{ fontSize: 12 }}>
+                              {fr
+                                ? `Ordre des expériences : local (${conflictDiff.cv.orderDiff.local}) · enregistré (${conflictDiff.cv.orderDiff.remote})`
+                                : `Experience order: local (${conflictDiff.cv.orderDiff.local}) · saved (${conflictDiff.cv.orderDiff.remote})`}
+                            </div>
+                          )}
+                          {conflictDiff.cv.presentationChanged && (
+                            <div style={{ fontSize: 12 }}>
+                              {fr ? "Présentation / mise en page ou langue du document modifiée." : "Document presentation, layout, or language changed."}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {conflictDiff.letter.changed && conflictDiff.letter.localExcerpt && conflictDiff.letter.remoteExcerpt && (
+                        <div
+                          {...takeFirstDiffAttr()}
+                          style={{ padding: 10, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)" }}
+                        >
+                          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+                            {fr
+                              ? `Différence dans la lettre (position ${conflictDiff.letter.firstDiffIndex + 1} · locale : ${conflictDiff.letter.localLength} car. · enregistrée : ${conflictDiff.letter.remoteLength} car.)`
+                              : `Letter difference (pos. ${conflictDiff.letter.firstDiffIndex + 1} · local: ${conflictDiff.letter.localLength} chars · saved: ${conflictDiff.letter.remoteLength} chars)`}
+                          </div>
+                          <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))" }}>
+                            <div style={{ padding: 8, borderRadius: 6, border: "1px solid var(--border)" }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                                {fr ? "Votre version locale" : "Your local version"}
+                              </div>
+                              <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12 }}>
+                                {renderExcerpt(conflictDiff.letter.localExcerpt, "local")}
+                              </pre>
+                            </div>
+                            <div style={{ padding: 8, borderRadius: 6, border: "1px solid var(--border)" }}>
+                              <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                                {fr ? "Version enregistrée (autre onglet)" : "Saved version (other tab)"}
+                              </div>
+                              <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12 }}>
+                                {renderExcerpt(conflictDiff.letter.remoteExcerpt, "remote")}
+                              </pre>
+                            </div>
+                          </div>
+                          <details style={{ marginTop: 8 }}>
+                            <summary style={{ cursor: "pointer", fontSize: 12 }}>
+                              {fr ? "Voir les lettres complètes" : "View full letters"}
+                            </summary>
+                            <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", marginTop: 6 }}>
+                              <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, maxHeight: 160, overflow: "auto", padding: 6, border: "1px solid var(--border)", borderRadius: 6 }}>
+                                {letterDraft || (fr ? "(Aucune lettre)" : "(No letter)")}
+                              </pre>
+                              <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, maxHeight: 160, overflow: "auto", padding: 6, border: "1px solid var(--border)", borderRadius: 6 }}>
+                                {remoteConflict.app.letterText || (fr ? "(Aucune lettre)" : "(No letter)")}
+                              </pre>
+                            </div>
+                          </details>
+                        </div>
+                      )}
+
+                      {conflictDiff.otherFields.length > 0 && (
+                        <div
+                          {...takeFirstDiffAttr()}
+                          style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)", fontSize: 12 }}
+                        >
+                          <strong>{fr ? "Autres champs modifiés : " : "Other changed fields: "}</strong>
+                          {conflictDiff.otherFields.map(fieldLabel).join(" · ")}
+                        </div>
+                      )}
                     </div>
-                    <div style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)" }}>
-                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
-                        {locale === "fr" ? "Version enregistrée (autre onglet)" : "Saved version (other tab)"}
-                        {` · ${remoteConflict.app.letterText.length} ${locale === "fr" ? "car." : "chars"}`}
-                        {remoteConflict.app.tailoredCv ? ` · ${remoteConflict.app.tailoredCv.skills.length} ${locale === "fr" ? "compétences" : "skills"}` : ""}
-                      </div>
-                      <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, maxHeight: 160, overflow: "auto" }}>
-                        {remoteConflict.app.letterText || (locale === "fr" ? "(Aucune lettre)" : "(No letter)")}
-                      </pre>
-                    </div>
+                  </details>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                    <button
+                      type="button"
+                      className="button button-primary small-button"
+                      disabled={resolvingConflict}
+                      onClick={loadRemoteConflictVersion}
+                    >
+                      {fr ? "Charger la version enregistrée" : "Load saved version"}
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-outline small-button"
+                      disabled={resolvingConflict}
+                      onClick={() => void keepLocalConflictVersion()}
+                    >
+                      {resolvingConflict && <LoaderCircle size={14} className="spin" />}
+                      {fr ? "Garder mes modifications" : "Keep my edits"}
+                    </button>
                   </div>
-                </details>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                  <button
-                    type="button"
-                    className="button button-primary small-button"
-                    disabled={resolvingConflict}
-                    onClick={loadRemoteConflictVersion}
-                  >
-                    {locale === "fr" ? "Charger la version enregistrée" : "Load saved version"}
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-outline small-button"
-                    disabled={resolvingConflict}
-                    onClick={() => void keepLocalConflictVersion()}
-                  >
-                    {resolvingConflict && <LoaderCircle size={14} className="spin" />}
-                    {locale === "fr" ? "Garder mes modifications" : "Keep my edits"}
-                  </button>
                 </div>
-              </div>
-            )}
+              );
+            })()}
             <RecoveredWork items={recoveredItems} busy={recoveryBusy || switchingApplication || generating.length > 0 || analyzingMatch} onResume={(id) => void resumeRecovered(id)} onDiscard={(id) => void discardRecovered(id)} />
             <p className="recovered-work-notice" role="status" aria-atomic="true">{recoveryNotice}</p>
             {(sync.recoveryError || applicationSync.recoveryError) && syncState !== "saved" && (
@@ -3722,6 +3965,23 @@ export default function CareerWorkspace({
             <DialogDescription>{t("Review these suggestions, or export the document as it is.")}</DialogDescription>
           </DialogHeader>
           {exportCheck?.checking ? <p role="status">{t("Checking document length…")}</p> : <>
+            {exportCheck?.unsavedLocalExport && (
+              <div className="inline-error" role="alert" style={{ marginBottom: 12 }}>
+                <p style={{ margin: 0 }}>
+                  <strong>
+                    {locale === "fr"
+                      ? "Enregistrement dans votre compte impossible pour le moment."
+                      : "Could not save to your account right now."}
+                  </strong>
+                </p>
+                <p style={{ margin: "4px 0 0" }}>
+                  {locale === "fr"
+                    ? "Vos dernières modifications restent locales. L’export ci-dessous créera un fichier à partir de cette copie locale sans l’enregistrer sur le serveur."
+                    : "Your latest edits remain local. Exporting below will create a file from this local copy without saving it to the server."}
+                  {" "}({exportCheck.unsavedLocalExport})
+                </p>
+              </div>
+            )}
             <DocumentChecklist warnings={exportCheck?.warnings ?? []} onFix={fixExportWarning} />
             {exportCheck?.format !== "word" && <p className="export-check-note">{t("Page counts are estimates based on the A4 print layout. Check the final print preview; margins, scaling, and page breaks can change the result.")}</p>}
             <DialogFooter className="form-actions">
@@ -3735,10 +3995,16 @@ export default function CareerWorkspace({
                     if (run) void run();
                   }}
                 >
-                  {locale === "fr" ? "Télécharger comme brouillon (.docx)" : "Download as draft (.docx)"}
+                  {exportCheck.unsavedLocalExport
+                    ? (locale === "fr" ? "Télécharger la copie locale (.docx)" : "Download local copy (.docx)")
+                    : (locale === "fr" ? "Télécharger comme brouillon (.docx)" : "Download as draft (.docx)")}
                 </button>
               ) : (
-                <button className="button button-primary" onClick={finishPrint}>{t(exportCheck?.warnings.length ? "Continue to print preview anyway" : "Continue to print preview")}</button>
+                <button className="button button-primary" onClick={finishPrint}>
+                  {exportCheck?.unsavedLocalExport
+                    ? (locale === "fr" ? "Ouvrir l’aperçu (copie locale)" : "Open print preview (local copy)")
+                    : t(exportCheck?.warnings.length ? "Continue to print preview anyway" : "Continue to print preview")}
+                </button>
               )}
             </DialogFooter>
           </>}

@@ -11,7 +11,9 @@ import {
   classifyRemoteSync,
   decidePreExportAction,
   isSelfWorkspaceMessage,
+  shouldOpenExportDialog,
   shouldSkipAutosave,
+  summarizeApplicationConflictDiff,
 } from "../lib/career/sync-policy.ts";
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -216,4 +218,99 @@ test("decidePreExportAction blocks during conflict and flushes unsaved local edi
   assert.equal(decidePreExportAction({ hasActiveConflict: true, isDirtyOrBusy: true }), "block_conflict");
   assert.equal(decidePreExportAction({ hasActiveConflict: false, isDirtyOrBusy: true }), "flush_local_first");
   assert.equal(decidePreExportAction({ hasActiveConflict: false, isDirtyOrBusy: false }), "check_remote_freshness");
+});
+
+test("summarizeApplicationConflictDiff reveals exact CV skill names even when counts are equal", () => {
+  const local = sampleApp({
+    tailoredCv: {
+      title: "Lead Engineer",
+      summary: "Expérience confirmée.",
+      experiences: [{ id: "exp-1", description: "Pilotage RAG." }],
+      skills: ["C#", ".NET", "clustering"],
+      experienceOrder: "recent",
+    },
+  });
+  const remote = sampleApp({
+    tailoredCv: {
+      title: "Lead Engineer",
+      summary: "Expérience confirmée.",
+      experiences: [{ id: "exp-1", description: "Pilotage RAG." }],
+      skills: ["C#", ".NET", "Recherche d'information"],
+      experienceOrder: "recent",
+    },
+  });
+
+  const diff = summarizeApplicationConflictDiff(local, remote);
+  assert.equal(diff.skills.localCount, 3);
+  assert.equal(diff.skills.remoteCount, 3);
+  assert.deepEqual(diff.skills.onlyInLocal, ["clustering"]);
+  assert.deepEqual(diff.skills.onlyInRemote, ["Recherche d'information"]);
+  assert.equal(diff.skills.orderChanged, false);
+  assert.equal(diff.letter.changed, false);
+
+  const reorderedRemote = sampleApp({
+    tailoredCv: { ...local.tailoredCv!, skills: ["clustering", "C#", ".NET"] },
+  });
+  const orderDiff = summarizeApplicationConflictDiff(local, reorderedRemote);
+  assert.deepEqual(orderDiff.skills.onlyInLocal, []);
+  assert.deepEqual(orderDiff.skills.onlyInRemote, []);
+  assert.equal(orderDiff.skills.orderChanged, true);
+});
+
+test("summarizeApplicationConflictDiff isolates a 1-char change at the end of a long letter", () => {
+  const base = "Bonjour,\n\n" + "Texte professionnel détaillé. ".repeat(65) + "Cordialement.";
+  const local = sampleApp({ letterText: base + "!" });
+  const remote = sampleApp({ letterText: base });
+
+  const diff = summarizeApplicationConflictDiff(local, remote);
+  assert.equal(diff.letter.changed, true);
+  assert.equal(diff.letter.firstDiffIndex, base.length);
+  assert.ok(diff.letter.localExcerpt);
+  assert.ok(diff.letter.remoteExcerpt);
+  assert.equal(diff.letter.localExcerpt.hasMoreBefore, true);
+  assert.equal(diff.letter.localExcerpt.changed, "!");
+  assert.equal(diff.letter.remoteExcerpt.changed, "");
+});
+
+test("summarizeApplicationConflictDiff reports changed CV experiences, title, summary, and other fields", () => {
+  const local = sampleApp({
+    company: "Atelier Boréal",
+    tailoredCv: {
+      title: "Staff Engineer",
+      summary: "Expérience confirmée en IA.",
+      experiences: [
+        { id: "exp-1", description: "Pilotage RAG." },
+        { id: "exp-2", description: "Architecture cloud." },
+      ],
+      skills: ["C#"],
+      experienceOrder: "relevance",
+    },
+  });
+  const remote = sampleApp({
+    company: "Atelier Boréal SA",
+    tailoredCv: {
+      title: "Lead Engineer",
+      summary: "Expérience confirmée.",
+      experiences: [
+        { id: "exp-1", description: "Pilotage RAG." },
+        { id: "exp-2", description: "Architecture cloud et sécurité." },
+      ],
+      skills: ["C#"],
+      experienceOrder: "recent",
+    },
+  });
+
+  const diff = summarizeApplicationConflictDiff(local, remote);
+  assert.deepEqual(diff.cv.titleDiff, { local: "Staff Engineer", remote: "Lead Engineer" });
+  assert.ok(diff.cv.summaryDiff);
+  assert.deepEqual(diff.cv.orderDiff, { local: "relevance", remote: "recent" });
+  assert.equal(diff.cv.experienceDiffs.length, 1);
+  assert.equal(diff.cv.experienceDiffs[0].id, "exp-2");
+  assert.deepEqual(diff.otherFields, ["company"]);
+});
+
+test("shouldOpenExportDialog prevents silent export when pre-export account save fails", () => {
+  assert.equal(shouldOpenExportDialog({ warningsCount: 0, localSaveFailed: false }), false);
+  assert.equal(shouldOpenExportDialog({ warningsCount: 1, localSaveFailed: false }), true);
+  assert.equal(shouldOpenExportDialog({ warningsCount: 0, localSaveFailed: true }), true);
 });

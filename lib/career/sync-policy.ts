@@ -1,3 +1,5 @@
+import { canonicalJson, type Application } from "./applications.ts";
+
 /**
  * Pure synchronization, autosave-suppression, and conflict-resolution policies
  * for multi-tab application editing and pre-export freshness checks.
@@ -87,4 +89,200 @@ export function decidePreExportAction(params: {
   if (params.hasActiveConflict) return "block_conflict";
   if (params.isDirtyOrBusy) return "flush_local_first";
   return "check_remote_freshness";
+}
+
+export function shouldOpenExportDialog(params: {
+  warningsCount: number;
+  localSaveFailed: boolean;
+}): boolean {
+  return params.warningsCount > 0 || params.localSaveFailed;
+}
+
+export type TextDiffSegment = {
+  prefix: string;
+  changed: string;
+  suffix: string;
+  hasMoreBefore: boolean;
+  hasMoreAfter: boolean;
+};
+
+/**
+ * Isolates the exact differing span between two strings with compact surrounding context,
+ * so even a 1-character change at the end of a long letter is immediately visible.
+ */
+export function buildTextDiffExcerpts(
+  localText: string,
+  remoteText: string,
+  contextChars = 70,
+): {
+  changed: boolean;
+  firstDiffIndex: number;
+  local: TextDiffSegment;
+  remote: TextDiffSegment;
+} {
+  if (localText === remoteText) {
+    const empty: TextDiffSegment = { prefix: "", changed: "", suffix: "", hasMoreBefore: false, hasMoreAfter: false };
+    return { changed: false, firstDiffIndex: -1, local: empty, remote: empty };
+  }
+  const minLen = Math.min(localText.length, remoteText.length);
+  let p = 0;
+  while (p < minLen && localText.charCodeAt(p) === remoteText.charCodeAt(p)) p++;
+
+  let s = 0;
+  const maxSuffix = minLen - p;
+  while (
+    s < maxSuffix &&
+    localText.charCodeAt(localText.length - 1 - s) === remoteText.charCodeAt(remoteText.length - 1 - s)
+  ) {
+    s++;
+  }
+
+  const localChanged = localText.slice(p, localText.length - s);
+  const remoteChanged = remoteText.slice(p, remoteText.length - s);
+  const prefixStart = Math.max(0, p - contextChars);
+  const prefix = localText.slice(prefixStart, p);
+  const hasMoreBefore = prefixStart > 0;
+
+  const localSuffixStart = localText.length - s;
+  const localSuffixEnd = Math.min(localText.length, localSuffixStart + contextChars);
+  const suffix = localText.slice(localSuffixStart, localSuffixEnd);
+  const hasMoreAfter = localSuffixEnd < localText.length;
+
+  return {
+    changed: true,
+    firstDiffIndex: p,
+    local: { prefix, changed: localChanged, suffix, hasMoreBefore, hasMoreAfter },
+    remote: { prefix, changed: remoteChanged, suffix, hasMoreBefore, hasMoreAfter },
+  };
+}
+
+export type ApplicationConflictDiff = {
+  skills: {
+    localCount: number;
+    remoteCount: number;
+    onlyInLocal: string[];
+    onlyInRemote: string[];
+    orderChanged: boolean;
+  };
+  cv: {
+    presenceChanged: "local_only" | "remote_only" | null;
+    titleDiff: { local: string; remote: string } | null;
+    summaryDiff: { firstDiffIndex: number; local: TextDiffSegment; remote: TextDiffSegment } | null;
+    orderDiff: { local: string; remote: string } | null;
+    experienceDiffs: Array<{ id: string; firstDiffIndex: number; local: TextDiffSegment; remote: TextDiffSegment }>;
+    presentationChanged: boolean;
+  };
+  letter: {
+    changed: boolean;
+    localLength: number;
+    remoteLength: number;
+    firstDiffIndex: number;
+    localExcerpt: TextDiffSegment | null;
+    remoteExcerpt: TextDiffSegment | null;
+  };
+  otherFields: Array<
+    "name" | "jobTitle" | "company" | "jobOffer" | "cvInstructions" | "letterInstructions" | "includeCv" | "includeLetter"
+  >;
+};
+
+export function summarizeApplicationConflictDiff(local: Application, remote: Application): ApplicationConflictDiff {
+  const localSkills = local.tailoredCv?.skills ?? [];
+  const remoteSkills = remote.tailoredCv?.skills ?? [];
+  const norm = (value: string) => value.trim().toLowerCase();
+  const localSkillSet = new Set(localSkills.map(norm));
+  const remoteSkillSet = new Set(remoteSkills.map(norm));
+  const onlyInLocal = localSkills.filter((skill) => !remoteSkillSet.has(norm(skill)));
+  const onlyInRemote = remoteSkills.filter((skill) => !localSkillSet.has(norm(skill)));
+  const orderChanged =
+    onlyInLocal.length === 0 &&
+    onlyInRemote.length === 0 &&
+    JSON.stringify(localSkills) !== JSON.stringify(remoteSkills);
+
+  const presenceChanged: "local_only" | "remote_only" | null =
+    local.tailoredCv && !remote.tailoredCv
+      ? "local_only"
+      : !local.tailoredCv && remote.tailoredCv
+        ? "remote_only"
+        : null;
+
+  let titleDiff: { local: string; remote: string } | null = null;
+  let summaryDiff: { firstDiffIndex: number; local: TextDiffSegment; remote: TextDiffSegment } | null = null;
+  let orderDiff: { local: string; remote: string } | null = null;
+  const experienceDiffs: Array<{ id: string; firstDiffIndex: number; local: TextDiffSegment; remote: TextDiffSegment }> = [];
+
+  if (local.tailoredCv && remote.tailoredCv) {
+    if (local.tailoredCv.title !== remote.tailoredCv.title) {
+      titleDiff = { local: local.tailoredCv.title, remote: remote.tailoredCv.title };
+    }
+    if (local.tailoredCv.summary !== remote.tailoredCv.summary) {
+      const diff = buildTextDiffExcerpts(local.tailoredCv.summary, remote.tailoredCv.summary, 60);
+      summaryDiff = { firstDiffIndex: diff.firstDiffIndex, local: diff.local, remote: diff.remote };
+    }
+    const localOrder = local.tailoredCv.experienceOrder ?? "recent";
+    const remoteOrder = remote.tailoredCv.experienceOrder ?? "recent";
+    if (localOrder !== remoteOrder) {
+      orderDiff = { local: localOrder, remote: remoteOrder };
+    }
+    const localExpMap = new Map(local.tailoredCv.experiences.map((item) => [item.id, item.description]));
+    const remoteExpMap = new Map(remote.tailoredCv.experiences.map((item) => [item.id, item.description]));
+    const expIds = Array.from(new Set([...localExpMap.keys(), ...remoteExpMap.keys()]));
+    for (const id of expIds) {
+      const localDesc = localExpMap.get(id) ?? "";
+      const remoteDesc = remoteExpMap.get(id) ?? "";
+      if (localDesc !== remoteDesc) {
+        const diff = buildTextDiffExcerpts(localDesc, remoteDesc, 60);
+        experienceDiffs.push({ id, firstDiffIndex: diff.firstDiffIndex, local: diff.local, remote: diff.remote });
+      }
+    }
+  }
+
+  const presentationOf = (app: Application) =>
+    canonicalJson({
+      cvTheme: app.cvTheme,
+      cvStructure: app.cvStructure,
+      cvLayout: app.cvLayout,
+      showLinkedinQr: app.showLinkedinQr,
+      documentLanguage: app.documentLanguage,
+      includeImportedText: app.includeImportedText,
+    });
+  const presentationChanged = presentationOf(local) !== presentationOf(remote);
+
+  const letterDiff = buildTextDiffExcerpts(local.letterText, remote.letterText, 80);
+
+  const otherFields: ApplicationConflictDiff["otherFields"] = [];
+  if (local.name !== remote.name) otherFields.push("name");
+  if (local.jobTitle !== remote.jobTitle) otherFields.push("jobTitle");
+  if (local.company !== remote.company) otherFields.push("company");
+  if (local.jobOffer !== remote.jobOffer) otherFields.push("jobOffer");
+  if (local.cvInstructions !== remote.cvInstructions) otherFields.push("cvInstructions");
+  if (local.letterInstructions !== remote.letterInstructions) otherFields.push("letterInstructions");
+  if (local.includeCv !== remote.includeCv) otherFields.push("includeCv");
+  if (local.includeLetter !== remote.includeLetter) otherFields.push("includeLetter");
+
+  return {
+    skills: {
+      localCount: localSkills.length,
+      remoteCount: remoteSkills.length,
+      onlyInLocal,
+      onlyInRemote,
+      orderChanged,
+    },
+    cv: {
+      presenceChanged,
+      titleDiff,
+      summaryDiff,
+      orderDiff,
+      experienceDiffs,
+      presentationChanged,
+    },
+    letter: {
+      changed: letterDiff.changed,
+      localLength: local.letterText.length,
+      remoteLength: remote.letterText.length,
+      firstDiffIndex: letterDiff.firstDiffIndex,
+      localExcerpt: letterDiff.changed ? letterDiff.local : null,
+      remoteExcerpt: letterDiff.changed ? letterDiff.remote : null,
+    },
+    otherFields,
+  };
 }
