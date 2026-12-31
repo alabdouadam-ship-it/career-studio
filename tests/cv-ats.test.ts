@@ -11,6 +11,7 @@ import {EMPTY_DATA} from "../lib/career/types.ts";
 import {buildSharedCv,DEFAULT_SHARE_OPTIONS,sharedCvSchema} from "../lib/career/sharing.ts";
 import {translate} from "../lib/i18n.ts";
 import {emptyApplication,applicationToRow,applicationFromRow} from "../lib/career/applications.ts";
+import {normalizeCvDate} from "../lib/career/date-format.ts";
 
 // Render the actual component with only the browser preferences/QR boundary replaced.
 const require=createRequire(import.meta.url);
@@ -59,4 +60,37 @@ test("ATS survives shared snapshot validation; old layouts remain valid",()=>{
  assert.equal(effectiveCvLayout({...ATS_CV_LAYOUT,font:"georgia",background:"slate",alignment:"justify"})?.background,"white");
  const application={...emptyApplication("cfd85879-a74b-4390-a54c-798260b732e8"),cvLayout:ATS_CV_LAYOUT};
  assert.equal(applicationFromRow(applicationToRow(application))?.cvLayout?.mode,"ats");
+});
+
+test("CV omits CURRICULUM VITAE kicker so candidate name is first, and single-column puts Experience before Skills & Hobbies", () => {
+ const withHobby = { ...fixture, hobbies: [{ id: "h1", name: "Course à pied", details: "", showOnCv: true, kind: "hobby" as const, notes: "" }] };
+ const singleHtml = renderToStaticMarkup(createElement(renderedModule.exports.ResumeDocument, { ...withHobby, includeImportedText: false, theme: "cobalt", structure: "single", linkedinQr: false, language: "fr" }));
+ const atsHtml = renderToStaticMarkup(createElement(renderedModule.exports.ResumeDocument, { ...withHobby, includeImportedText: false, theme: "cobalt", structure: "single", linkedinQr: false, language: "fr", cvLayout: ATS_CV_LAYOUT }));
+
+ for (const html of [singleHtml, atsHtml]) {
+  assert.doesNotMatch(html, /CURRICULUM VITAE|resume-kicker/);
+  const h1Pos = html.indexOf("<h1");
+  assert.ok(h1Pos > 0 && html.indexOf("Élodie Martin") > h1Pos);
+ }
+
+ // Single-column layout must put Experience & Education BEFORE Skills & Hobbies (no <aside> before main).
+ assert.doesNotMatch(singleHtml, /<aside/);
+ const expPos = singleHtml.indexOf("Ingénieure");
+ const eduPos = singleHtml.indexOf("Master");
+ const skillsPos = singleHtml.indexOf("Python");
+ const hobbyPos = singleHtml.indexOf("Course à pied");
+ assert.ok(expPos > 0 && eduPos > expPos && skillsPos > eduPos && hobbyPos > skillsPos);
+
+ // Skill chips include hidden text separator between items (not after last).
+ assert.match(singleHtml, /Python<span class="visually-hidden"> ; <\/span><\/li><li>SQL<\/li>/);
+});
+
+test("normalizeCvDate standardizes numeric and textual dates in FR and EN", () => {
+ assert.equal(normalizeCvDate("2021-03", "fr"), "Mars 2021");
+ assert.equal(normalizeCvDate("2021-03", "en"), "Mar 2021");
+ assert.equal(normalizeCvDate("03/2021", "fr"), "Mars 2021");
+ assert.equal(normalizeCvDate("15/07/2025", "en"), "Jul 2025");
+ assert.equal(normalizeCvDate("juillet 2025", "fr"), "Juil. 2025");
+ assert.equal(normalizeCvDate("juillet 2025", "en"), "Jul 2025");
+ assert.equal(normalizeCvDate("2019", "fr"), "2019");
 });

@@ -19,5 +19,5 @@ export function CvLayoutControls({value,onChange,showTemplate=true}:{value?:CvLa
 
 export function CvTemplateSelect({value,onChange}:{value?:CvLayout;onChange:(value:CvLayout|undefined)=>void}){
  const {locale}=usePreferences();const t=(fr:string,en:string)=>locale==="fr"?fr:en;const v=value??DEFAULT_CV_LAYOUT;const ats=v.mode==="ats";
- return <label className="form-field"><span>{t("Modèle de CV","CV template")}</span><select value={ats?"ats":"standard"} onChange={e=>onChange(e.target.value==="ats"?{...v,...ATS_CV_LAYOUT}:{...v,mode:"standard"})}><option value="standard">{t("Personnalisable","Customizable")}</option><option value="ats">{t("Simple — compatible ATS","Simple — ATS-friendly")}</option></select></label>;
+ return <label className="form-field"><span>{t("Modèle de CV","CV template")}</span><select value={ats?"ats":"standard"} onChange={e=>onChange(e.target.value==="ats"?{...v,...ATS_CV_LAYOUT}:{...v,mode:"standard"})}><option value="standard">{t("Personnalisable — Classique / 2 colonnes","Customizable — Classic / 2 columns")}</option><option value="ats">{t("Simple — Portail ATS (recommandé)","Simple — ATS portals (recommended)")}</option></select></label>;
 }

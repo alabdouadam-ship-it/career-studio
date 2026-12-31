@@ -9,7 +9,7 @@ export function documentBlocks(element: HTMLElement): WordBlock[] {
   const root = element.cloneNode(true) as HTMLElement;
   root
     .querySelectorAll(
-      ".no-print,nav,button,svg,.resume-qr,.resume-kicker,.field-help,.resume-empty,.resume-empty-body,.preview-empty-note",
+      ".no-print,.visually-hidden,nav,button,svg,.resume-qr,.resume-kicker,.field-help,.resume-empty,.resume-empty-body,.preview-empty-note",
     )
     .forEach((node) => node.remove());
   root.querySelectorAll("a[href]").forEach((link) => {

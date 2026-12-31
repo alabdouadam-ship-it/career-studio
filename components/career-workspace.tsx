@@ -2138,12 +2138,20 @@ export default function CareerWorkspace({
   const originalTitleRef = useRef<string | null>(null);
   function printDocumentTitle(mode: PrintMode) {
     const owner = workspace.profile.name.trim();
-    if (locale === "fr") {
-      const prefix = mode === "letter" ? "Lettre" : mode === "both" ? "CV et Lettre" : "CV";
-      return owner ? `${prefix} - ${owner}` : prefix;
-    }
-    const prefix = mode === "letter" ? "Letter" : mode === "both" ? "CV & Letter" : "CV";
-    return owner ? `${prefix} - ${owner}` : prefix;
+    const role = (tailoredCv?.title || jobTitle || workspace.profile.title || "").trim();
+    const prefix =
+      locale === "fr"
+        ? mode === "letter"
+          ? "Lettre"
+          : mode === "both"
+            ? "CV et Lettre"
+            : "CV"
+        : mode === "letter"
+          ? "Letter"
+          : mode === "both"
+            ? "CV & Letter"
+            : "CV";
+    return safeSlice([prefix, owner, role].filter(Boolean).join(" - "), 90);
   }
   function finishPrint() {
     const mode = exportCheck?.mode ?? printMode;

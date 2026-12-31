@@ -7,38 +7,10 @@ import { usePreferences } from "@/components/preferences";
 import { QrCode } from "@/components/qr-code";
 import { linkedinHref, shortLink, toHref } from "@/lib/links";
 import { sortByRecent } from "@/lib/career/chronology";
+import { normalizeCvDate } from "@/lib/career/date-format";
 import { translate, type Locale } from "@/lib/i18n";
 import type { Profile, Experience, Education, Skill, Credential, Hobby } from "@/lib/career/types";
 import type { TailoredCv } from "@/lib/ai/schemas";
-const FR_TO_EN_MONTHS: Array<[RegExp, string]> = [
-  [/\bjanvier\b|\bjanv\.?|\bjan\./gi, "Jan"],
-  [/\bf[ée]vrier\b|\bf[ée]vr\.?|\bf[ée]v\./gi, "Feb"],
-  [/\bmars\b/gi, "Mar"],
-  [/\bavril\b|\bavr\.?/gi, "Apr"],
-  [/\bmai\.?/gi, "May"],
-  [/\bjuin\b/gi, "Jun"],
-  [/\bjuillet\b|\bjuil\.?/gi, "Jul"],
-  [/\bao[ûu]t\b/gi, "Aug"],
-  [/\bseptembre\b|\bsept\.?/gi, "Sep"],
-  [/\boctobre\b|\boct\./gi, "Oct"],
-  [/\bnovembre\b|\bnov\./gi, "Nov"],
-  [/\bd[ée]cembre\b|\bd[ée]c\.?/gi, "Dec"],
-];
-
-const EN_TO_FR_MONTHS: Array<[RegExp, string]> = [
-  [/\bjanuary\b/gi, "Janv."],
-  [/\bfebruary\b|\bfeb\b/gi, "Févr."],
-  [/\bmarch\b/gi, "Mars"],
-  [/\bapril\b|\bapr\b/gi, "Avr."],
-  [/\bmay\b/gi, "Mai"],
-  [/\bjune\b|\bjun\b/gi, "Juin"],
-  [/\bjuly\b|\bjul\b/gi, "Juil."],
-  [/\baugust\b|\baug\b/gi, "Août"],
-  [/\bseptember\b/gi, "Sept."],
-  [/\boctober\b/gi, "Oct."],
-  [/\bnovember\b/gi, "Nov."],
-  [/\bdecember\b|\bdec\b/gi, "Déc."],
-];
 
 const SKILL_CATEGORY_EN: Record<string, string> = {
   "compétences fonctionnelles": "Functional Skills",
@@ -66,16 +38,6 @@ const SKILL_CATEGORY_EN: Record<string, string> = {
   "certifications": "Certifications",
 };
 
-function localizeDatePart(value: string, locale: Locale): string {
-  let out = value.trim();
-  if (!out) return out;
-  const rules = locale === "en" ? FR_TO_EN_MONTHS : EN_TO_FR_MONTHS;
-  for (const [pattern, replacement] of rules) {
-    out = out.replace(pattern, replacement);
-  }
-  return out.replace(/([A-Za-zÀ-ÿ])\.(\d{4})/g, "$1 $2");
-}
-
 function localizeDrivingLicense(value: string, locale: Locale): string {
   const trimmed = value.trim();
   const lower = trimmed.toLocaleLowerCase();
@@ -95,8 +57,8 @@ function localizeSkillCategory(category: string, locale: Locale): string {
 }
 
 function humanDate(start: string, end: string, current?: boolean, locale: Locale = "fr") {
-  const left = localizeDatePart(start, locale);
-  const right = current ? (locale === "fr" ? "Aujourd’hui" : "Present") : localizeDatePart(end, locale);
+  const left = normalizeCvDate(start, locale);
+  const right = current ? (locale === "fr" ? "Aujourd’hui" : "Present") : normalizeCvDate(end, locale);
   if (left && right) return left + " — " + right;
   return left || right;
 }
@@ -194,7 +156,7 @@ export function ResumeDocument({
               {[...categorizedSkills.entries()].map(([category, names]) => (
                 <div className="resume-skill-group" key={category}>
                   {category !== t("Skills") && <strong>{category}</strong>}
-                  {ats ? <p>{names.join(" ; ")}</p> : <ul className="resume-compact-skills">{names.map((name,index)=><li key={index}>{name}</li>)}</ul>}
+                  {ats ? <p>{names.join(" ; ")}</p> : <ul className="resume-compact-skills">{names.map((name,index)=><li key={index}>{name}{index < names.length - 1 && <span className="visually-hidden"> ; </span>}</li>)}</ul>}
                 </div>
               ))}
             </section>
@@ -205,7 +167,7 @@ export function ResumeDocument({
               {credentials.map((item) => (
                 <div className="resume-small-entry" key={item.id}>
                   <strong>{item.name}</strong>
-                  <span>{[item.issuer, localizeDatePart(item.issueDate, locale)].filter(Boolean).join(" · ")}</span>
+                  <span>{[item.issuer, normalizeCvDate(item.issueDate, locale)].filter(Boolean).join(" · ")}</span>
                 </div>
               ))}
             </section>
@@ -264,7 +226,6 @@ export function ResumeDocument({
     <article data-ats={ats ? "true" : undefined} data-custom-layout={cvLayout?"true":undefined} style={cvLayout?{"--cv-font":{arial:"Arial, Helvetica, sans-serif",georgia:"Georgia, serif",verdana:"Verdana, sans-serif",times:'"Times New Roman", serif'}[cvLayout.font],"--cv-size":cvLayout.size+"pt","--cv-name":cvLayout.heading+"pt","--cv-line":cvLayout.lineHeight,"--cv-gap":{compact:"12px",normal:"22px",airy:"30px"}[cvLayout.spacing],"--cv-margin":{narrow:"12mm",normal:"18mm",wide:"22mm"}[cvLayout.margin],"--cv-bg":{white:"#ffffff",ivory:"#fffdf5",slate:"#f3f6fa"}[cvLayout.background],"--cv-align":cvLayout.alignment} as CSSProperties:undefined} className={"resume-paper " + accentClass + " resume-structure-" + (ats ? "single" : structure)} lang={locale}>
       <header className="resume-header">
         <div className="resume-identity">
-          <div className="resume-kicker">{t("CURRICULUM VITAE")}</div>
           {profile.name.trim() && <h1 dir="auto">{profile.name}</h1>}
           {profile.title.trim() && <div dir="auto" className="resume-title">{profile.title}</div>}
         </div>
@@ -288,7 +249,7 @@ export function ResumeDocument({
         )}
       </header>
       <div className="resume-body">
-        {ats ? <>{summarySection}{mainSections}{secondarySections}</> : <>
+        {ats || structure === "single" ? <>{summarySection}{mainSections}{secondarySections}</> : <>
           <aside className="resume-aside">{summarySection}{secondarySections}</aside>
           <div className="resume-main">{mainSections}</div>
         </>}
