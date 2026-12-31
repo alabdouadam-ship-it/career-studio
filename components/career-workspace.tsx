@@ -14,6 +14,7 @@ import { DocumentLibrary, EvaluatedOfferPicker } from "@/components/document-lib
 import { flushSync } from "react-dom";
 import { measureCvPages } from "@/lib/measure-cv";
 import { DocumentChecklist } from "@/components/document-checklist";
+import { CvPageGuides } from "@/components/cv-page-guides";
 import { preExportWarnings, type ExportWarning } from "@/lib/career/pre-export";
 
 import {
@@ -5747,6 +5748,7 @@ function CreateDocumentsView({
                   tailored={tailoredCv}
                   language={documentLanguage}
                 />
+                <CvPageGuides containerRef={wordCvPreview} label={t("End of page")} />
                 {!cvReady && <div className="preview-empty-note">{t("Add your profile details or import a CV to fill this preview.")}</div>}
               </div>
             </TabsContent>

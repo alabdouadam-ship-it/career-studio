@@ -112,3 +112,10 @@ test("preExportWarnings flags invalid email, invalid/inverted dates, and incompl
     [],
   );
 });
+
+test("preExportWarnings flags emoji in CV header name or title without flagging accented or Arabic names", () => {
+  assert.deepEqual(ids({ ...base, mode: "cv", profile: { ...profile, name: "Élodie 👩‍💻" } }), ["cv-emoji"]);
+  assert.deepEqual(ids({ ...base, mode: "both", profile: { ...profile, title: "⚠️ Lead Dev" } }), ["cv-emoji"]);
+  assert.deepEqual(ids({ ...base, mode: "letter", profile: { ...profile, name: "Élodie 👩‍💻" } }), []);
+  assert.deepEqual(ids({ ...base, mode: "cv", profile: { ...profile, name: "أحمد العبدو", title: "Ingénieur Réseau" } }), []);
+});

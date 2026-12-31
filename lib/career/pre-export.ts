@@ -7,6 +7,7 @@ export type ExportMode = "cv" | "letter" | "both";
 export type ExportWarning = { id: string; message: string; action: "contact" | "cv" | "letter"; field?: string; pages?: number; detail?: { label: string; value: string } };
 
 const EMAIL_SYNTAX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const HEADER_EMOJI_RE = /\p{Extended_Pictographic}/u;
 
 function hasInvalidNumericMonth(raw: string): boolean {
   const value = raw.trim();
@@ -94,6 +95,14 @@ export function preExportWarnings(input: {
     warnings.push({ id: "email-invalid", field: "email", message: "Your email address does not look valid.", action: "contact" });
   }
   if (input.mode !== "letter") {
+    if (HEADER_EMOJI_RE.test(input.profile.name) || HEADER_EMOJI_RE.test(input.profile.title)) {
+      warnings.push({
+        id: "cv-emoji",
+        field: "name",
+        message: "Your name or professional title contains an emoji. Some ATS parsers and recruiters prefer plain text in the CV header.",
+        action: "contact",
+      });
+    }
     if (input.cvConfirmations?.length) warnings.push({ id: "cv-confirmations", message: "Review the information AI asked you to confirm before exporting this CV.", action: "cv", detail: { label: "Information to confirm: ", value: input.cvConfirmations.join(" · ") } });
     if (input.cvOutdated) warnings.push({ id: "cv-outdated", message: "Your profile, job details, or instructions changed after this CV was generated.", action: "cv" });
     const badDates: string[] = [];

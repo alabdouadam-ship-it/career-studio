@@ -584,6 +584,8 @@ export const french: Record<string, string> = {
   "Some experience or education dates look invalid or inverted. Check your timeline before exporting.": "Certaines dates d’expérience ou de formation semblent invalides ou inversées. Vérifiez votre chronologie avant d’exporter.",
   "Dates to check: ": "Dates à vérifier : ",
   "Some CV entries are missing a title or degree. Complete or remove them before exporting.": "Certaines entrées du CV n’ont ni intitulé ni diplôme. Complétez-les ou supprimez-les avant d’exporter.",
+  "Your name or professional title contains an emoji. Some ATS parsers and recruiters prefer plain text in the CV header.": "Votre nom ou titre professionnel contient un emoji. Certains logiciels ATS et recruteurs préfèrent du texte simple dans l’en-tête du CV.",
+  "End of page": "Fin de page",
   "Other skills": "Autres compétences",
   "Your phone number is missing.": "Votre numéro de téléphone est manquant.",
   "Your city or location is missing.": "Votre ville ou localisation est manquante.",

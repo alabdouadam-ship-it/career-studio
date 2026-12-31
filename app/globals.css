@@ -7210,3 +7210,93 @@ html[data-ui-theme="dark"] .record-saved-banner {
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* Desktop A4 WYSIWYG preview alignment & visual page-break guides */
+.document-preview-scroll {
+  position: relative;
+}
+
+.cv-a4-ruler {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 297mm;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.cv-page-guide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  pointer-events: none;
+  border-top: 1.5px dashed color-mix(in srgb, var(--primary, #176553) 55%, #94a3b8);
+  display: flex;
+  justify-content: flex-end;
+  padding-right: 12px;
+}
+
+.cv-page-guide span {
+  transform: translateY(-50%);
+  background: var(--background, #ffffff);
+  color: color-mix(in srgb, var(--foreground, #0f172a) 72%, #64748b);
+  border: 1px solid color-mix(in srgb, var(--primary, #176553) 35%, #cbd5e1);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+@media (max-width: 859px), print {
+  .cv-page-guide,
+  .cv-a4-ruler {
+    display: none !important;
+  }
+}
+
+@media screen and (min-width: 860px) {
+  .document-preview-scroll .resume-paper {
+    max-width: 210mm;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) {
+    padding: 14mm 15mm;
+    font-size: 10pt;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-header h1 {
+    font-size: 25pt;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-title {
+    font-size: 11pt;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-section h2 {
+    font-size: 9pt;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-entry-heading strong,
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-small-entry strong {
+    font-size: 10pt;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-entry-heading span,
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-small-entry span,
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-section p {
+    font-size: 9pt;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-entry-heading small,
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-skill-group strong {
+    font-size: 8.5pt;
+  }
+
+  .document-preview-scroll .resume-paper:not([data-custom-layout]) .resume-contact-list {
+    font-size: 9.5pt;
+  }
+}
