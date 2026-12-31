@@ -61,17 +61,21 @@ test("OpenAI-style providers receive a named file and the model", async () => {
   assert.equal(seen!.form.get("model"), "m");
 });
 
-test("Gemini receives the audio inline, never through file storage", async () => {
+test("Gemini 3.8 receives inline audio without deprecated sampling parameters", async () => {
   let body: { contents: Array<{ parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> }> } | null = null;
   let url = "";
   const transport: typeof fetch = async (target, init) => {
     url = String(target);
     body = JSON.parse(String(init?.body));
+    const request = JSON.parse(String(init?.body));
+    for (const parameter of ["temperature", "topP", "topK", "top_p", "top_k"]) {
+      assert.equal(request.generationConfig?.[parameter], undefined);
+    }
     return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Bonjour" }] } }] });
   };
-  const result = await transcribeAudio({ audio, type: "audio/mp4" }, config({ provider: "gemini", model: "models/gemini-x" }), transport);
+  const result = await transcribeAudio({ audio, type: "audio/mp4" }, config({ provider: "gemini", model: "models/gemini-3.8-flash" }), transport);
   assert.equal(result.text, "Bonjour");
-  assert.match(url, /\/models\/gemini-x:generateContent$/);
+  assert.match(url, /\/models\/gemini-3\.8-flash:generateContent$/);
   assert.doesNotMatch(url, /upload|files/);
   const inline = body!.contents[0].parts[1].inlineData!;
   assert.equal(inline.mimeType, "audio/m4a");

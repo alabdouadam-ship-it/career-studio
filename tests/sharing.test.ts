@@ -4,6 +4,16 @@ import { buildSharedCv, DEFAULT_SHARE_OPTIONS, sharedCvSchema, shareSettingsSche
 import { EMPTY_DATA, type CareerData } from "../lib/career/types.ts";
 
 const display = { locale: "fr" as const, theme: "cobalt", structure: "single", linkedinQr: true };
+
+test("licence disclosure is opt-in for shared CVs and excluded from letters",()=>{
+ const data={...EMPTY_DATA,profile:{...EMPTY_DATA.profile,drivingLicense:"B"}};
+ assert.equal(buildSharedCv(data,DEFAULT_SHARE_OPTIONS,display,null).profile.drivingLicense,"");
+ assert.equal(buildSharedCv(data,{...DEFAULT_SHARE_OPTIONS,drivingLicense:true},display,null).profile.drivingLicense,"B");
+ assert.equal(buildSharedCv(data,{...DEFAULT_SHARE_OPTIONS,drivingLicense:true},display,null,"letter","Hello").profile.drivingLicense,"");
+ const legacyOptions={...DEFAULT_SHARE_OPTIONS} as Partial<typeof DEFAULT_SHARE_OPTIONS>;
+ delete legacyOptions.drivingLicense;
+ assert.equal(shareSettingsSchema.parse({documentMode:"cv",kind:"general",options:legacyOptions,display,applicationId:null}).options.drivingLicense,false);
+});
 function fixture(): CareerData {
   return { ...EMPTY_DATA, profile: { ...EMPTY_DATA.profile, name: "Ada", phone: "private-phone", linkedin: "ada", email: "ada@example.com" },
     importedText: "private-source", importedFileName: "private-file", unassignedText: "private-unassigned",
@@ -137,4 +147,55 @@ test("links from before settings were stored only show their date; stored settin
 test("a shared version keeps the document language, not the interface language", () => {
   const snapshot = buildSharedCv(fixture(), DEFAULT_SHARE_OPTIONS, { ...display, locale: "en" }, null);
   assert.equal(snapshot.locale, "en");
+});
+
+import {sharedToken,importCv,importJob} from "../lib/shared-import.ts";
+test("shared imports accept only matching same-origin links and never arbitrary fetch URLs",()=>{
+ const token="a".repeat(64),origin="https://career.example";
+ assert.equal(sharedToken(origin+"/cv/"+token,"cv",origin),token);
+ for(const link of ["https://evil.example/cv/"+token,origin+"/jobs/"+token,origin+"/cv/"+token+"?x=1","file:///cv/"+token,"https://user:pass@career.example/cv/"+token])assert.throws(()=>sharedToken(link,"cv",origin));
+});
+test("CV import keeps only published CV content and refuses letter-only shares",()=>{
+ const cv=buildSharedCv(fixture(),DEFAULT_SHARE_OPTIONS,display,null,"both","LETTER_ONLY_CONTENT");
+ const imported=importCv(cv);
+ assert.equal(imported.name,"Ada");assert.ok(imported.text.includes("Developer"));
+ assert.ok(!imported.text.includes("private"));assert.ok(!imported.text.includes("LETTER_ONLY_CONTENT"));
+ assert.throws(()=>importCv({...cv,documentMode:"letter"}),/not_cv/);
+});
+test("job import includes published criteria without copying private fields",()=>{
+ const result=importJob({title:"Developer",company:"Example",location:"Paris",description:"Build software",criteria:"Python",notes:"PRIVATE"});
+ assert.ok(result.text.includes("Python"));assert.ok(!result.text.includes("PRIVATE"));
+});
+
+ test("public CV freezes typography without changing old publications",async()=>{
+ const {DEFAULT_CV_LAYOUT}=await import("../lib/career/cv-layout.ts");
+ const cvLayout={...DEFAULT_CV_LAYOUT,background:"ivory" as const};
+ const snapshot=buildSharedCv(fixture(),DEFAULT_SHARE_OPTIONS,{...display,cvLayout},null);
+ cvLayout.size=13;
+ assert.equal(snapshot.cvLayout?.size,10);
+ assert.equal(snapshot.cvLayout?.background,"ivory");
+ assert.equal(buildSharedCv(fixture(),DEFAULT_SHARE_OPTIONS,display,null).cvLayout,undefined);
+ assert.notEqual(snapshotFingerprint(snapshot),snapshotFingerprint({...snapshot,cvLayout:{...snapshot.cvLayout!,size:12}}));
+ });
+
+ test("excluded experiences never enter general or tailored publications; old snapshots stay frozen",()=>{
+ const data=fixture();const old=buildSharedCv(data,DEFAULT_SHARE_OPTIONS,display,null);const id=data.experiences[0].id;
+ data.experiences[0].showOnCv=false;
+ const general=buildSharedCv(data,DEFAULT_SHARE_OPTIONS,display,null);
+ assert.equal(general.experiences.length,1);assert.equal(old.experiences.length,2);
+ const tailored=buildSharedCv(data,DEFAULT_SHARE_OPTIONS,display,{title:"Engineer",summary:"",experiences:[{id,description:"Hidden role"}],skills:[],experienceOrder:"recent"});
+ assert.equal(tailored.experiences.length,0);
+ });
+
+
+test("translated titles survive public snapshots without altering source facts; legacy titles fall back",()=>{
+ const data=fixture();data.experiences[0].role="Chef de projet informatique";
+ const tailored={title:"IT Project Manager",summary:"",experiences:[{id:"2020",role:"IT Project Manager",description:"Managed projects"},{id:"2024",description:"Legacy"}],skills:[]};
+ const result=buildSharedCv(data,DEFAULT_SHARE_OPTIONS,{...display,locale:"en"},tailored);
+ assert.equal(result.experiences[0].role,"IT Project Manager");
+ assert.equal(result.experiences[1].role,data.experiences[1].role);
+ assert.equal(result.experiences[0].company,data.experiences[0].company);
+ assert.equal(result.experiences[0].startDate,data.experiences[0].startDate);
+ assert.equal(data.experiences[0].role,"Chef de projet informatique");
+ assert.equal(buildSharedCv(data,DEFAULT_SHARE_OPTIONS,display,{...tailored,experiences:[{...tailored.experiences[0],role:" "}]}).experiences[0].role,"Chef de projet informatique");
 });

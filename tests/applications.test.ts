@@ -26,7 +26,7 @@ test("removing an offer retains each document selection and content in a separat
       cvInstructions: "Keep my projects", letterInstructions: "Use a personal tone", cvTheme: "forest" as const, cvStructure: "sidebar" as const,
       includeImportedText: true, showLinkedinQr: true, letterText: "Dear Acme, my edited letter", letterGenerated: true, letterKey: "old-letter", tailoredCvKey: "old-cv",
       tailoredCv: { title: "My CV", summary: "Edited summary", experiences: [], skills: [], experienceOrder: "relevance" as const },
-      matchReport: { score: 70, verdict: "apply" as const, summary: "", strengths: [], gaps: [], recommendation: "" }, matchKey: "old-match" };
+      matchReport: { scoreExplanation: "", checks: [], score: 70, verdict: "apply" as const, summary: "", strengths: [], gaps: [], recommendation: "" }, matchKey: "old-match" };
     const before = structuredClone(source);
     const copy = documentsWithoutOffer(source, "00000000-0000-4000-8000-0000000000cc");
     assert.deepEqual(copy, { ...source, id: "00000000-0000-4000-8000-0000000000cc", name: "", jobTitle: "", company: "", jobOffer: "", matchReport: null, matchKey: "" });
@@ -62,7 +62,7 @@ test("applications round-trip between the app and database rows", () => {
     jobTitle: "Data engineer", company: "Acme", jobOffer: "Kubernetes", cvTheme: "ocean" as const,
     tailoredCv: { title: "Engineer", summary: "", experiences: [{ id: "e1", description: "APIs" }], skills: ["SQL"] },
     tailoredCvKey: "abc", letterText: "Dear team", letterGenerated: true,
-    matchReport: { score: 70, verdict: "apply" as const, summary: "", strengths: [], gaps: [], recommendation: "" },
+    matchReport: { scoreExplanation: "", checks: [], score: 70, verdict: "apply" as const, summary: "", strengths: [], gaps: [], recommendation: "" },
   };
   const row = applicationToRow(applicationInputSchema.parse(app));
   assert.equal(row.job_title, "Data engineer");
@@ -177,4 +177,29 @@ test("document metadata identifies manually edited CVs without relying on a gene
   assert.equal(summaryFromRow(row)?.hasCv, true);
   assert.equal(summaryFromRow({ ...row, cv_title: null, tailored_cv_key: "old-key" })?.hasCv, false);
   assert.equal(summaryFromRow({ ...row, cv_title: null, letter_generated: true })?.hasLetter, true);
+});
+
+ test("workspace dossier links preserve identity and strip it outside the studio", () => {
+  assert.deepEqual(readWorkspaceRoute(`?view=create&step=review&dossier=${ID}`, "offer"), { view: "create", step: "review", applicationId: ID });
+  assert.deepEqual(readWorkspaceRoute("?view=create&dossier=invalid", "offer"), { view: "create", step: "offer" });
+  assert.equal(workspaceRouteUrl("https://example.test/", { view: "create", step: "documents", applicationId: ID }), `/?view=create&step=documents&dossier=${ID}`);
+  assert.equal(workspaceRouteUrl(`https://example.test/?view=create&step=review&dossier=${ID}`, { view: "sharing", step: "review", applicationId: ID }), "/?view=sharing");
+});
+
+ test("CV layout survives saving, reopening and independent adaptation; invalid sizes are rejected",async()=>{
+ const {DEFAULT_CV_LAYOUT}=await import("../lib/career/cv-layout.ts");
+ const app={...emptyApplication(ID),cvLayout:{...DEFAULT_CV_LAYOUT,font:"georgia" as const,size:12}};
+ assert.deepEqual(applicationFromRow(applicationToRow(applicationInputSchema.parse(app)))?.cvLayout,app.cvLayout);
+ assert.deepEqual(documentsWithoutOffer(app,"copy").cvLayout,app.cvLayout);
+ assert.equal(applicationInputSchema.safeParse({...app,cvLayout:{...app.cvLayout,size:3}}).success,false);
+ assert.equal(applicationFromRow({...applicationToRow(app),cv_layout:{font:"malformed"}})?.cvLayout,undefined);
+ });
+
+test("workspace restores the selected letter and removes document state outside the studio", () => {
+ const route = readWorkspaceRoute(`?view=create&step=review&dossier=${ID}&document=letter`, "offer");
+ assert.equal(route.document,"letter");
+ const url = workspaceRouteUrl("https://example.test/",route);
+ assert.equal(readWorkspaceRoute(url.slice(url.indexOf("?")),"offer").document,"letter");
+ assert.equal(readWorkspaceRoute("?view=create&document=unknown","offer").document,undefined);
+ assert.equal(workspaceRouteUrl("https://example.test"+url,{...route,view:"documents"}),"/?view=documents");
 });

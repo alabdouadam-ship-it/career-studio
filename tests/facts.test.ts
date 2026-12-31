@@ -67,3 +67,12 @@ test("facts sent to AI keep ids and content but no bookkeeping", () => {
   assert.equal(JSON.stringify(facts).includes("sourceImportId"), false);
   assert.equal(JSON.stringify(facts).includes("edited"), false);
 });
+
+ test("excluded experiences stay in the profile but leave AI facts and change document fingerprints",()=>{
+ const data=typedInForm();const before=key(data);const id=data.experiences[0].id;
+ data.experiences[0].showOnCv=false;
+ assert.equal(careerFacts(data).experiences.some(e=>e.id===id),false);
+ assert.equal(legacyCareerFacts(data).experiences.some(e=>e.id===id),false);
+ assert.notEqual(key(data),before);
+ data.experiences[0].showOnCv=true;assert.equal(key(data),before);
+ });

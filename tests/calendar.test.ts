@@ -109,7 +109,7 @@ test("one appointment stored outside the app's rules never stops the calendar or
 });
 test("quotas count pending and completed correctly and free cancelled or declined bookings",()=>{
  const now=Date.parse("2026-10-01T12:00:00Z");const past="2026-09-30T12:00:00Z",future="2026-10-02T12:00:00Z";
- assert.deepEqual(quotaUsage([{status:"confirmed",ends_at:future},{status:"confirmed",ends_at:past},{status:"pending",ends_at:past},{status:"completed",ends_at:past},{status:"cancelled",ends_at:future},{status:"declined",ends_at:future}],now),{total:4,active:2});
+ assert.deepEqual(quotaUsage([{status:"confirmed",starts_at:past,ends_at:future},{status:"confirmed",starts_at:past,ends_at:past},{status:"pending",starts_at:past,ends_at:past},{status:"completed",starts_at:past,ends_at:past},{status:"cancelled",starts_at:past,ends_at:future},{status:"declined",starts_at:past,ends_at:future}],now),{total:3,active:1});
 });
 test("local datetime roundtrip preserves wall time and rejects invalid input",()=>{
  assert.equal(toLocalInput(fromLocalInput("2026-10-01T14:30")),"2026-10-01T14:30");
@@ -144,4 +144,15 @@ test("calendar failures distinguish reading, saving and validation without leaki
   assert.equal(calendarError("INVALID_INPUT"), "Check the required fields and the values entered, then try again.");
   assert.equal(calendarError("AUTH_REQUIRED", "read"), "Please sign in again.");
   assert.equal(calendarError("CONFLICT"), "This time is no longer available. Choose another time.");
+});
+
+import { invitationState } from "../lib/calendar/types.ts";
+test("invitation expiration and pending quotas follow the booking server rules",()=>{
+ const now=Date.parse("2026-10-04T12:00:00Z");
+ assert.equal(invitationState({active:true,expires_at:"2026-10-04T12:00:00Z"},now),"expired");
+ assert.equal(invitationState({active:false,expires_at:null},now),"inactive");
+ assert.equal(invitationState({active:true,expires_at:null},now),"active");
+ const pending={status:"pending" as const,starts_at:"2026-10-04T12:00:00Z",ends_at:"2026-10-04T13:00:00Z"};
+ assert.deepEqual(quotaUsage([pending],now),{total:0,active:0});
+ assert.deepEqual(quotaUsage([{...pending,starts_at:"2026-10-04T12:01:00Z"}],now),{total:1,active:1});
 });

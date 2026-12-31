@@ -1,0 +1,54 @@
+\set ON_ERROR_STOP on
+begin;
+insert into auth.users(id,email,created_at,raw_app_meta_data) values('22222222-2222-4222-8222-222222222222','delete@example.test',now(),'{}');
+insert into public.account_deletion_requests(user_id,eligible_at) values('22222222-2222-4222-8222-222222222222',now()-interval '1 day');
+insert into public.points_accounts(user_id) values('22222222-2222-4222-8222-222222222222');
+insert into public.points_ledger(user_id,kind,amount,description) values('22222222-2222-4222-8222-222222222222','grant',100,'PRIVATE REASON');
+insert into public.shared_cvs(user_id,token,label,snapshot) values('22222222-2222-4222-8222-222222222222',repeat('c',64),'Private','{"private":true}');
+set local role service_role;
+do $$ begin begin perform public.claim_account_purge('22222222-2222-4222-8222-222222222222');raise exception 'Disabled purge allowed';exception when insufficient_privilege then null;end;end $$;
+reset role;
+update public.purge_policy set enabled=true;
+update public.account_deletion_requests set cancelled_at=now();
+set local role service_role;
+do $$ begin begin perform public.claim_account_purge('22222222-2222-4222-8222-222222222222');raise exception 'Cancelled request claimed';exception when insufficient_privilege then null;end;end $$;
+reset role;
+update public.account_deletion_requests set cancelled_at=null,eligible_at=now()+interval '1 day';
+set local role service_role;
+do $$ begin begin perform public.claim_account_purge('22222222-2222-4222-8222-222222222222');raise exception 'Grace period bypassed';exception when insufficient_privilege then null;end;end $$;
+reset role;
+update public.account_deletion_requests set eligible_at=now()-interval '1 day';
+set local role service_role;
+select public.claim_account_purge('22222222-2222-4222-8222-222222222222');
+do $$ begin assert (public.claim_account_purge('22222222-2222-4222-8222-222222222222')->>'busy')::boolean;end $$;
+reset role;
+update public.purge_jobs set lease_until=now()-interval '1 second';
+set local role service_role;
+select public.claim_account_purge('22222222-2222-4222-8222-222222222222');
+do $$ begin assert (select attempts=2 from public.purge_jobs where user_id='22222222-2222-4222-8222-222222222222');end $$;
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
+do $$ begin
+ begin perform public.change_my_account_deletion('cancel',1);raise exception 'Cancel after start allowed';exception when object_not_in_prerequisite_state then null;end;
+ begin perform public.claim_account_purge(auth.uid());raise exception 'User claim allowed';exception when insufficient_privilege then null;end;
+end $$;
+reset role;
+savepoint before_delete;
+-- Emulates Auth hard DELETE. The hosted Auth API itself is not called in this test.
+delete from auth.users where id='22222222-2222-4222-8222-222222222222';
+do $$ begin
+ assert not exists(select 1 from public.shared_cvs where token=repeat('c',64));
+ assert not exists(select 1 from public.points_accounts where user_id='22222222-2222-4222-8222-222222222222');
+ assert (select state='completed' and expires_at=now()+interval '3 months' and points_summary::text not like '%PRIVATE%' from public.purge_jobs where user_id='22222222-2222-4222-8222-222222222222');
+end $$;
+rollback to before_delete;
+do $$ begin assert (select state='running' from public.purge_jobs where user_id='22222222-2222-4222-8222-222222222222'),'rollback must restore job';end $$;
+delete from auth.users where id='22222222-2222-4222-8222-222222222222';
+set local role authenticated;
+do $$ begin assert not public.account_is_active();begin perform public.enforce_account_access();raise exception 'Old JWT accepted';exception when insufficient_privilege then null;end;end $$;
+reset role;
+update public.purge_jobs set expires_at=now()-interval '1 second';
+set local role service_role;
+do $$ begin assert public.expire_purge_archives()=1; assert public.expire_purge_archives()=0;end $$;
+rollback;

@@ -11,6 +11,15 @@ const B = "00000000-0000-4000-8000-00000000000b";
 const S1 = "00000000-0000-4000-8000-000000000001";
 const S2 = "00000000-0000-4000-8000-000000000002";
 
+test("driving licence round-trips through the profile without exposing a database field",()=>{
+ const rows={profile:{driving_license:"B"},experiences:[],education:[],skills:[],credentials:[],hobbies:[],experienceSkills:[],latestImport:null};
+ const data=careerDataFromRows(rows);
+ assert.equal(data.profile.drivingLicense,"B");assert.equal("driving_license" in data.profile,false);
+ const payload=toRpcPayload(careerChangesSchema.parse({profile:{...data.profile,drivingLicense:"A, B"}}));
+ assert.equal((payload.profile as {driving_license:string}).driving_license,"A, B");
+ assert.equal(careerChangesSchema.safeParse({profile:{drivingLicense:"x".repeat(81)}}).success,false);
+});
+
 test("database rows become ordered career data with experience skill names", () => {
   const data = careerDataFromRows({
     profile: { name: "Ada", email: "ada@example.com", title: null },
@@ -99,4 +108,13 @@ test("save size counts encoded bytes and accepts imports above the old 1 MiB tra
   assert.equal(savePayloadFits("x".repeat(MAX_SAVE_BYTES - 2)), true);
   assert.equal(savePayloadFits("x".repeat(MAX_SAVE_BYTES - 1)), false);
   assert.equal(savePayloadFits({ text: "\n".repeat(1600000) }), false, "JSON escaping counts too");
+});
+
+test("experience visibility persists through loading and edits, with legacy records included",()=>{
+ const loaded=careerDataFromRows({profile:{},experiences:[{id:A,show_on_cv:false},{id:B}],education:[],skills:[],credentials:[],hobbies:[],experienceSkills:[],latestImport:null});
+ assert.equal(loaded.experiences[0].showOnCv,false);
+ assert.notEqual(loaded.experiences[1].showOnCv,false);
+ const {changes}=saveExperienceChanges(loaded,{...loaded.experiences[0],description:"Edited"},newId);
+ const payload=toRpcPayload(careerChangesSchema.parse(changes));
+ assert.equal((payload.experiences as {show_on_cv:boolean}[])[0].show_on_cv,false);
 });

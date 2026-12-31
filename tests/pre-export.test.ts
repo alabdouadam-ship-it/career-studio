@@ -67,3 +67,25 @@ test("page estimates round up, with a pixel of tolerance for a full page", () =>
   assert.equal(estimatedA4Pages(0, 1123), null);
   assert.equal(estimatedA4Pages(500, 0), null);
 });
+
+
+test("sharing respects hidden contact fields without skipping visible missing details", () => {
+  const warnings = ids({ ...base, profile: { ...profile, phone: "", email: "" }, hiddenContactFields: ["phone"], checkCvLength: false, cvPages: null });
+  assert.deepEqual(warnings, ["email"]);
+});
+
+test("confirmation details remain available in the final review", () => {
+  const warnings = preExportWarnings({ ...base, cvConfirmations: ["Confirm team size", "Confirm dates"] });
+  assert.equal(warnings.find(w => w.id === "cv-confirmations")?.detail?.value, "Confirm team size · Confirm dates");
+});
+
+test("parenthetical notes in offer company name do not trigger a false missing-company warning", () => {
+  assert.deepEqual(
+    ids({ ...base, letterText: "Je souhaite rejoindre Atelier Boréal pour ce poste.", company: "Atelier Boréal (test fictif)" }),
+    [],
+  );
+  assert.deepEqual(
+    ids({ ...base, letterText: "Je souhaite rejoindre une autre équipe.", company: "Atelier Boréal (test fictif)" }),
+    ["letter-company-missing"],
+  );
+});

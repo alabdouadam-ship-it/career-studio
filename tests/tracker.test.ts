@@ -66,3 +66,20 @@ test("reminder timing uses the local calendar day and completion takes precedenc
   assert.equal(reminderTiming(reminder, "2026-10-02"), "overdue");
   assert.equal(reminderTiming({ ...reminder, done: true }, "2026-10-02"), "done");
 });
+
+
+test("next action prioritizes unfinished reminders and resumes suggestions when done", async () => {
+  const { nextApplicationAction, emptyTracker } = await import("../lib/career/tracker.ts");
+  const tracker = { ...emptyTracker("test"), status: "interview" as const, reminder: { action: "Call Alex", date: "2026-10-02", done: false } };
+  assert.equal(nextApplicationAction(tracker, true).label, "Call Alex");
+  assert.equal(nextApplicationAction({ ...tracker, reminder: { ...tracker.reminder, done: true } }, true).target, "interview");
+  assert.equal(nextApplicationAction(undefined, false).target, "documents");
+  assert.equal(nextApplicationAction(undefined, true).target, "tracker");
+  // When an offer is not recommended, suggest reviewing requirements instead of generating documents,
+  // while an explicit active reminder still wins.
+  const blocked = nextApplicationAction(undefined, false, "not_recommended");
+  assert.equal(blocked.target, "tracker");
+  assert.equal(blocked.label, "Review blocking requirements or archive this offer");
+  const withReminder = { ...emptyTracker("test"), reminder: { action: "Check licence", date: "2026-10-05", done: false } };
+  assert.equal(nextApplicationAction(withReminder, false, "not_recommended").label, "Check licence");
+});

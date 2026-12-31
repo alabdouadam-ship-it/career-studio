@@ -1,3 +1,4 @@
+import { jobMatchSchema } from "../lib/ai/schemas.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AIError, buildPrompt, requestSchema, resolveConfig, runAI, type Provider, type AIConfig } from "../lib/ai/engine.ts";
@@ -231,4 +232,160 @@ test("optional review lists can be absent or longer without losing the core desc
  const value={assessment:"needs_detail",explanation:"Scope is missing",description:"Created reports",strengths:Array(8).fill("Reports")};
  const result=await runAI(input,config("gemini"),async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(value)}]}}]}));
  const data=JSON.parse(result.text);assert.equal(data.strengths.length,5);assert.deepEqual(data.questions,[]);assert.deepEqual(data.improvements,[]);assert.equal(data.description,value.description);
+});
+
+test("job match explanations remain optional for saved reports", () => {
+  const legacy = jobMatchSchema.parse({score:65, verdict:"prepare_then_apply", summary:"", strengths:[], gaps:[], recommendation:""});
+  assert.equal(legacy.scoreExplanation, "");
+  assert.deepEqual(legacy.checks, []);
+  const current = jobMatchSchema.parse({...legacy, scoreExplanation:"Python is documented; the licence is unknown.", checks:[{point:"Licence",question:"Do you hold this licence?"}]});
+  assert.equal(current.checks[0].question, "Do you hold this licence?");
+});
+
+
+test("interview preparation requires usable structured questions", async () => {
+  const { interviewPreparationSchema } = await import("../lib/ai/schemas.ts");
+  assert.equal(interviewPreparationSchema.safeParse({ introduction: "Hello", questions: [], askRecruiter: [], confirmations: [] }).success, false);
+  assert.equal(interviewPreparationSchema.safeParse({ introduction: "Hello", questions: [{ question: "Describe a project", evidence: "", guidance: "Use a real example" }], askRecruiter: [], confirmations: ["Confirm results"] }).success, true);
+});
+
+
+test("interview preparation uses the shared AI engine and rejects malformed output", async () => {
+  const input = { task: "prepare_interview" as const, context: "Engineer at Acme; role: technical lead", language: "fr" as const };
+  const output = { introduction: "Engineer", questions: [{ question: "A project?", evidence: "Engineer at Acme", guidance: "Describe your own actions" }], askRecruiter: ["Team priorities?"], confirmations: [] };
+  assert.equal(requestSchema.safeParse(input).success, true);
+  const result = await runAI(input, config("gemini"), async () => Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(output) }] } }] }));
+  assert.deepEqual(JSON.parse(result.text), output);
+  await assert.rejects(runAI(input, config("gemini"), async () => Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "{}" }] } }] })), AIError);
+});
+
+test("interview debrief uses notes, honors style instructions and prohibits invented commitments",()=>{
+ const parsed=requestSchema.parse({task:"interview_report",context:'{"notes":"Asked about remote work"}',instructions:"Keep it short",language:"en"});
+ const prompt=buildPrompt(parsed);
+ assert.match(prompt.system,/Never invent statements, commitments/);
+ assert.match(prompt.user,/Keep it short/);
+ assert.match(prompt.user,/Asked about remote work/);
+ assert.equal(resolveConfig({AI_PROVIDER:"gemini",AI_MODEL:"test",GEMINI_API_KEY:"test"},"interview_report").maxTokens,4096);
+});
+
+
+test("CV generation requests translated experience titles and retains them in the response",async()=>{
+ const {tailoredCvSchema}=await import("../lib/ai/schemas.ts");
+ const prompt=buildPrompt({task:"rewrite_cv",language:"en",context:"{}"});
+ assert.match(prompt.system,/translating its supplied job title/);
+ assert.match(prompt.system,/Write the result in English/);
+ assert.match(prompt.system,/Preserve seniority/);
+ const generated={title:"Project Manager",summary:"Summary",experiences:[{id:"1",role:"IT Project Manager",description:"Managed projects"}],skills:[]};
+ const response=await runAI({task:"rewrite_cv",language:"en",context:"{}"},config("gemini"),async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(generated)}]}}]}));
+ assert.equal(tailoredCvSchema.parse(JSON.parse(response.text)).experiences[0].role,"IT Project Manager");
+ assert.equal(tailoredCvSchema.parse({...generated,experiences:[{id:"1",description:"Legacy"}]}).experiences[0].role,undefined);
+});
+
+
+for(const [language,sourceRole,role,description] of [
+ ["fr","IT Project Manager","Chef de projet informatique","Pilotage de projets informatiques."],
+ ["en","Chef de projet informatique","IT Project Manager","Managed IT projects."],
+] as const){
+ test(`CV experience wording follows document language ${language} independently of source`,async()=>{
+  const context=JSON.stringify({experiences:[{id:"experience-1",role:sourceRole,company:"Acme"}]});
+  const request={task:"rewrite_cv" as const,language,context};
+  const prompt=buildPrompt(request);
+  assert.match(prompt.system,new RegExp(`Write the result in ${language==="fr"?"French":"English"}`));
+  assert.match(prompt.system,/governs both role and description/);
+  assert.match(prompt.system,/mixed-language profiles/);
+  const output={title:role,summary:description,experiences:[{id:"experience-1",role,description}],skills:[]};
+  const result=await runAI(request,config("gemini"),async()=>Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify(output)}]}}]}));
+  const parsed=JSON.parse(result.text);
+  assert.equal(parsed.experiences[0].role,role);
+  assert.equal(parsed.experiences[0].description,description);
+  assert.equal(JSON.parse(context).experiences[0].role,sourceRole);
+ });
+}
+
+test("AI_FAST_MODEL routes only lightweight tasks with main model as first fallback", () => {
+  const env = {
+    AI_PROVIDER: "gemini",
+    AI_MODEL: "gemini-3.8-flash",
+    AI_FALLBACK_MODEL: "gemini-3.1-flash-lite, gemini-backup",
+    AI_FAST_MODEL: "gemini-3.1-flash-lite",
+    GEMINI_API_KEY: "test-key",
+  };
+  for (const fastTask of ["name_application", "contextualize_transcript"] as const) {
+    const cfg = resolveConfig(env, fastTask);
+    assert.equal(cfg.model, "gemini-3.1-flash-lite");
+    assert.deepEqual(cfg.fallbackModels, ["gemini-3.8-flash", "gemini-backup"]);
+  }
+  for (const coreTask of ["rewrite_cv", "analyze_job", "generate_letter", "prepare_interview", "structure_experience", "extract_profile"] as const) {
+    const cfg = resolveConfig(env, coreTask);
+    assert.equal(cfg.model, "gemini-3.8-flash");
+    assert.deepEqual(cfg.fallbackModels, ["gemini-3.1-flash-lite", "gemini-backup"]);
+  }
+});
+
+test("Gemini uses JSON mode and task-appropriate temperature", async () => {
+  const seen: Array<{ task: string; generationConfig: Record<string, unknown> }> = [];
+  const capture = (payload: string): typeof fetch => async (_url, options) => {
+    const body = JSON.parse(String(options?.body));
+    seen.push({ task: String(seen.length), generationConfig: body.generationConfig });
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: payload }] } }] });
+  };
+  await runAI(
+    { task: "analyze_job", context: "{}" },
+    config("gemini"),
+    capture(JSON.stringify({ score: 85, verdict: "apply", summary: "Strong.", strengths: [], gaps: [], recommendation: "Apply." })),
+  );
+  await runAI(
+    { task: "rewrite_cv", context: "{}" },
+    config("gemini"),
+    capture(JSON.stringify({ title: "Lead", summary: "Summary", experiences: [], skills: [] })),
+  );
+  await runAI({ task: "generate_letter", context: "Confirmed: engineer at Acme." }, config("gemini"), capture("Dear Hiring Manager,\n\nLetter body."));
+
+  assert.equal(seen[0].generationConfig.responseMimeType, "application/json");
+  assert.equal(seen[0].generationConfig.temperature, 0.15);
+  assert.equal(seen[1].generationConfig.responseMimeType, "application/json");
+  assert.equal(seen[1].generationConfig.temperature, 0.4);
+  assert.equal(seen[2].generationConfig.responseMimeType, undefined);
+  assert.equal(seen[2].generationConfig.temperature, 0.4);
+});
+
+test("structured tasks retry once on transient invalid_response and fail after retry if persistent", async () => {
+  let calls = 0;
+  const recoveringTransport: typeof fetch = async () => {
+    calls += 1;
+    const text = calls === 1 ? "not valid json" : JSON.stringify({ name: "Backend Lead – Acme" });
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text }] } }] });
+  };
+  const recovered = await runAI({ task: "name_application", context: "{}" }, config("gemini"), recoveringTransport, async () => {});
+  assert.equal(calls, 2);
+  assert.equal(JSON.parse(recovered.text).name, "Backend Lead – Acme");
+
+  let persistentCalls = 0;
+  const brokenTransport: typeof fetch = async () => {
+    persistentCalls += 1;
+    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "still broken" }] } }] });
+  };
+  await assert.rejects(
+    runAI({ task: "name_application", context: "{}" }, config("gemini"), brokenTransport, async () => {}),
+    (error: unknown) => error instanceof AIError && error.code === "invalid_response",
+  );
+  assert.equal(persistentCalls, 2);
+});
+
+test("upgraded core prompts retain required safeguards and add quality guidance", () => {
+  const cv = buildPrompt({ task: "rewrite_cv", language: "en", context: "{}" }).system;
+  assert.match(cv, /action verb/i);
+  assert.match(cv, /ATS keywords/i);
+
+  const letter = buildPrompt({ task: "generate_letter", language: "fr", context: "{}" }).system;
+  assert.match(letter, /three focused body paragraphs/i);
+  assert.match(letter, /\[À confirmer : question\]/);
+
+  const interview = buildPrompt({ task: "prepare_interview", language: "en", context: "{}" }).system;
+  assert.match(interview, /STAR structure/);
+  assert.match(interview, /pitfall to avoid/i);
+
+  const extract = buildPrompt({ task: "extract_profile", context: "CV text" }).system;
+  assert.match(extract, /multi-column layout/i);
+  assert.match(extract, /spoken\/human languages/i);
 });
