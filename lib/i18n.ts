@@ -969,6 +969,10 @@ export const french: Record<string, string> = {
   "Generate again": "Générer à nouveau",
   "Review blocking requirements or mark as withdrawn": "Vérifier les prérequis bloquants ou marquer comme retirée",
   "Conflict to resolve": "Conflit à résoudre",
+  "Two independent sections: record a status change below, or save your notes and reminder. Unsaved changes remain visible.": "Deux sections indépendantes : enregistrez un changement de statut ci-dessous, ou sauvegardez vos notes et votre rappel. Les modifications non enregistrées restent visibles.",
+  "Replace this link?": "Remplacer ce lien ?",
+  "The old link will stop working. Appointment history is kept.": "L’ancien lien cessera de fonctionner. L’historique des rendez-vous est conservé.",
+  "This availability or activity will be removed from your calendar.": "Cette disponibilité ou activité sera retirée de votre calendrier.",
 };
 
 const english = Object.fromEntries(Object.entries(french).map(([key, value]) => [value, key]));

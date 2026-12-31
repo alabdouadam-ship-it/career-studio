@@ -9,16 +9,32 @@ import { createClient } from "@/lib/supabase/server";
 import { accountAccess, aiServiceAvailable } from "@/lib/account-access";
 import { routedText, routingEnabled } from "./routing-server";
 
-export async function generateAI(request: AIRequest, context: { userId: string; signal?: AbortSignal }) {
+export type GenerateAIContext = {
+  userId: string;
+  signal?: AbortSignal;
+  /** Pre-created authenticated Supabase client from the route handler. */
+  client?: Awaited<ReturnType<typeof createClient>>;
+  /** Pre-verified account kind from the route handler. */
+  accountKind?: Awaited<ReturnType<typeof accountKind>>;
+  /** True when aiServiceAvailable and accountAccess were already verified for this request. */
+  accessVerified?: boolean;
+};
+
+export async function generateAI(request: AIRequest, context: GenerateAIContext) {
   return budgetContext.run(budgetContext.getStore()??{userId:context.userId},()=>generateWithBudget(request,context));
 }
-async function generateWithBudget(request: AIRequest, context: { userId: string; signal?: AbortSignal }) {
+async function generateWithBudget(request: AIRequest, context: GenerateAIContext) {
   if (!context.userId) throw new Error("Authentication required");
-  const client=await createClient();
-  if(request.task!=="interview_report"&&request.task!=="contextualize_transcript"&&request.task.startsWith("recruiter_")!==((await accountKind(client))==="recruiter"))throw new AIError("forbidden","This action is not available for this account type.",403);
+  const client = context.client ?? (await createClient());
+  const kind = context.accountKind ?? (await accountKind(client));
+  if(request.task!=="interview_report"&&request.task!=="contextualize_transcript"&&request.task.startsWith("recruiter_")!==(kind==="recruiter"))throw new AIError("forbidden","This action is not available for this account type.",403);
+  let firstAttempt = true;
   const beforeAttempt=async(tokens:number)=>{
-    if(!await aiServiceAvailable(client))throw new AIError("maintenance","AI is temporarily paused. Please try again later.",503);
-    if(await accountAccess(client)!=="active")throw new AIError("access_suspended","AI access is suspended. Contact support.",403);
+    if (!(firstAttempt && context.accessVerified)) {
+      if(!await aiServiceAvailable(client))throw new AIError("maintenance","AI is temporarily paused. Please try again later.",503);
+      if(await accountAccess(client)!=="active")throw new AIError("access_suspended","AI access is suspended. Contact support.",403);
+    }
+    firstAttempt = false;
     const {error}=await client.rpc("reserve_ai_attempt",{output_tokens:tokens});
     if(error)throw new AIError(error.code==="CS429"?"user_budget":"budget_unavailable",
       error.code==="CS429"?allowanceMessage(error.details,request.language):"AI usage protection is unavailable. Check the database migration.",error.code==="CS429"?429:503);

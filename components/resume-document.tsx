@@ -229,10 +229,10 @@ export function ResumeDocument({
               {experiences.map((item) => (
                 <div className="resume-entry" key={item.id}>
                   <div className="resume-entry-heading">
-                    <div><h3 className="resume-role-title">{item.role}</h3>{item.company&&<strong className="resume-company">{item.company}</strong>}{item.location&&<span className="resume-location">{item.location}</span>}</div>
+                    <div dir="auto"><h3 className="resume-role-title">{item.role}</h3>{item.company&&<strong className="resume-company">{item.company}</strong>}{item.location&&<span className="resume-location">{item.location}</span>}</div>
                     <small>{humanDate(item.startDate, item.endDate, item.current, locale)}</small>
                   </div>
-                  {!formatDescriptions ? (item.description && <p>{item.description}</p>) : descriptionBlocks(item.description).map((block, index) => block.kind === "list" ? <ul className="resume-description-list" key={index}>{block.lines.map((line, i) => <li key={i}>{line}</li>)}</ul> : <p key={index}>{block.lines.join("\n")}</p>)}
+                  {!formatDescriptions ? (item.description && <p dir="auto">{item.description}</p>) : descriptionBlocks(item.description).map((block, index) => block.kind === "list" ? <ul className="resume-description-list" key={index}>{block.lines.map((line, i) => <li dir="auto" key={i}>{line}</li>)}</ul> : <p dir="auto" key={index}>{block.lines.join("\n")}</p>)}
                 </div>
               ))}
             </section>
@@ -243,10 +243,10 @@ export function ResumeDocument({
               {education.map((item) => (
                 <div className="resume-entry" key={item.id}>
                   <div className="resume-entry-heading">
-                    <div><h3 className="resume-role-title">{item.qualification}</h3>{item.institution&&<strong className="resume-company">{item.institution}</strong>}{item.location&&<span className="resume-location">{item.location}</span>}</div>
+                    <div dir="auto"><h3 className="resume-role-title">{item.qualification}</h3>{item.institution&&<strong className="resume-company">{item.institution}</strong>}{item.location&&<span className="resume-location">{item.location}</span>}</div>
                     <small>{humanDate(item.startDate, item.endDate, false, locale)}</small>
                   </div>
-                  {item.details && <p>{item.details}</p>}
+                  {item.details && <p dir="auto">{item.details}</p>}
                 </div>
               ))}
             </section>
@@ -265,8 +265,8 @@ export function ResumeDocument({
       <header className="resume-header">
         <div className="resume-identity">
           <div className="resume-kicker">{t("CURRICULUM VITAE")}</div>
-          {profile.name.trim() && <h1>{profile.name}</h1>}
-          {profile.title.trim() && <div className="resume-title">{profile.title}</div>}
+          {profile.name.trim() && <h1 dir="auto">{profile.name}</h1>}
+          {profile.title.trim() && <div dir="auto" className="resume-title">{profile.title}</div>}
         </div>
         {!ats && linkedinQr && linkedin && (
           <a className="resume-qr" href={linkedin} rel="noreferrer" target="_blank">

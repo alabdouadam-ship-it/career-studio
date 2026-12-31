@@ -34,6 +34,40 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
     const release = holdRecoveryLock(id);
     let active = true;
     let hadJournal = false;
+    let pendingEntries: SaveEntry<T>[] | null = null;
+    let lastJournalWriteAt = 0;
+    let journalTimer: ReturnType<typeof setTimeout> | null = null;
+    const JOURNAL_THROTTLE_MS = 1000;
+
+    const flushJournal = () => {
+      if (journalTimer !== null) {
+        clearTimeout(journalTimer);
+        journalTimer = null;
+      }
+      if (pendingEntries === null) return;
+      const entries = pendingEntries;
+      pendingEntries = null;
+      lastJournalWriteAt = Date.now();
+      try {
+        if (entries.length) {
+          writeRecovery(localStorage, { id, owner, kind, updatedAt: lastJournalWriteAt, data: entries });
+          hadJournal = true;
+          broadcastRecoveryChanged();
+        } else {
+          removeRecovery(localStorage, id);
+          if (hadJournal) {
+            hadJournal = false;
+            broadcastRecoveryChanged();
+          }
+        }
+        journalHealthy.current = true;
+        setRecoveryError(false);
+      } catch {
+        journalHealthy.current = false;
+        setRecoveryError(true);
+      }
+    };
+
     const refreshRecovery = () => {
       void liveRecoveryIds().then((live) => {
         if (!active) return;
@@ -50,7 +84,8 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
     };
     refreshRecovery();
     const onVisibility = () => {
-      if (document.visibilityState === "visible") refreshRecovery();
+      if (document.visibilityState === "hidden") flushJournal();
+      else if (document.visibilityState === "visible") refreshRecovery();
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || event.key.startsWith(RECOVERY_KEY_PREFIX)) refreshRecovery();
@@ -63,29 +98,30 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
       }
     } catch { channel = null; }
     window.addEventListener("focus", refreshRecovery);
+    window.addEventListener("pagehide", flushJournal);
+    window.addEventListener("beforeunload", flushJournal);
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("storage", onStorage);
     queue.setJournal(entries => {
-      try {
-        if (entries.length) {
-          writeRecovery(localStorage, { id, owner, kind, updatedAt: Date.now(), data: entries });
-          hadJournal = true;
-          broadcastRecoveryChanged();
-        } else {
-          removeRecovery(localStorage, id);
-          if (hadJournal) {
-            hadJournal = false;
-            broadcastRecoveryChanged();
-          }
-        }
-        journalHealthy.current = true;
-        setRecoveryError(false);
-      } catch { journalHealthy.current = false; setRecoveryError(true); }
+      pendingEntries = entries;
+      if (entries.length === 0) {
+        flushJournal();
+        return;
+      }
+      const elapsed = Date.now() - lastJournalWriteAt;
+      if (elapsed >= JOURNAL_THROTTLE_MS) {
+        flushJournal();
+      } else if (journalTimer === null) {
+        journalTimer = setTimeout(flushJournal, JOURNAL_THROTTLE_MS - elapsed);
+      }
     });
     return () => {
       active = false;
+      flushJournal();
       queue.setJournal(null);
       window.removeEventListener("focus", refreshRecovery);
+      window.removeEventListener("pagehide", flushJournal);
+      window.removeEventListener("beforeunload", flushJournal);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("storage", onStorage);
       channel?.close();

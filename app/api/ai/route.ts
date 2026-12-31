@@ -46,7 +46,13 @@ export async function POST(request: Request) {
     if (!parsed.success) return json({ error: { code: "invalid_request", message: "Check the task and supplied information." } }, 400);
     const kind=await accountKind(supabase);
     if(parsed.data.task!=="interview_report"&&parsed.data.task!=="contextualize_transcript"&&parsed.data.task.startsWith("recruiter_")!==(kind==="recruiter"))return json({error:{code:"forbidden",message:"This action is not available for this account type."}},403);
-    const run = () => generateAI(parsed.data, { userId: data.user.id, signal: request.signal });
+    const run = () => generateAI(parsed.data, {
+      userId: data.user.id,
+      signal: request.signal,
+      client: supabase,
+      accountKind: kind,
+      accessVerified: true,
+    });
     const inputHash = hashInput(JSON.stringify(parsed.data));
     let action = parsed.data.task as PointAction;
     const parent = request.headers.get("x-points-regenerate");

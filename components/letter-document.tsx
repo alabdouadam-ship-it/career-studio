@@ -25,13 +25,13 @@ export function LetterDocument({
       <header className="letter-paper-header">
         <div>
           <div className="resume-kicker">{t("MOTIVATION LETTER")}</div>
-          {profile.name.trim() && <strong>{profile.name}</strong>}
+          {profile.name.trim() && <strong dir="auto">{profile.name}</strong>}
         </div>
         <div>{[profile.email, profile.phone, profile.location].filter(Boolean).join(" · ")}</div>
       </header>
       <div className="letter-paper-body">
         {paragraphs.map((paragraph, index) => (
-          <p className={index === 0 ? "letter-first-line" : ""} key={index}>{paragraph}</p>
+          <p dir="auto" className={index === 0 ? "letter-first-line" : ""} key={index}>{paragraph}</p>
         ))}
       </div>
     </article>
