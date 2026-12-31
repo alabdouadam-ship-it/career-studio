@@ -69,11 +69,11 @@ export function LoginContent({
     {
       kind: "candidate",
       Icon: Sprout,
-      title: fr ? "Connectez-vous à votre espace" : "Sign in to your workspace",
+      title: fr ? "Nouveau ou déjà inscrit" : "New or returning",
       description: registrationOpen
         ? fr
-          ? "Créez votre compte ou retrouvez votre espace avec Google."
-          : "Create your account or sign in with Google."
+          ? "Créez votre compte ou retrouvez votre espace avec Google. Profil et exports PDF/Word toujours gratuits ; seuls les outils IA utilisent des points."
+          : "Create your account or sign in with Google. Profile and PDF/Word exports are always free; only AI tools use points."
         : fr
           ? "Connexion réservée aux comptes existants et aux personnes invitées."
           : "Sign-in is reserved for existing accounts and invited people.",
@@ -127,6 +127,11 @@ export function LoginContent({
               <a href="/support">{fr ? "Aide" : "Help"}</a>
             </nav>
             <LanguageControls />
+            {registrationOpen && (
+              <a href="#connexion" className="button button-outline landing-signin-link">
+                {fr ? "Se connecter" : "Sign in"}
+              </a>
+            )}
             <a href={registrationOpen ? "#connexion" : "#invitation"} className="button button-primary">
               {registrationOpen
                 ? fr

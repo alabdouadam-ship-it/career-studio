@@ -90,6 +90,13 @@ export function emptyApplication(id: string, documentLanguage: DocumentLanguage 
   };
 }
 
+/** Minimum job-offer length before enabling a paid AI fit analysis. */
+export const MIN_ANALYZE_OFFER_CHARS = 30;
+
+export function canAnalyzeJobOffer(jobOffer: string, profileReady: boolean, analyzing: boolean): boolean {
+  return jobOffer.trim().length >= MIN_ANALYZE_OFFER_CHARS && profileReady && !analyzing;
+}
+
 /** An application is only stored once the user has entered or generated something. */
 export function hasApplicationContent(app: Application) {
   return Boolean(app.cvLayout || app.name.trim() || app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim() || app.cvInstructions.trim() || app.letterInstructions.trim() || app.letterText.trim() || app.tailoredCv || app.matchReport);

@@ -155,6 +155,7 @@ import {
   adaptDocumentsToOffer,
   documentsWithoutOffer,
   cleanApplicationName,
+  canAnalyzeJobOffer,
   hasApplicationContent,
   hasJobTarget,
   summaryOf,
@@ -1293,6 +1294,7 @@ export default function CareerWorkspace({
   const [adaptationNotice, setAdaptationNotice] = useState("");
   const lastApplicationJson = useRef(applicationJson);
   const lastSavedJsonRef = useRef(applicationJson);
+  const transientDraftIdsRef = useRef<Set<string>>(new Set());
   // Content-bound snapshot set when an application is loaded, so loading it
   // does not count as an edit — while any genuine subsequent edit is never swallowed.
   const skipApplicationSaveRef = useRef<string | null>(null);
@@ -1309,7 +1311,22 @@ export default function CareerWorkspace({
       return;
     }
     const app = JSON.parse(applicationJson) as Application;
-    if (!hasApplicationContent(app)) return;
+    if (app.tailoredCv || app.letterGenerated || app.matchReport) {
+      transientDraftIdsRef.current.delete(app.id);
+    }
+    if (!hasApplicationContent(app)) {
+      applicationSync.cancel("application:" + app.id);
+      lastApplicationJson.current = applicationJson;
+      if (transientDraftIdsRef.current.has(app.id)) {
+        transientDraftIdsRef.current.delete(app.id);
+        setApplications((list) => list.filter((item) => item.id !== app.id));
+        applicationSync.save({ kind: "delete", id: app.id }, { key: "application:" + app.id, label: t("Delete this application"), supersede: true });
+      }
+      return;
+    }
+    if (!applications.some((item) => item.id === app.id) && !app.tailoredCv && !app.letterGenerated && !app.matchReport) {
+      transientDraftIdsRef.current.add(app.id);
+    }
     lastApplicationJson.current = applicationJson;
     saveApplicationDebounced("application:" + app.id, { kind: "save", app }, {
       delay: 1000,
@@ -1319,6 +1336,12 @@ export default function CareerWorkspace({
     // t only changes with the language; the label is informational.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applicationId, applicationJson, saveApplicationDebounced]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const activeTab = document.querySelector<HTMLElement>(".hub-tabs .hub-tab.active");
+    activeTab?.scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" });
+  }, [view]);
 
   const applicationList: ApplicationSummary[] = hasApplicationContent(currentApplication)
     ? [summaryOf(currentApplication, applications.find(item => item.id === applicationId)?.updatedAt), ...applications.filter((item) => item.id !== applicationId)]
@@ -1612,7 +1635,10 @@ export default function CareerWorkspace({
     if (generating.length || analyzingMatch || switchingApplication || namingIds.includes(id)) return;
     const target = id === applicationId ? currentApplication : applicationList.find((item) => item.id === id);
     if (!target) return;
-    if (!await confirmAction({ title: t(hasJobTarget(target) ? "Delete this application" : "Delete document"), subject: applicationLabel(target) || t("Documents without an offer"), description: t(hasJobTarget(target) ? "Delete this application, its documents, its match report, and its history?" : "Delete this document and its saved versions?") + " " + t("Shared links and calendar appointments are kept. Manage shared copies in My shared links."), action: t("Delete"), destructive: true })) return;
+    const targetTitle = applicationLabel(target) || t(hasJobTarget(target) ? "Untitled application" : "Documents without an offer");
+    const docCount = ("tailoredCv" in target ? Number(Boolean(target.tailoredCv)) + Number(Boolean(target.letterGenerated)) : Number(Boolean(target.hasCv)) + Number(Boolean(target.hasLetter)));
+    const docSuffix = docCount > 0 ? ` (${docCount} ${locale === "fr" ? (docCount > 1 ? "documents" : "document") : (docCount > 1 ? "documents" : "document")})` : "";
+    if (!await confirmAction({ title: t(hasJobTarget(target) ? "Delete this application" : "Delete document"), subject: targetTitle + docSuffix, description: t(hasJobTarget(target) ? "Delete this application, its documents, its match report, and its history?" : "Delete this document and its saved versions?") + " " + t("Shared links and calendar appointments are kept. Manage shared copies in My shared links."), action: t("Delete"), destructive: true })) return;
     applicationSync.cancel("application:" + id);
     applicationSync.save({ kind: "delete", id }, { key: "application:" + id, label: t("Delete this application") });
     setApplications((list) => list.filter((item) => item.id !== id));
@@ -2012,7 +2038,7 @@ export default function CareerWorkspace({
       return;
     }
     const submitter = (event.nativeEvent as SubmitEvent | undefined)?.submitter as HTMLButtonElement | null;
-    const addAnother = submitter?.value === "another";
+    const addAnother = submitter?.value === "another" || form.get("addAnother") === "1";
     setWorkspace(apply);
     sync.save(changes, { key: `${key}:${id}`, label });
     setView(nextView);
@@ -3470,7 +3496,7 @@ export default function CareerWorkspace({
             )}
 
             {view === "profile" && (
-              <><section className="panel profile-tools" aria-label={t("Profile tools")}><button type="button" className="button button-outline" onClick={() => setView("cleanup")}><Sparkles size={16} />{t("Profile cleanup")}</button><button type="button" className="button button-outline" disabled={syncState !== "saved" || generating.length > 0 || analyzingMatch} onClick={() => setVersionsOpen(true)}><HistoryIcon size={16} />{t("Version history")}</button></section>
+              <>
                 <ProfileView
                   profile={workspace.profile}
                   onChange={(profile) => {
@@ -3478,7 +3504,9 @@ export default function CareerWorkspace({
                     // Typing is coalesced into one save shortly after the last keystroke.
                     sync.saveDebounced("profile", { profile }, { label: t("Personal profile") });
                   }}
-                /></>
+                />
+                <section className="panel profile-tools" aria-label={t("Profile tools")}><button type="button" className="button button-outline" onClick={() => setView("cleanup")}><Sparkles size={16} />{t("Profile cleanup")}</button><button type="button" className="button button-outline" disabled={syncState !== "saved" || generating.length > 0 || analyzingMatch} onClick={() => setVersionsOpen(true)}><HistoryIcon size={16} />{t("Version history")}</button></section>
+              </>
             )}
 
             {view === "experience" && (
@@ -3934,7 +3962,7 @@ export default function CareerWorkspace({
                           defaultValue={fieldValue("startDate")}
                           maxLength={60}
                           name="startDate"
-                          placeholder={t("e.g. Jan 2022")}
+                          placeholder={t("MM/YYYY")}
                         />
                       </FormField>
                       <FormField label={t("To")}>
@@ -3943,7 +3971,7 @@ export default function CareerWorkspace({
                           disabled={Boolean(activeForm.item?.current)}
                           maxLength={60}
                           name="endDate"
-                          placeholder={t("e.g. Mar 2025")}
+                          placeholder={t("MM/YYYY")}
                         />
                       </FormField>
                     </div>
@@ -4138,18 +4166,27 @@ export default function CareerWorkspace({
                 </>
               )}
               {/* Text attached to this item, e.g. CV details that fit no other field. */}
-              <FormField
-                label={t("Notes (optional)")}
-                help={activeForm.item?.sourceImportId ? t("Includes details from your imported CV that belong to this item.") : undefined}
-              >
-                <textarea
-                  defaultValue={fieldValue("notes")}
-                  maxLength={activeForm.section === "skill" || activeForm.section === "hobby" ? 4000 : 10000}
-                  name="notes"
-                  placeholder={t("Context, level, results, or anything else about this item.")}
-                  rows={3}
-                />
-              </FormField>
+              <details className="optional-fields-group" open={Boolean(fieldValue("notes")) || undefined}>
+                <summary>{t("More details (optional)")}</summary>
+                <FormField
+                  label={t("Notes (optional)")}
+                  help={activeForm.item?.sourceImportId ? t("Includes details from your imported CV that belong to this item.") : undefined}
+                >
+                  <textarea
+                    defaultValue={fieldValue("notes")}
+                    maxLength={activeForm.section === "skill" || activeForm.section === "hobby" ? 4000 : 10000}
+                    name="notes"
+                    placeholder={t("Context, level, results, or anything else about this item.")}
+                    rows={3}
+                  />
+                </FormField>
+              </details>
+              {(!activeForm.item || activeForm.draft) && (
+                <label className="check-row form-add-another">
+                  <input type="checkbox" name="addAnother" value="1" />
+                  <span>{t("Add another after saving")}</span>
+                </label>
+              )}
               {formError && <p className="form-error" role="alert">{formError}</p>}
               <DialogFooter className="form-actions">
                 <button
@@ -4158,10 +4195,6 @@ export default function CareerWorkspace({
                   type="button"
                 >
                   {t("Cancel")}</button>
-                {(!activeForm.item || activeForm.draft) && (
-                  <button className="button button-outline" name="saveMode" value="another" type="submit">
-                    {t("Save & add another")}</button>
-                )}
                 <button className="button button-primary" type="submit">
                   {t("Save to profile")}</button>
               </DialogFooter>
@@ -4510,7 +4543,7 @@ function OverviewView({
             {prompts.length ? (
               <>
                 <span className="completion-number">{prompts.length.toLocaleString(locale)}</span>
-                <span>{fr ? (prompts.length === 1 ? "point à compléter" : "points à compléter") : (prompts.length === 1 ? "profile item left" : "profile items left")}</span>
+                <span>{fr ? (prompts.length === 1 ? "information à compléter" : "informations à compléter") : (prompts.length === 1 ? "profile item left" : "profile items left")}</span>
               </>
             ) : (
               <>
@@ -4944,24 +4977,29 @@ function ProfileView({
             <FormField label={t("Location")} help={nearLimitHelp(profile.location, PROFILE_LIMITS.location)}>
               <input autoComplete="address-level2" data-profile-field="location" maxLength={PROFILE_LIMITS.location} onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
             </FormField>
-            <DrivingLicenceControl value={profile.drivingLicense ?? ""} onChange={value => update("drivingLicense", value)} />
-            <FormField label={t("Website")} help={nearLimitHelp(profile.website, PROFILE_LIMITS.website)}>
-              <input maxLength={PROFILE_LIMITS.website} onChange={(event) => update("website", event.target.value)} placeholder="yourwebsite.com" value={profile.website} />
-            </FormField>
-            <FormField
-              label="LinkedIn"
-              help={profile.linkedin.trim()
-                ? linkedinHref(profile.linkedin)
-                  ? t("Shown on your CV as a clickable link: ") + shortLink(linkedinHref(profile.linkedin) ?? "")
-                  : t("This is not a valid web address.")
-                : t("Your profile address or just your handle, e.g. adele-martin.")}
-            >
-              <input maxLength={PROFILE_LIMITS.linkedin} onChange={(event) => update("linkedin", event.target.value)} placeholder="linkedin.com/in/you" value={profile.linkedin} />
-            </FormField>
             <div className="field-spacer" />
             <FormField label={t("Professional summary")} help={`${t("A short introduction in your own words.")} (${profile.summary.length} / ${PROFILE_LIMITS.summary})`}>
-              <textarea data-profile-field="summary" maxLength={PROFILE_LIMITS.summary} onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={6} value={profile.summary} />
+              <textarea data-profile-field="summary" maxLength={PROFILE_LIMITS.summary} onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={5} value={profile.summary} />
             </FormField>
+            <details className="optional-fields-group">
+              <summary>{t("Additional links & driving licence")}</summary>
+              <div className="form-grid">
+                <FormField label={t("Website")} help={nearLimitHelp(profile.website, PROFILE_LIMITS.website)}>
+                  <input maxLength={PROFILE_LIMITS.website} onChange={(event) => update("website", event.target.value)} placeholder="yourwebsite.com" value={profile.website} />
+                </FormField>
+                <FormField
+                  label="LinkedIn"
+                  help={profile.linkedin.trim()
+                    ? linkedinHref(profile.linkedin)
+                      ? t("Shown on your CV as a clickable link: ") + shortLink(linkedinHref(profile.linkedin) ?? "")
+                      : t("This is not a valid web address.")
+                    : t("Your profile address or just your handle, e.g. adele-martin.")}
+                >
+                  <input maxLength={PROFILE_LIMITS.linkedin} onChange={(event) => update("linkedin", event.target.value)} placeholder="linkedin.com/in/you" value={profile.linkedin} />
+                </FormField>
+                <DrivingLicenceControl value={profile.drivingLicense ?? ""} onChange={value => update("drivingLicense", value)} />
+              </div>
+            </details>
           </div>
           <div className="inline-save-state"><Check size={14} /> {t("Changes save automatically to your account.")}</div>
         </section>
@@ -5369,7 +5407,7 @@ function CreateDocumentsView({
   const profileReady =
     workspace.experiences.length + workspace.education.length + workspace.skills.length + workspace.credentials.length > 0 ||
     Boolean(profile.summary);
-  const canAnalyze = Boolean(jobOffer.trim()) && profileReady && !analyzingMatch;
+  const canAnalyze = canAnalyzeJobOffer(jobOffer, profileReady, analyzingMatch);
   const hasDocuments = Boolean(tailoredCv) || generated;
   const letterExportable = generated && Boolean(letterDraft.trim());
   // Vision fields stay folded unless the user already wrote something.
@@ -5384,7 +5422,9 @@ function CreateDocumentsView({
     ? ""
     : !jobOffer.trim()
       ? t("Paste the offer to see how well your profile fits it. This step is optional.")
-      : t("Add experience, education, or skills to your profile first.");
+      : jobOffer.trim().length < 30
+        ? t("Paste the full job description (at least 30 characters, e.g. role, missions, and required skills) before running a paid analysis.")
+        : t("Add experience, education, or skills to your profile first.");
   // Once the offer is analyzed, continuing becomes the main action.
   const analyzed = Boolean(jobMatch) && !isMatchOutdated;
 
@@ -5407,21 +5447,12 @@ function CreateDocumentsView({
       {step === "offer" && (
         <>
           <section className="panel studio-step">
-            <div className="form-grid studio-job-grid">
-              <FormField label={t("Job title")}>
-                <input onChange={(event) => onJobTitleChange(event.target.value)} placeholder={t("e.g. Customer success manager")} value={jobTitle} />
-              </FormField>
-              <FormField label={t("Company")}>
-                <input onChange={(event) => onCompanyChange(event.target.value)} placeholder={t("Organization name")} value={company} />
-              </FormField>
-            </div>
-            <SharedLinkImport key={recoveryApplication.id} kind="job" disabled={analyzingMatch} onApply={value => { onJobTitleChange(value.title); onCompanyChange(value.company); onJobOfferChange(value.text); }} />
             <FormField label={t("Job offer")}>
               <textarea
                 maxLength={30000}
                 onChange={(event) => onJobOfferChange(event.target.value)}
                 placeholder={t("Paste the job description here. AI compares it with your profile and uses it to tailor your documents.")}
-                rows={10}
+                rows={7}
                 value={jobOffer}
               />
               <span className="field-counter">{jobOffer.length.toLocaleString(locale)} {t("characters")}</span>
@@ -5445,6 +5476,15 @@ function CreateDocumentsView({
             </div>
             {analyzeHint && <p className="studio-hint">{analyzeHint}</p>}
             {jobMatchError && <p className="match-error" role="alert">{t(jobMatchError)}</p>}
+            <SharedLinkImport key={recoveryApplication.id} kind="job" disabled={analyzingMatch} onApply={value => { onJobTitleChange(value.title); onCompanyChange(value.company); onJobOfferChange(value.text); }} />
+            <div className="form-grid studio-job-grid">
+              <FormField label={t("Job title")}>
+                <input onChange={(event) => onJobTitleChange(event.target.value)} placeholder={t("e.g. Customer success manager")} value={jobTitle} />
+              </FormField>
+              <FormField label={t("Company")}>
+                <input onChange={(event) => onCompanyChange(event.target.value)} placeholder={t("Organization name")} value={company} />
+              </FormField>
+            </div>
           </section>
           {jobMatch && (
             <JobMatchReport

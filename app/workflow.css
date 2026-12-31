@@ -34,7 +34,7 @@
 
 @media (max-width: 720px) {
   .studio-header .studio-steps { gap: 4px; }
-  .studio-header .studio-step-button { padding: 6px; font-size: 11px; }
+  .studio-header .studio-step-button { padding: 6px 5px; font-size: 12px; min-height: 36px; }
   .studio-header .studio-steps li { flex: 1; min-width: 0; }
   .studio-header .studio-header-top { margin-bottom: 8px; }
   .cv-skill-guide > span { flex: 1; min-width: 160px; }

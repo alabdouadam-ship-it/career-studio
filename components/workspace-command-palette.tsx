@@ -71,7 +71,7 @@ export function WorkspaceCommandPalette({
       title={tr("Recherche rapide", "Quick command palette")}
       description={tr("Accédez rapidement à une page, une action ou une candidature.", "Jump quickly to any section, action, or application.")}
     >
-      <CommandInput placeholder={tr("Rechercher une page, une action ou une offre…", "Search a page, action, or application…")} />
+      <CommandInput placeholder={tr("Rechercher…", "Search…")} />
       <CommandList>
         <CommandEmpty>{tr("Aucun résultat trouvé.", "No results found.")}</CommandEmpty>
 

@@ -489,14 +489,24 @@
 }
 
 .auth-privacy-reassurance {
-  margin: 10px 0 4px;
+  margin: 10px 0 6px;
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  color: #176553;
-  font-size: 12.5px;
-  font-weight: 500;
+  color: #146350;
+  font-size: 13.5px;
+  font-weight: 550;
+}
+
+@media (max-width: 640px) {
+  .landing-hero h1 {
+    font-size: clamp(26px, 6.5vw, 34px);
+    line-height: 1.16;
+  }
+  .landing-signin-link {
+    display: none;
+  }
 }
 
 @media (max-width: 760px) {

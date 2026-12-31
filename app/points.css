@@ -8,3 +8,4 @@
 @media(max-width:650px){.points-page{padding:16px}.points-packs{grid-template-columns:1fr}.points-lots li,.points-history li{flex-wrap:wrap}.points-summary{flex-wrap:wrap}.points-page .panel{padding:16px}}
 
 .points-badge small{font-size:.7rem;display:block}.points-badge{flex-wrap:nowrap;white-space:nowrap;flex-shrink:0}.point-cost{display:inline-flex;align-items:center;white-space:nowrap;margin-inline-start:.4rem;padding:.12rem .45rem;border-radius:999px;font-size:.78rem;font-weight:600;color:var(--foreground);background:var(--muted);border:1px solid var(--border)}.points-page textarea,.points-admin input{background:var(--card);color:var(--foreground)}
+@media(max-width:480px){.point-cost{white-space:normal;text-align:center;line-height:1.25}}

@@ -239,10 +239,7 @@ export function SupportHelpCenter({
             className="help-search-input"
             value={faqQuery}
             onChange={(e) => setFaqQuery(e.target.value)}
-            placeholder={t(
-              "Rechercher dans la FAQ : points, Stripe, audio, extension, RGPD…",
-              "Search the FAQ: points, Stripe, voice, extension, GDPR…",
-            )}
+            placeholder={t("Rechercher une réponse…", "Search an answer…")}
             aria-label={t("Rechercher dans la FAQ", "Search the FAQ")}
           />
           {faqQuery && (
@@ -459,21 +456,21 @@ export function SupportHelpCenter({
                 <span />
               </div>
             )}
-            <div ref={messagesEndRef} />
-          </div>
 
-          <div className="help-starter-chips">
-            {SUPPORT_QUICK_PROMPTS.map((prompt) => (
-              <button
-                key={prompt.en}
-                type="button"
-                className="help-starter-chip"
-                disabled={chatBusy}
-                onClick={() => void sendChat(prompt[lang])}
-              >
-                {prompt[lang]}
-              </button>
-            ))}
+            <div className="help-starter-chips">
+              {SUPPORT_QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt.en}
+                  type="button"
+                  className="help-starter-chip"
+                  disabled={chatBusy}
+                  onClick={() => void sendChat(prompt[lang])}
+                >
+                  {prompt[lang]}
+                </button>
+              ))}
+            </div>
+            <div ref={messagesEndRef} />
           </div>
 
           <form
@@ -505,16 +502,18 @@ export function SupportHelpCenter({
         </aside>
       )}
 
-      <button
-        ref={launcherRef}
-        type="button"
-        className="help-chat-fab"
-        aria-expanded={chatOpen}
-        onClick={(event) => (chatOpen ? closeChat() : openChat(event.currentTarget))}
-      >
-        {chatOpen ? <X size={19} aria-hidden="true" /> : <Bot size={19} aria-hidden="true" />}
-        <span>{chatOpen ? t("Fermer", "Close") : t("Assistant IA", "AI Assistant")}</span>
-      </button>
+      {!chatOpen && (
+        <button
+          ref={launcherRef}
+          type="button"
+          className="help-chat-fab"
+          aria-expanded={false}
+          onClick={(event) => openChat(event.currentTarget)}
+        >
+          <Bot size={19} aria-hidden="true" />
+          <span>{t("Assistant IA", "AI Assistant")}</span>
+        </button>
+      )}
     </div>
   );
 }

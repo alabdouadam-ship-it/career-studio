@@ -50,16 +50,25 @@ function GuestCalendar({ token, initial }: { token:string; initial:GuestData }) 
     finally{changing.current=false;setBusy(false);}
   }
   if(!ready)return <p>{t("Loading…")}</p>;
-  return <main className="recruiter-calendar"><header><h1>{data.invitation.host_name ? <>{t("Interview with ")}<strong>{data.invitation.host_name}</strong></> : t("Book an interview")}</h1>{data.invitation.host_email ? <p>{t("Contact the candidate: ")}<a href={"mailto:"+data.invitation.host_email}>{data.invitation.host_email}</a></p> : <p className="field-help">{t("To contact the candidate, reply to the message that contained this invitation link.")}</p>}<PreferenceControls/><div className="recruiter-identity"><p className="field-help">{t("Invitation for")}</p><h2>{data.invitation.label}</h2>{data.invitation.company&&<p>{data.invitation.company}</p>}</div><p>{t("Times are shown in your time zone:")} <strong>{Intl.DateTimeFormat().resolvedOptions().timeZone}</strong></p></header>
+  const hasBookableSlots = !inactive && !full && days.length > 0;
+  return <main className="recruiter-calendar"><header><h1>{data.invitation.host_name ? <>{t("Interview with ")}<strong>{data.invitation.host_name}</strong></> : t("Book an interview")}</h1>{data.invitation.host_email ? <p>{t("Contact the candidate: ")}<a href={"mailto:"+data.invitation.host_email}>{data.invitation.host_email}</a></p> : <p className="field-help">{t("To contact the candidate, reply to the message that contained this invitation link.")}</p>}<div className="recruiter-identity"><p className="field-help">{t("Invitation for")}</p><h2>{data.invitation.label}</h2>{data.invitation.company&&<p>{data.invitation.company}</p>}</div></header>
+    {(inactive || (full && !moving) || (!inactive && !full && !days.length)) && (
+      <section className="panel calendar-panel" role="status">
+        {inactive && <p><strong>{t("This invitation is inactive or expired. Existing appointments remain visible.")}</strong></p>}
+        {full && !moving && <p><strong>{t("This invitation has reached its reservation limit.")}</strong></p>}
+        {!inactive && !full && !days.length && <p><strong>{t("No available times. Contact the calendar owner for more availability.")}</strong></p>}
+      </section>
+    )}
     <section className="panel calendar-panel">
-      <div className="calendar-info-pills">
-        <span className="calendar-info-pill">{t(data.invitation.approval?"Approval required":"Immediate confirmation")}</span>
-        <span className="calendar-info-pill">{data.invitation.cutoff_hours} {t("hours notice")}</span>
-        <span className="calendar-info-pill">{Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
-      </div>
+      {hasBookableSlots && (
+        <div className="calendar-info-pills">
+          <span className="calendar-info-pill">{t(data.invitation.approval?"Approval required":"Immediate confirmation")}</span>
+          <span className="calendar-info-pill">{data.invitation.cutoff_hours} {t("hours notice")}</span>
+          <span className="calendar-info-pill">{Intl.DateTimeFormat().resolvedOptions().timeZone}</span>
+        </div>
+      )}
+      <PreferenceControls/>
       <p className="field-help">{t("Keep this private link to view, cancel or move your appointments. No email or notification is sent.")}</p>
-      {inactive&&<p role="status">{t("This invitation is inactive or expired. Existing appointments remain visible.")}</p>}
-      {full&&!moving&&<p role="status">{t("This invitation has reached its reservation limit.")}</p>}
       {error&&<p className="inline-error" role="alert">{t(error)}</p>}{refreshError&&<p className="inline-error" role="alert">{t(refreshError)}</p>}<p role="status" aria-atomic="true">{notice?t(notice):""}</p>
       <button className="button button-outline" disabled={busy} onClick={()=>{setBusy(true);setError("");void refresh(moving??undefined).catch(()=>setError("The calendar could not be loaded. Try refreshing it.")).finally(()=>setBusy(false));}}>{t("Refresh")}</button>
     </section>

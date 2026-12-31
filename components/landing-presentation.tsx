@@ -327,6 +327,11 @@ export function LandingPresentation({
               {registrationOpen ? tr("Créer mon CV gratuitement", "Create my CV for free") : tr("Demander une invitation", "Request an invitation")}
               <ArrowRight size={18} />
             </a>
+            {registrationOpen && (
+              <a className="button button-outline" href="#connexion">
+                {tr("Se connecter", "Sign in")}
+              </a>
+            )}
             <a href="#tarifs">{tr("Voir les tarifs", "See pricing")}</a>
             <a href="#apercu">{tr("Voir l’interface", "See the app")} ↓</a>
           </div>
