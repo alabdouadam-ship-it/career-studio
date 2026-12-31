@@ -302,7 +302,7 @@ export const french: Record<string, string> = {
   "Other activity": "Autre activité",
   "Interviews": "Entretiens",
   "Times are shown in your time zone:": "Les heures sont affichées dans votre fuseau horaire :",
-  "Add calendar time": "Ajouter un temps",
+  "Add calendar time": "Ajouter une disponibilité",
   "Book manually": "Réserver manuellement",
   "Create invitation": "Créer une invitation",
   "Title": "Titre",

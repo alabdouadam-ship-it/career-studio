@@ -898,6 +898,10 @@ export default function CareerWorkspace({
   const [retryingList,setRetryingList]=useState<string|null>(null);
   const listRetryLock=useRef(false);
   const crossTabSyncLock = useRef(false);
+  const loadedApplicationUpdatedAtRef = useRef<string>(
+    initialApplications.find((item) => item.id === initialApplication.id)?.updatedAt ?? ""
+  );
+  const [remoteConflict, setRemoteConflict] = useState<{ app: Application; updatedAt: string } | null>(null);
   const crossTabRefreshRef = useRef<() => Promise<void>>(async () => undefined);
   useEffect(() => {
     crossTabRefreshRef.current = async () => {
@@ -911,19 +915,35 @@ export default function CareerWorkspace({
         if (listsRes.ok) {
           setApplications(listsRes.applications);
           setHistory(listsRes.history);
-          // If the currently open application has no unsaved local changes and another tab generated documents for it, refresh it cleanly.
+          // If another tab saved a newer version of the open application, reload it cleanly when there are no unsaved local edits; otherwise offer a non-destructive choice.
           const remoteCurrent = listsRes.applications.find((item) => item.id === applicationId);
-          if (
+          const remoteUpdatedAt = remoteCurrent?.updatedAt ?? "";
+          const hasNewerRemoteVersion = Boolean(
             remoteCurrent &&
-            remoteCurrent.hasDocuments &&
-            !tailoredCv &&
-            !generated &&
-            applicationSync.state === "saved" &&
-            !generating.length &&
-            !analyzingMatch
-          ) {
+            (
+              (remoteUpdatedAt && remoteUpdatedAt !== loadedApplicationUpdatedAtRef.current) ||
+              (remoteCurrent.hasDocuments && !tailoredCv && !generated)
+            )
+          );
+          if (hasNewerRemoteVersion) {
             const loaded = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
-            if (loaded.ok) showApplication(loaded.data, false);
+            if (loaded.ok) {
+              const loadedJson = JSON.stringify(loaded.data);
+              if (loadedJson !== applicationJson) {
+                if (
+                  applicationSync.state === "saved" &&
+                  applicationJson === lastApplicationJson.current &&
+                  !generating.length &&
+                  !analyzingMatch
+                ) {
+                  showApplication(loaded.data, false, remoteUpdatedAt);
+                } else {
+                  setRemoteConflict({ app: loaded.data, updatedAt: remoteUpdatedAt });
+                }
+              } else if (remoteUpdatedAt) {
+                loadedApplicationUpdatedAtRef.current = remoteUpdatedAt;
+              }
+            }
           }
         }
         if (trackersRes.ok) {
@@ -1217,12 +1237,20 @@ export default function CareerWorkspace({
     setSwitchingApplication(true);
     try {
       if (id === currentApplication.id) {
+        let targetApp = currentApplication;
+        if (applicationSync.state === "saved" && applicationJson === lastApplicationJson.current) {
+          const fresh = await loadApplicationResult(id).catch(() => ({ ok: false as const, reason: "network" as const }));
+          if (fresh.ok && JSON.stringify(fresh.data) !== applicationJson) {
+            targetApp = fresh.data;
+            showApplication(fresh.data, false);
+          }
+        }
         setWorkspaceNotice("");
         setWorkspaceRetry(null);
         setView("create", () => {
           setDossier(id);
           if (document) { setOutputTab(document); setStudioStep("review"); }
-          else setStudioStep(studioStepFor(currentApplication));
+          else setStudioStep(studioStepFor(targetApp));
         });
         return;
       }
@@ -1262,7 +1290,9 @@ export default function CareerWorkspace({
     return true;
   }
 
-  function showApplication(app: Application, updateRoute = true) {
+  function showApplication(app: Application, updateRoute = true, updatedAt?: string) {
+    setRemoteConflict(null);
+    loadedApplicationUpdatedAtRef.current = updatedAt ?? applications.find((item) => item.id === app.id)?.updatedAt ?? "";
     setAdaptationNotice("");
     skipApplicationSave.current = app.id;
     setApplicationId(app.id);
@@ -1975,6 +2005,24 @@ export default function CareerWorkspace({
     }));
   }
 
+  async function refreshBeforeExport(): Promise<{ app: Application; refreshed: boolean }> {
+    if (
+      applicationSync.state === "saved" &&
+      applicationJson === lastApplicationJson.current &&
+      !generating.length &&
+      !analyzingMatch
+    ) {
+      const fresh = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
+      if (fresh.ok && JSON.stringify(fresh.data) !== applicationJson) {
+        flushSync(() => {
+          showApplication(fresh.data, false);
+        });
+        return { app: fresh.data, refreshed: true };
+      }
+    }
+    return { app: currentApplication, refreshed: false };
+  }
+
   async function printDocuments(mode: PrintMode) {
     if (exportBusy.current) return;
     exportBusy.current = true;
@@ -1983,36 +2031,49 @@ export default function CareerWorkspace({
       setExportCheck({ mode, format: "pdf", checking: true, warnings: [] });
     });
     try {
+      const { app: freshApp } = await refreshBeforeExport();
+      const freshCvOutdated = freshApp.tailoredCv !== null && freshApp.tailoredCvKey !== cvKey && freshApp.tailoredCvKey !== legacyCvKey;
+      const freshLetterOutdated = freshApp.letterGenerated && Boolean(freshApp.letterText) && freshApp.letterKey !== letterKey && freshApp.letterKey !== legacyLetterKey;
       const area = document.getElementById("print-area");
       const pages = mode !== "letter" && area ? await measureCvPages(area) : null;
       const warnings = preExportWarnings({
-        mode, profile: workspace.profile, cvOutdated: isCvOutdated, letterOutdated: isLetterOutdated, cvPages: pages, cvConfirmations: tailoredCv?.confirmations, letterText: letterDraft,
+        mode, profile: workspace.profile, cvOutdated: freshCvOutdated, letterOutdated: freshLetterOutdated, cvPages: pages, cvConfirmations: freshApp.tailoredCv?.confirmations, letterText: freshApp.letterText,
         // The letter's recipient is checked against the selected offer and the other applications' companies.
-        company, otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company), employers: workspace.experiences.map((item) => item.company),
+        company: freshApp.company, otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company), employers: workspace.experiences.map((item) => item.company),
       });
       setExportCheck({ mode, format: "pdf", checking: false, warnings });
     } finally { exportBusy.current = false; }
   }
 
-  function requestWordExport(mode: "cv" | "letter", executeDownload: () => Promise<void>) {
-    const warnings = preExportWarnings({
-      mode,
-      profile: workspace.profile,
-      cvOutdated: isCvOutdated,
-      letterOutdated: isLetterOutdated,
-      cvPages: null,
-      checkCvLength: false,
-      cvConfirmations: tailoredCv?.confirmations,
-      letterText: letterDraft,
-      company,
-      otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company),
-      employers: workspace.experiences.map((item) => item.company),
-    });
-    if (warnings.length === 0) {
-      void executeDownload();
-      return;
-    }
-    setExportCheck({ mode, format: "word", checking: false, warnings, onConfirmWord: executeDownload });
+  async function requestWordExport(mode: "cv" | "letter", executeDownload: () => Promise<void>) {
+    if (exportBusy.current) return;
+    exportBusy.current = true;
+    try {
+      const { app: freshApp, refreshed } = await refreshBeforeExport();
+      const freshCvOutdated = freshApp.tailoredCv !== null && freshApp.tailoredCvKey !== cvKey && freshApp.tailoredCvKey !== legacyCvKey;
+      const freshLetterOutdated = freshApp.letterGenerated && Boolean(freshApp.letterText) && freshApp.letterKey !== letterKey && freshApp.letterKey !== legacyLetterKey;
+      const warnings = preExportWarnings({
+        mode,
+        profile: workspace.profile,
+        cvOutdated: freshCvOutdated,
+        letterOutdated: freshLetterOutdated,
+        cvPages: null,
+        checkCvLength: false,
+        cvConfirmations: freshApp.tailoredCv?.confirmations,
+        letterText: freshApp.letterText,
+        company: freshApp.company,
+        otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company),
+        employers: workspace.experiences.map((item) => item.company),
+      });
+      if (warnings.length === 0) {
+        if (refreshed) {
+          await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+        }
+        await executeDownload();
+        return;
+      }
+      setExportCheck({ mode, format: "word", checking: false, warnings, onConfirmWord: executeDownload });
+    } finally { exportBusy.current = false; }
   }
 
   // Browser shortcuts use the currently visible document, not the last export choice.
@@ -2482,6 +2543,45 @@ export default function CareerWorkspace({
                 </div>
               </div>
             )}
+            {remoteConflict && (
+              <div className="workspace-recovery-notice" role="alert">
+                <p>
+                  <strong>
+                    {locale === "fr"
+                      ? "Une version plus récente de ce dossier a été enregistrée dans un autre onglet."
+                      : "A newer version of this dossier was saved in another tab."}
+                  </strong>
+                </p>
+                <p>
+                  {locale === "fr"
+                    ? "Vous avez des modifications locales en cours. Choisissez la version à conserver."
+                    : "You have local edits in progress. Choose which version to keep."}
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="button button-primary small-button"
+                    onClick={() => {
+                      const target = remoteConflict;
+                      setRemoteConflict(null);
+                      showApplication(target.app, false, target.updatedAt);
+                    }}
+                  >
+                    {locale === "fr" ? "Charger la version enregistrée" : "Load saved version"}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-outline small-button"
+                    onClick={() => {
+                      loadedApplicationUpdatedAtRef.current = remoteConflict.updatedAt;
+                      setRemoteConflict(null);
+                    }}
+                  >
+                    {locale === "fr" ? "Garder mes modifications" : "Keep my edits"}
+                  </button>
+                </div>
+              </div>
+            )}
             <RecoveredWork items={recoveredItems} busy={recoveryBusy || switchingApplication || generating.length > 0 || analyzingMatch} onResume={(id) => void resumeRecovered(id)} onDiscard={(id) => void discardRecovered(id)} />
             <p className="recovered-work-notice" role="status" aria-atomic="true">{recoveryNotice}</p>
             {(sync.recoveryError || applicationSync.recoveryError) && syncState !== "saved" && (
@@ -2496,7 +2596,6 @@ export default function CareerWorkspace({
             {view === "points" && <PointsWallet/>}
             {view === "directory" && <MemberDirectory key="browse" mode={DIRECTORY_DISCOVERY_ENABLED?"browse":"publish"} kind="candidate" data={workspace}/>}
             {view === "publication" && <MemberDirectory key="publish" mode="publish" kind="candidate" data={workspace}/>}
-            {view === "overview" && <DirectoryWelcome recruiter={false} onOpen={()=>setView("directory")} onPublish={()=>setView("publication")}/>}
             {view === "exchanges" && <RecruitmentExchanges kind="candidate" voice={voice}/>}
             {view === "calendar" && (
               <CareerCalendar
@@ -2547,6 +2646,7 @@ export default function CareerWorkspace({
                 account={account}
               />
             )}
+            {view === "overview" && <DirectoryWelcome recruiter={false} onOpen={()=>setView("directory")} onPublish={()=>setView("publication")}/>}
 
             {view === "profile" && (
               <><section className="panel profile-tools" aria-label={t("Profile tools")}><button type="button" className="button button-outline" onClick={() => setView("cleanup")}><Sparkles size={16}/>{t("Profile cleanup")}</button><button type="button" className="button button-outline" disabled={syncState !== "saved" || generating.length > 0 || analyzingMatch} onClick={() => setVersionsOpen(true)}><HistoryIcon size={16}/>{t("Version history")}</button></section>
@@ -3577,6 +3677,27 @@ function OverviewView({
 
       <GettingStarted initiallyCollapsed={established} ownerId={ownerId} busy={studioBusy} onCv={onCreateCv} onOffer={onOpenStudio} onTracker={() => onNavigate("history")} onImport={onImport} importDisabled={importDisabled}/>
 
+      <div className="dash-primary-grid" role="region" aria-label={fr ? "Actions principales" : "Main actions"}>
+        <button type="button" className="dash-primary-card is-primary" disabled={studioBusy} onClick={onOpenStudio}>
+          <span className="dash-primary-icon"><Target size={20} aria-hidden="true" /></span>
+          <strong>{fr ? "Analyser une offre" : "Analyze a job offer"}</strong>
+          <span>{fr ? "Collez une annonce et obtenez un score d’adéquation honnête." : "Paste a job ad and get an honest fit score."}</span>
+          <em className="dash-primary-cta">{fr ? "Commencer" : "Start"} <ArrowRight size={14} aria-hidden="true" /></em>
+        </button>
+        <button type="button" className="dash-primary-card" disabled={studioBusy} onClick={onCreateCv}>
+          <span className="dash-primary-icon"><FileText size={20} aria-hidden="true" /></span>
+          <strong>{fr ? "Créer un CV" : "Create a CV"}</strong>
+          <span>{fr ? "Préparez un CV général ou ciblé (export PDF/Word gratuit)." : "Build a general or tailored CV (free PDF/Word export)."}</span>
+          <em className="dash-primary-cta">{fr ? "Ouvrir l’atelier" : "Open studio"} <ArrowRight size={14} aria-hidden="true" /></em>
+        </button>
+        <button type="button" className="dash-primary-card" onClick={() => onNavigate("history")}>
+          <span className="dash-primary-icon"><HistoryIcon size={20} aria-hidden="true" /></span>
+          <strong>{fr ? "Suivre mes candidatures" : "Track my applications"}</strong>
+          <span>{fr ? "Reprenez vos dossiers, relances et préparations d’entretien." : "Continue your dossiers, follow-ups, and interview prep."}</span>
+          <em className="dash-primary-cta">{fr ? "Voir la liste" : "View list"} <ArrowRight size={14} aria-hidden="true" /></em>
+        </button>
+      </div>
+
       {established && (
         <div className="dash-kpi-grid" role="region" aria-label={fr ? "Résumé d’activité" : "Activity summary"}>
           <button type="button" className="dash-kpi-card" onClick={() => onNavigate("history")}>
@@ -3609,27 +3730,6 @@ function OverviewView({
           </button>
         </div>
       )}
-
-      <div className="dash-primary-grid" role="region" aria-label={fr ? "Actions principales" : "Main actions"}>
-        <button type="button" className="dash-primary-card is-primary" disabled={studioBusy} onClick={onOpenStudio}>
-          <span className="dash-primary-icon"><Target size={20} aria-hidden="true" /></span>
-          <strong>{fr ? "Analyser une offre" : "Analyze a job offer"}</strong>
-          <span>{fr ? "Collez une annonce et obtenez un score d’adéquation honnête." : "Paste a job ad and get an honest fit score."}</span>
-          <em className="dash-primary-cta">{fr ? "Commencer" : "Start"} <ArrowRight size={14} aria-hidden="true" /></em>
-        </button>
-        <button type="button" className="dash-primary-card" disabled={studioBusy} onClick={onCreateCv}>
-          <span className="dash-primary-icon"><FileText size={20} aria-hidden="true" /></span>
-          <strong>{fr ? "Créer un CV" : "Create a CV"}</strong>
-          <span>{fr ? "Préparez un CV général ou ciblé (export PDF/Word gratuit)." : "Build a general or tailored CV (free PDF/Word export)."}</span>
-          <em className="dash-primary-cta">{fr ? "Ouvrir l’atelier" : "Open studio"} <ArrowRight size={14} aria-hidden="true" /></em>
-        </button>
-        <button type="button" className="dash-primary-card" onClick={() => onNavigate("history")}>
-          <span className="dash-primary-icon"><HistoryIcon size={20} aria-hidden="true" /></span>
-          <strong>{fr ? "Suivre mes candidatures" : "Track my applications"}</strong>
-          <span>{fr ? "Reprenez vos dossiers, relances et préparations d’entretien." : "Continue your dossiers, follow-ups, and interview prep."}</span>
-          <em className="dash-primary-cta">{fr ? "Voir la liste" : "View list"} <ArrowRight size={14} aria-hidden="true" /></em>
-        </button>
-      </div>
 
       {established && (
         <div className="dash-live-grid">
@@ -4310,8 +4410,11 @@ function CreateDocumentsView({
 }) {
   const { t, locale } = usePreferences();
   const wordCvPreview = useRef<HTMLDivElement>(null);
+  const latestLetterDraft = useRef(letterDraft);
+  useEffect(() => { latestLetterDraft.current = letterDraft; }, [letterDraft]);
   const busy = generating.length > 0;
   const selectedDocs: GeneratedDoc[] = [...(includeCv ? ["cv" as const] : []), ...(includeLetter ? ["letter" as const] : [])];
+  const allSelectedGenerated = selectedDocs.length > 0 && selectedDocs.every((doc) => (doc === "cv" ? Boolean(tailoredCv) : generated));
   const hasJobTarget = Boolean(jobTitle.trim() || company.trim() || jobOffer.trim());
   const cvNotices = notices.filter((notice) => notice.startsWith("cv:"));
   const letterNotices = notices.filter((notice) => notice.startsWith("letter:"));
@@ -4487,15 +4590,30 @@ function CreateDocumentsView({
             </div><CvLayoutControls showTemplate={false} value={cvLayout} onChange={onCvLayoutChange}/></details>}
           </div>}
           <div className="studio-actions studio-generate-actions">
-            <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
-              {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
-              {busy ? t("Generating with AI…") : t("Generate")}
-              <PointCost action={selectedDocs.map(doc=>doc === "cv" ? "rewrite_cv" : "generate_letter")} />
-            </button>
-            {hasDocuments && !busy && (
-              <button className="button button-outline" onClick={() => onStepChange("review")} type="button">
-                {t("See my documents")} <ArrowRight size={16} />
-              </button>
+            {allSelectedGenerated && !busy ? (
+              <>
+                <button className="button button-primary" onClick={() => onStepChange("review")} type="button">
+                  {t("See my documents")} <ArrowRight size={16} />
+                </button>
+                <button className="button button-outline" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
+                  <Sparkles size={16} />
+                  {t("Regenerate")}
+                  <PointCost action={selectedDocs.map(doc=>doc === "cv" ? "rewrite_cv" : "generate_letter")} />
+                </button>
+              </>
+            ) : (
+              <>
+                <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
+                  {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
+                  {busy ? t("Generating with AI…") : t("Generate")}
+                  <PointCost action={selectedDocs.map(doc=>doc === "cv" ? "rewrite_cv" : "generate_letter")} />
+                </button>
+                {hasDocuments && !busy && (
+                  <button className="button button-outline" onClick={() => onStepChange("review")} type="button">
+                    {t("See my documents")} <ArrowRight size={16} />
+                  </button>
+                )}
+              </>
             )}
             {hasJobTarget && <button className="button button-quiet" onClick={() => onStepChange("offer")} type="button">← {t("Back to the offer")}</button>}
           </div>
@@ -4633,7 +4751,7 @@ function CreateDocumentsView({
                   </button>
                 )}
                 </div></ResponsiveTools>
-                <WordDownload onRequestCheck={(run) => onWordCheck(outputTab, run)} name={(outputTab==="cv"?"CV-":"Lettre-")+profile.name} language={documentLanguage} disabled={busy||(outputTab==="cv"?!cvReady:!letterExportable)} source={()=>outputTab==="cv"?wordCvPreview.current?.querySelector<HTMLElement>(".resume-paper")??null:[{text:profile.name,kind:"title"},{text:[profile.email,profile.phone,profile.location].filter(Boolean).join(" · ")},...letterDraft.split(/\n\s*\n/).map(text=>({text:text.trim()}))]}/>
+                <WordDownload onRequestCheck={(run) => void onWordCheck(outputTab, run)} name={(outputTab==="cv"?"CV-":"Lettre-")+profile.name} language={documentLanguage} disabled={busy||(outputTab==="cv"?!cvReady:!letterExportable)} source={()=>outputTab==="cv"?wordCvPreview.current?.querySelector<HTMLElement>(".resume-paper")??null:[{text:profile.name,kind:"title"},{text:[profile.email,profile.phone,profile.location].filter(Boolean).join(" · ")},...latestLetterDraft.current.split(/\n\s*\n/).map(text=>({text:text.trim()}))]}/>
                 <button className="button button-outline small-button" disabled={busy || (!cvReady && !letterExportable)} onClick={onShare} type="button"><LinkIcon size={15} /> {t("Share documents")}</button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>

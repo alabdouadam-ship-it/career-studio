@@ -106,7 +106,7 @@ export function LoginContent({
               {registrationOpen
                 ? fr
                   ? "Accéder à mon espace"
-                  : "Get started"
+                  : "Sign in"
                 : fr
                   ? "Demander une invitation"
                   : "Request an invitation"}
