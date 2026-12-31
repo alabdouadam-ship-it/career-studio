@@ -4,6 +4,7 @@ import { WorkspaceCommandPalette } from "@/components/workspace-command-palette"
 import {loadSecondaryData} from "@/app/actions/workspace-secondary";
 import {DrivingLicenceControl} from "./driving-licence-control";
 import {WordDownload} from "./word-download";
+import {buildLetterWordBlocks} from "@/lib/word-export";
 import {DIRECTORY_DISCOVERY_ENABLED} from "@/lib/discovery";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
@@ -1463,9 +1464,12 @@ export default function CareerWorkspace({
   function createGeneralCv() {
     if (generating.length || analyzingMatch || switchingApplication) return;
     setView("create",()=>{
-      rememberCurrentApplication();
-      showApplication({ ...emptyApplication(newId(), locale), includeLetter: false });
-      setStudioStep("documents");
+      if (hasJobTarget(currentApplication) || !hasApplicationContent(currentApplication)) {
+        rememberCurrentApplication();
+        showApplication({ ...emptyApplication(newId(), locale), includeLetter: false });
+      }
+      setOutputTab("cv");
+      setStudioStep("review");
     });
   }
   async function adaptToEvaluatedOffer(id: string) {
@@ -2090,11 +2094,24 @@ export default function CareerWorkspace({
     setStudioStep("review");
   }
 
+  const originalTitleRef = useRef<string | null>(null);
+  function printDocumentTitle(mode: PrintMode) {
+    const owner = workspace.profile.name.trim();
+    if (locale === "fr") {
+      const prefix = mode === "letter" ? "Lettre" : mode === "both" ? "CV et Lettre" : "CV";
+      return owner ? `${prefix} - ${owner}` : prefix;
+    }
+    const prefix = mode === "letter" ? "Letter" : mode === "both" ? "CV & Letter" : "CV";
+    return owner ? `${prefix} - ${owner}` : prefix;
+  }
   function finishPrint() {
+    const mode = exportCheck?.mode ?? printMode;
     setExportCheck(null);
     // Let React remove the modal and its focus lock before opening print preview.
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       document.getElementById("print-area")?.setAttribute("data-export-approved","true");
+      if (originalTitleRef.current === null) originalTitleRef.current = document.title;
+      document.title = printDocumentTitle(mode);
       window.print();
     }));
   }
@@ -2475,7 +2492,13 @@ export default function CareerWorkspace({
         if(!exportCheck)void printDocuments(view==="create"&&outputTab==="letter"&&letterDraft.trim()?"letter":"cv");
       }
     };
-    const after=()=>document.getElementById("print-area")?.removeAttribute("data-export-approved");
+    const after=()=>{
+      document.getElementById("print-area")?.removeAttribute("data-export-approved");
+      if (originalTitleRef.current !== null) {
+        document.title = originalTitleRef.current;
+        originalTitleRef.current = null;
+      }
+    };
     window.addEventListener("keydown",keyboard);window.addEventListener("afterprint",after);
     return ()=>{window.removeEventListener("keydown",keyboard);window.removeEventListener("afterprint",after);};
   });
@@ -2845,10 +2868,16 @@ export default function CareerWorkspace({
                     </button>
                   ))}
                 </div>
-                <button className="button button-outline hub-tabs-action" disabled={importing || Boolean(importDraft)} onClick={() => importInput.current?.click()} type="button">
-                  {importing ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
-                  <span>{t("Import CV")}<PointCost action="extract_profile" /></span>
-                </button>
+                <div className="hub-tabs-actions">
+                  <button className="button button-outline hub-tabs-action" disabled={generating.length > 0 || analyzingMatch || switchingApplication} onClick={createGeneralCv} type="button">
+                    <FileText size={15} />
+                    <span>{locale === "fr" ? "Voir mon CV" : "Preview my CV"}</span>
+                  </button>
+                  <button className="button button-outline hub-tabs-action" disabled={importing || Boolean(importDraft)} onClick={() => importInput.current?.click()} type="button">
+                    {importing ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
+                    <span>{t("Import CV")}<PointCost action="extract_profile" /></span>
+                  </button>
+                </div>
               </nav>
             )}
             {["history", "create", "documents"].includes(view) && (
@@ -4181,7 +4210,16 @@ export default function CareerWorkspace({
               </div>
             )}
             <DocumentChecklist warnings={exportCheck?.warnings ?? []} onFix={fixExportWarning} />
-            {exportCheck?.format !== "word" && <p className="export-check-note">{t("Page counts are estimates based on the A4 print layout. Check the final print preview; margins, scaling, and page breaks can change the result.")}</p>}
+            {exportCheck?.format !== "word" && (
+              <>
+                <p className="export-print-guidance" role="note">
+                  {locale === "fr"
+                    ? "Astuce PDF : dans la fenêtre d’impression qui va s’ouvrir, choisissez « Enregistrer au format PDF » comme destination et décochez « En-têtes et pieds de page » pour un rendu propre."
+                    : "PDF tip: in the print dialog that opens, choose “Save as PDF” as destination and uncheck “Headers and footers” for a clean result."}
+                </p>
+                <p className="export-check-note">{t("Page counts are estimates based on the A4 print layout. Check the final print preview; margins, scaling, and page breaks can change the result.")}</p>
+              </>
+            )}
             <DialogFooter className="form-actions">
               <button className="button button-quiet" onClick={() => setExportCheck(null)}>{t("Cancel")}</button>
               {exportCheck?.format === "word" ? (
@@ -5497,7 +5535,7 @@ function CreateDocumentsView({
                   </button>
                 )}
                 </div></ResponsiveTools>
-                <WordDownload onRequestCheck={(run) => void onWordCheck(outputTab, run)} name={(outputTab==="cv"?"CV-":"Lettre-")+profile.name} language={documentLanguage} disabled={busy||(outputTab==="cv"?!cvReady:!letterExportable)} source={()=>outputTab==="cv"?wordCvPreview.current?.querySelector<HTMLElement>(".resume-paper")??null:[{text:profile.name,kind:"title"},{text:[profile.email,profile.phone,profile.location].filter(Boolean).join(" · ")},...latestLetterDraft.current.split(/\n\s*\n/).map(text=>({text:text.trim()}))]}/>
+                <WordDownload onRequestCheck={(run) => void onWordCheck(outputTab, run)} name={(outputTab==="cv"?"CV-":"Lettre-")+profile.name} language={documentLanguage} disabled={busy||(outputTab==="cv"?!cvReady:!letterExportable)} source={()=>outputTab==="cv"?wordCvPreview.current?.querySelector<HTMLElement>(".resume-paper")??null:buildLetterWordBlocks(latestLetterDraft.current,profile)}/>
                 <button className="button button-outline small-button" disabled={busy || (!cvReady && !letterExportable)} onClick={onShare} type="button"><LinkIcon size={15} /> {t("Share documents")}</button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
@@ -6271,6 +6309,10 @@ function JobMatchReport({
     );
   }
 
+  const requiredGaps = report.gaps.filter((item) => item.importance === "required");
+  const unconfirmedChecks = report.checks ?? [];
+  const showMandatoryAlert = requiredGaps.length > 0 || (unconfirmedChecks.length > 0 && report.score >= 50);
+
   return (
     <article className="match-report" aria-busy={analyzing}>
       <header className="match-report-header">
@@ -6280,6 +6322,57 @@ function JobMatchReport({
           {report.summary && <p>{report.summary}</p>}
         </div>
       </header>
+      <div className="match-summary-strip" aria-label={locale === "fr" ? "Synthèse des critères" : "Criteria summary"}>
+        <span className="match-summary-chip is-positive">
+          <Check size={13} aria-hidden="true" />
+          {locale === "fr"
+            ? `${report.strengths.length} point${report.strengths.length > 1 ? "s" : ""} fort${report.strengths.length > 1 ? "s" : ""}`
+            : `${report.strengths.length} match${report.strengths.length === 1 ? "" : "es"}`}
+        </span>
+        <span className={"match-summary-chip" + (requiredGaps.length > 0 ? " is-warn" : " is-neutral")}>
+          {requiredGaps.length > 0
+            ? (locale === "fr"
+                ? `${requiredGaps.length} prérequis obligatoire${requiredGaps.length > 1 ? "s" : ""} manquant${requiredGaps.length > 1 ? "s" : ""}`
+                : `${requiredGaps.length} required gap${requiredGaps.length > 1 ? "s" : ""}`)
+            : (locale === "fr" ? "Aucun bloquant confirmé" : "No confirmed blocker")}
+        </span>
+        {unconfirmedChecks.length > 0 && (
+          <span className="match-summary-chip is-warn">
+            <CircleHelp size={13} aria-hidden="true" />
+            {locale === "fr"
+              ? `${unconfirmedChecks.length} à confirmer`
+              : `${unconfirmedChecks.length} to confirm`}
+          </span>
+        )}
+      </div>
+      {showMandatoryAlert && (
+        <div className="match-mandatory-alert" role="note">
+          {requiredGaps.length > 0 && (
+            <div className="match-mandatory-group">
+              <strong>
+                {locale === "fr"
+                  ? `⚠️ ${requiredGaps.length} prérequis obligatoire${requiredGaps.length > 1 ? "s" : ""} à vérifier ou combler :`
+                  : `⚠️ ${requiredGaps.length} mandatory requirement${requiredGaps.length > 1 ? "s" : ""} to address:`}
+              </strong>
+              <ul>
+                {requiredGaps.slice(0, 4).map((item, idx) => <li key={"req-" + idx}>{item.point}</li>)}
+              </ul>
+            </div>
+          )}
+          {unconfirmedChecks.length > 0 && (
+            <div className="match-mandatory-group">
+              <strong>
+                {locale === "fr"
+                  ? `⚠️ ${unconfirmedChecks.length} point${unconfirmedChecks.length > 1 ? "s" : ""} non documenté${unconfirmedChecks.length > 1 ? "s" : ""} à confirmer avant de postuler :`
+                  : `⚠️ ${unconfirmedChecks.length} undocumented requirement${unconfirmedChecks.length > 1 ? "s" : ""} to confirm before applying:`}
+              </strong>
+              <ul>
+                {unconfirmedChecks.slice(0, 4).map((item, idx) => <li key={"chk-" + idx}>{item.point}</li>)}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
       <div className="match-meaning"><strong>{t("An assessment, not a hiring probability")}</strong><p>{t("This score compares the information in your profile with this offer. A low score does not prevent you from applying. Missing information may change the assessment.")}</p></div>
       <section className="match-score-explanation"><h4>{t("Why this score?")}</h4><p>{report.scoreExplanation || t("This saved analysis does not include a detailed score explanation. Review the supporting evidence below; a new analysis can provide more detail.")}</p></section>
       {outdated && (

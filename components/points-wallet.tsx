@@ -4,7 +4,7 @@ import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from ".
 import { CheckCircle2, Coins, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { usePreferences } from "@/components/preferences";
-import { actionLabel, effectiveActionPrice, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
+import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
 import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
 
 let walletRequest: Promise<Wallet> | null = null;
@@ -84,9 +84,20 @@ export function PointCost({ action }: { action: PointAction | PointAction[] }) {
   if (!Number.isSafeInteger(total) || total < 0) return <span className="point-cost">{locale === "fr" ? "Tarif indisponible" : "Price unavailable"}</span>;
   if (total === 0 && actions.length === 1 && actions[0] === "transcribe" && (data.voiceFree?.remainingSeconds ?? 0) > 0) {
     const mins = formatVoiceMinutes(data.voiceFree!.remainingSeconds, locale);
-    return <span className="point-cost">{locale === "fr" ? `Gratuit · ${mins}` : `Free · ${mins}`}</span>;
+    return <span className="point-cost point-cost-free">{locale === "fr" ? `Gratuit · ${mins}` : `Free · ${mins}`}</span>;
   }
-  return <span className="point-cost">{total} points</span>;
+  const badge = formatPointCostBadge({ total, balance: data.balance, lots: data.lots ?? [], locale });
+  return (
+    <span
+      className={
+        "point-cost" +
+        (badge.tone === "free" ? " point-cost-free" : badge.tone === "insufficient" ? " point-cost-insufficient" : "")
+      }
+      title={badge.title || undefined}
+    >
+      {badge.label}
+    </span>
+  );
 }
 
 export function PointsBadge({onOpen,active=false}:{onOpen?:()=>void;active?:boolean}={}) {

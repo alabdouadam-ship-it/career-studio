@@ -1,7 +1,7 @@
 import test, { type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { authorizePoints } from "../lib/points/client.ts";
-import { effectiveActionPrice, packFreeVoiceMinutes } from "../lib/points/catalog.ts";
+import { effectiveActionPrice, formatPointCostBadge, packFreeVoiceMinutes } from "../lib/points/catalog.ts";
 
 function browser(t: TestContext) {
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis,"window");
@@ -94,4 +94,34 @@ test("points: pack free voice minutes and effective price helpers",()=>{
  assert.equal(effectiveActionPrice("transcribe",{prices,voiceFree:{welcomeSeconds:1800,purchasedSeconds:0,totalSeconds:1800,usedSeconds:0,remainingSeconds:1800}}),0);
  assert.equal(effectiveActionPrice("transcribe",{prices,voiceFree:{welcomeSeconds:1800,purchasedSeconds:0,totalSeconds:1800,usedSeconds:1800,remainingSeconds:0}}),5);
  assert.equal(effectiveActionPrice("rewrite_cv",{prices,voiceFree:{welcomeSeconds:1800,purchasedSeconds:0,totalSeconds:1800,usedSeconds:0,remainingSeconds:1800}}),10);
+});
+
+test("points: formatPointCostBadge distinguishes free welcome lots, purchased lots, and insufficient balance",()=>{
+ const welcomeLots=[{id:"l1",source:"welcome",original:80,remaining:80,expires_at:"2027-03-01T00:00:00Z"}];
+ const mixedLots=[...welcomeLots,{id:"l2",source:"purchase:decouverte",original:200,remaining:200,expires_at:"2027-12-31T00:00:00Z"}];
+
+ const freeFr=formatPointCostBadge({total:10,balance:80,lots:welcomeLots,locale:"fr"});
+ assert.equal(freeFr.label,"10 pts · offerts");
+ assert.equal(freeFr.tone,"free");
+ assert.match(freeFr.title,/70 points/);
+
+ const freeEn=formatPointCostBadge({total:10,balance:80,lots:welcomeLots,locale:"en"});
+ assert.equal(freeEn.label,"10 pts · free credits");
+ assert.equal(freeEn.tone,"free");
+
+ const paidFr=formatPointCostBadge({total:10,balance:280,lots:mixedLots,locale:"fr"});
+ assert.equal(paidFr.label,"10 pts · solde 270 après");
+ assert.equal(paidFr.tone,"normal");
+
+ const paidEn=formatPointCostBadge({total:20,balance:280,lots:mixedLots,locale:"en"});
+ assert.equal(paidEn.label,"20 pts · 260 left after");
+ assert.equal(paidEn.tone,"normal");
+
+ const lowFr=formatPointCostBadge({total:20,balance:10,lots:welcomeLots,locale:"fr"});
+ assert.equal(lowFr.label,"20 pts · solde insuffisant");
+ assert.equal(lowFr.tone,"insufficient");
+
+ const zero=formatPointCostBadge({total:0,balance:0,lots:[],locale:"fr"});
+ assert.equal(zero.label,"Gratuit");
+ assert.equal(zero.tone,"free");
 });

@@ -79,6 +79,91 @@ export function documentBlocks(element: HTMLElement): WordBlock[] {
   return blocks;
 }
 
+const DRAFT_PLACEHOLDER_SPLIT = /(\[(?:à confirmer|a confirmer|to confirm)[^\]]*\])/gi;
+const LETTER_LANDMARK_RE =
+  /^(?:objet\s*:|subject\s*:|madame\s*,\s*monsieur|madame\s*,|monsieur\s*,|dear\s+|bonjour\s*,|cordialement|bien cordialement|veuillez agréer|sincèrement|sincerely|best regards|kind regards|warm regards)/i;
+const INLINE_LANDMARK_RE =
+  /(?<=\s)(?=(?:Objet\s*:|Subject\s*:|Madame,\s*Monsieur,|Dear\s+[^,\n]{1,60},|Cordialement,|Bien cordialement,|Sincèrement,|Sincerely,|Best regards,|Kind regards,|Warm regards,))/g;
+
+/**
+ * Structures a motivation letter for editable Word (.docx) export:
+ * - Never duplicates sender name/email/phone if already embedded at the top of the letter.
+ * - Splits into genuine paragraphs (preserving single line breaks inside blocks as <w:br/>).
+ * - Segments wall-of-text drafts at standard FR/EN letter landmarks so Word output stays readable.
+ */
+export function buildLetterWordBlocks(
+  letterText: string,
+  profile: { name?: string; email?: string; phone?: string; location?: string },
+): WordBlock[] {
+  const normalized = letterText.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return [];
+
+  const firstLines = normalized.split("\n").slice(0, 6).join("\n");
+  const headLower = firstLines.slice(0, 360).toLowerCase();
+  const shortHeadLower = normalized.split("\n").slice(0, 3).join("\n").slice(0, 220).toLowerCase();
+  const nameClean = (profile.name ?? "").trim();
+  const emailClean = (profile.email ?? "").trim();
+  const phoneDigits = (profile.phone ?? "").replace(/\D+/g, "");
+  const headDigits = firstLines.slice(0, 360).replace(/\D+/g, "");
+
+  const hasEmbeddedHeader = Boolean(
+    (nameClean.length >= 3 && shortHeadLower.includes(nameClean.toLowerCase())) ||
+    (emailClean.length >= 5 && headLower.includes(emailClean.toLowerCase())) ||
+    (phoneDigits.length >= 6 && headDigits.includes(phoneDigits)),
+  );
+
+  let paragraphs = normalized
+    .split(/\n[ \t]*\n+/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (paragraphs.length === 1 && normalized.length > 180) {
+    if (normalized.includes("\n")) {
+      const grouped: string[] = [];
+      let current: string[] = [];
+      for (const rawLine of normalized.split("\n")) {
+        const line = rawLine.trim();
+        if (!line) {
+          if (current.length) {
+            grouped.push(current.join("\n"));
+            current = [];
+          }
+          continue;
+        }
+        if (current.length && LETTER_LANDMARK_RE.test(line)) {
+          grouped.push(current.join("\n"));
+          current = [line];
+        } else {
+          current.push(line);
+        }
+      }
+      if (current.length) grouped.push(current.join("\n"));
+      if (grouped.length > 1) paragraphs = grouped;
+    } else {
+      const segmented = normalized
+        .split(INLINE_LANDMARK_RE)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      if (segmented.length > 1) paragraphs = segmented;
+    }
+  }
+
+  const blocks: WordBlock[] = [];
+  if (!hasEmbeddedHeader) {
+    if (nameClean) blocks.push({ text: nameClean, kind: "title" });
+    const contactLine = [profile.email, profile.phone, profile.location]
+      .map((item) => (item ?? "").trim())
+      .filter(Boolean)
+      .join(" · ");
+    if (contactLine) blocks.push({ text: contactLine, kind: "subtitle" });
+  }
+
+  for (const para of paragraphs) {
+    blocks.push({ text: para });
+  }
+  return blocks;
+}
+
 export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
   const { Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType } =
     await import("docx");
@@ -149,16 +234,26 @@ export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
           after: isTitle ? 60 : isSubtitle ? 140 : isHeading ? 100 : 100,
         },
         keepNext: isTitle || isSubtitle || isHeading || isSubheading,
-        children: block.text.split(/\r?\n/).map(
-          (line, index) =>
-            new TextRun({
-              text: line,
-              break: index ? 1 : 0,
-              bold: isTitle || isSubtitle || isHeading || isSubheading ? true : undefined,
-              size: isTitle ? 38 : isSubtitle ? 24 : isHeading ? 24 : isSubheading ? 22 : undefined,
-              color: isTitle || isSubheading ? "0F172A" : isSubtitle || isHeading ? "176553" : "1E293B",
-            }),
-        ),
+        children: block.text.split(/\r?\n/).flatMap((line, lineIndex) => {
+          const baseBold = isTitle || isSubtitle || isHeading || isSubheading ? true : undefined;
+          const baseSize = isTitle ? 38 : isSubtitle ? 24 : isHeading ? 24 : isSubheading ? 22 : undefined;
+          const baseColor = isTitle || isSubheading ? "0F172A" : isSubtitle || isHeading ? "176553" : "1E293B";
+          const segments = line.split(DRAFT_PLACEHOLDER_SPLIT).filter((part) => part.length > 0);
+          if (!segments.length) {
+            return [new TextRun({ text: "", break: lineIndex ? 1 : 0, bold: baseBold, size: baseSize, color: baseColor })];
+          }
+          return segments.map((part, segIndex) => {
+            const isPlaceholder = /^\[(?:à confirmer|a confirmer|to confirm)[^\]]*\]$/i.test(part);
+            return new TextRun({
+              text: part,
+              break: lineIndex && segIndex === 0 ? 1 : 0,
+              bold: isPlaceholder ? true : baseBold,
+              highlight: isPlaceholder ? "yellow" : undefined,
+              size: baseSize,
+              color: isPlaceholder ? "92400E" : baseColor,
+            });
+          });
+        }),
       });
     });
 

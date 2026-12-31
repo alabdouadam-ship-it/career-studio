@@ -67,3 +67,58 @@ export function formatVoiceMinutes(seconds: number, locale: string): string {
   const mins = seconds > 0 ? Math.ceil(seconds / 60) : 0;
   return locale === "fr" ? `${mins} min` : `${mins} min`;
 }
+
+export type PointCostBadge = {
+  label: string;
+  title: string;
+  tone: "free" | "normal" | "insufficient";
+};
+
+/**
+ * Formats an action's point cost with balance and lot-source awareness:
+ * - "offerts / free credits" ONLY when every active lot is non-purchased and balance covers the cost.
+ * - "solde X après / X left after" once the user holds any purchased points.
+ * - "solde insuffisant / insufficient balance" before clicking when balance < total.
+ */
+export function formatPointCostBadge(params: {
+  total: number;
+  balance: number;
+  lots: Wallet["lots"];
+  locale: string;
+}): PointCostBadge {
+  const fr = params.locale === "fr";
+  const { total, balance, lots } = params;
+  if (total === 0) {
+    return { label: fr ? "Gratuit" : "Free", title: "", tone: "free" };
+  }
+  if (balance < total) {
+    const missing = total - balance;
+    return {
+      label: fr ? `${total} pts · solde insuffisant` : `${total} pts · insufficient balance`,
+      title: fr
+        ? `Solde actuel : ${balance} points (il manque ${missing} point${missing > 1 ? "s" : ""})`
+        : `Current balance: ${balance} points (${missing} more needed)`,
+      tone: "insufficient",
+    };
+  }
+  const after = balance - total;
+  const activeLots = lots.filter((lot) => lot.remaining > 0);
+  const hasPurchasedActiveLot = activeLots.some((lot) => lot.source.startsWith("purchase"));
+  const onlyFreeActiveLots = activeLots.length > 0 && !hasPurchasedActiveLot;
+  if (onlyFreeActiveLots) {
+    return {
+      label: fr ? `${total} pts · offerts` : `${total} pts · free credits`,
+      title: fr
+        ? `Inclus dans vos points offerts (il vous restera ${after} points)`
+        : `Included in your free points (${after} points left after)`,
+      tone: "free",
+    };
+  }
+  return {
+    label: fr ? `${total} pts · solde ${after} après` : `${total} pts · ${after} left after`,
+    title: fr
+      ? `Solde actuel : ${balance} points → ${after} après cette action`
+      : `Current balance: ${balance} points → ${after} after this action`,
+    tone: "normal",
+  };
+}

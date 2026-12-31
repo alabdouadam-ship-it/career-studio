@@ -6867,3 +6867,109 @@ html[data-ui-theme="dark"] .menu-item-danger {
     grid-template-columns: 1fr;
   }
 }
+
+/* Batch 1: profile hub actions, smart PointCost tones, PDF print guidance, and mandatory-criteria alert */
+.hub-tabs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.point-cost-free {
+  color: #147d67;
+  font-weight: 600;
+}
+.point-cost-insufficient {
+  color: #b91c1c;
+  font-weight: 700;
+}
+.button-primary .point-cost-free {
+  color: #d1fae5;
+}
+.button-primary .point-cost-insufficient {
+  color: #fef08a;
+}
+html[data-ui-theme="dark"] .point-cost-free {
+  color: #6ee7b7;
+}
+html[data-ui-theme="dark"] .point-cost-insufficient {
+  color: #fca5a5;
+}
+.export-print-guidance {
+  margin: 10px 0 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #bae6fd;
+  background: #f0f9ff;
+  color: #0c4a6e;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+html[data-ui-theme="dark"] .export-print-guidance {
+  border-color: #0369a1;
+  background: rgba(14, 165, 233, 0.14);
+  color: #e0f2fe;
+}
+.match-summary-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.match-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 650;
+  border: 1px solid var(--border);
+  background: var(--surface, rgba(15, 23, 42, 0.04));
+  color: var(--foreground);
+}
+.match-summary-chip.is-positive {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+}
+.match-summary-chip.is-warn {
+  border-color: #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+}
+html[data-ui-theme="dark"] .match-summary-chip.is-positive {
+  border-color: #065f46;
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+html[data-ui-theme="dark"] .match-summary-chip.is-warn {
+  border-color: #92400e;
+  background: rgba(245, 158, 11, 0.16);
+  color: #fde68a;
+}
+.match-mandatory-alert {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #f59e0b;
+  border-left: 4px solid #d97706;
+  background: #fffbeb;
+  color: #78350f;
+  font-size: 13px;
+  line-height: 1.45;
+}
+.match-mandatory-alert ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 2px;
+}
+html[data-ui-theme="dark"] .match-mandatory-alert {
+  border-color: #b45309;
+  border-left-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  color: #fef3c7;
+}

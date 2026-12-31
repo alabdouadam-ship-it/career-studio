@@ -165,12 +165,12 @@ export function ResumeDocument({
   const websiteHref = toHref(profile.website);
   const linkedin = linkedinHref(profile.linkedin);
   const contacts = [
-    profile.drivingLicense?.trim() && { icon: <Car size={13}/>, value: t("Driving licence")+" : "+localizeDrivingLicense(profile.drivingLicense, locale) },
     profile.email && { icon: <Mail size={13} />, value: profile.email },
     profile.phone && { icon: <Phone size={13} />, value: profile.phone },
     profile.location && { icon: <MapPin size={13} />, value: profile.location },
     profile.website && { icon: <LinkIcon size={13} />, value: websiteHref ? shortLink(websiteHref) : profile.website, href: websiteHref },
     profile.linkedin && { icon: <LinkIcon size={13} />, value: linkedin ? shortLink(linkedin) : profile.linkedin, href: linkedin },
+    profile.drivingLicense?.trim() && { icon: <Car size={13}/>, value: t("Driving licence")+" : "+localizeDrivingLicense(profile.drivingLicense, locale) },
   ].filter(Boolean) as Array<{ icon: ReactNode; value: string; href?: string | null }>;
   const categorizedSkills = new Map<string, string[]>();
   for (const skill of skills) {

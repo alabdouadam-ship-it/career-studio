@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {inflateRawSync} from "node:zlib";
-import {makeWordDocument} from "../lib/word-export.ts";
+import {buildLetterWordBlocks, makeWordDocument} from "../lib/word-export.ts";
 function entry(zip:Buffer,name:string){
  for(let pos=0;pos<zip.length-46;pos++)if(zip.readUInt32LE(pos)===0x02014b50){
   const size=zip.readUInt32LE(pos+20),length=zip.readUInt16LE(pos+28);
@@ -41,4 +41,35 @@ test("subtitle and styled headings export cleanly without introducing tables",as
  assert.match(xml,/IT Project Manager &amp; AI Architect/);
  assert.match(xml,/176553/);
  assert.doesNotMatch(xml,/<w:tbl[ >]/);
+});
+
+test("buildLetterWordBlocks avoids duplicating embedded sender details and highlights draft placeholders",async()=>{
+ const profile={name:"Adam Al abdou",email:"adam@example.com",phone:"+33 6 12 34 56 78",location:"Paris"};
+ const letterWithHeader=[
+  "Adam Al abdou\nadam@example.com · +33 6 12 34 56 78 · Paris",
+  "Paris, le 31 décembre 2026",
+  "[À confirmer : nom du recruteur]\nAtelier Boréal",
+  "Objet : Candidature au poste de Chef de projet IA",
+  "Madame, Monsieur,",
+  "Votre projet RAG correspond directement à mon parcours.",
+  "Cordialement,\nAdam Al abdou",
+ ].join("\n\n");
+ const blocks=buildLetterWordBlocks(letterWithHeader,profile);
+ assert.equal(blocks[0]?.kind,undefined,"embedded sender header must not be duplicated with a Title block");
+ assert.ok(blocks.length>=6,"letter should produce multiple distinct paragraphs");
+ const xml=entry(Buffer.from(await (await makeWordDocument(blocks,"fr")).arrayBuffer()),"word/document.xml");
+ assert.equal((xml.match(/adam@example\.com/g)||[]).length,1,"email appears only once");
+ assert.match(xml,/w:highlight w:val="yellow"/,"draft placeholder is visually highlighted in Word");
+ assert.match(xml,/<w:br\/>/,"single line breaks inside sender/closing blocks emit explicit Word breaks");
+});
+
+test("buildLetterWordBlocks prepends header when absent and segments wall-of-text letters into paragraphs",async()=>{
+ const profile={name:"Adam Al abdou",email:"adam@example.com",phone:"",location:"Lyon"};
+ const wallOfText="Adam Al abdou adam@example.com Paris Objet : Candidature Java/SQL Madame, Monsieur, Je vous propose ma candidature pour ce poste technique avec une expérience solide en SQL et PostgreSQL et gestion de projets complexes. Cordialement, Adam Al abdou";
+ const segmented=buildLetterWordBlocks(wallOfText,profile);
+ assert.ok(segmented.length>=4,"wall-of-text letter is split at standard letter landmarks");
+ const noHeader=buildLetterWordBlocks("Madame, Monsieur,\n\nJe souhaite postuler.\n\nCordialement,",profile);
+ assert.equal(noHeader[0]?.kind,"title");
+ assert.equal(noHeader[0]?.text,"Adam Al abdou");
+ assert.equal(noHeader[1]?.kind,"subtitle");
 });
