@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   applicationFromRow,
   applicationToRow,
@@ -17,9 +18,11 @@ import {
   summarizeApplicationConflictDiff,
 } from "../lib/career/sync-policy.ts";
 import { SaveQueue } from "../lib/save-queue.ts";
+import { EMPTY_DATA } from "../lib/career/types.ts";
 import {
   isRedundantApplicationRecovery,
   summarizeApplicationRecoveryPreview,
+  summarizeCareerRecoveryPreview,
   usableApplicationEntries,
 } from "../lib/career/recovered-work.ts";
 import { readRecovery, removeRecovery, writeRecovery } from "../lib/recovery.ts";
@@ -623,4 +626,39 @@ test("summarizeApplicationRecoveryPreview highlights over-length drafts, skill d
   );
   assert.match(otherDossierPreview, /Letter:/);
   assert.match(otherDossierPreview, /Madame, Monsieur/);
+
+  // Same dossier letter diff excerpt must isolate the changed text.
+  const sameDossierLetterDiff = summarizeApplicationRecoveryPreview(
+    [{ changes: { kind: "save", app: sampleApp({ letterText: current.letterText + " [MARQUEUR-LOCAL]" }) }, meta: {} }],
+    "fr",
+    current,
+  );
+  assert.match(sameDossierLetterDiff, /MARQUEUR-LOCAL/);
+});
+
+test("summarizeCareerRecoveryPreview lists touched profile sections in FR and EN", () => {
+  const entries = [
+    {
+      changes: {
+        profile: { ...EMPTY_DATA.profile, name: "Adam", title: "Lead" },
+        skills: [{ id: "11111111-1111-4111-8111-111111111112", name: "SQL", category: "Data", notes: "", position: 0 }],
+        deletes: { experiences: ["11111111-1111-4111-8111-111111111113"] },
+      },
+      meta: {},
+    },
+  ];
+  assert.equal(summarizeCareerRecoveryPreview(entries, "fr"), "Profil · Expériences · Compétences");
+  assert.equal(summarizeCareerRecoveryPreview(entries, "en"), "Profile · Experience · Skills");
+});
+
+test("CareerWorkspace declares currentApplication before recoveredItems (prevents TDZ crash)", () => {
+  const source = readFileSync(new URL("../components/career-workspace.tsx", import.meta.url), "utf8");
+  const currentAppIdx = source.indexOf("const currentApplication: Application =");
+  const recoveredItemsIdx = source.indexOf("const recoveredItems: RecoveredItem[] =");
+  assert.ok(currentAppIdx > -1, "currentApplication declaration should exist");
+  assert.ok(recoveredItemsIdx > -1, "recoveredItems declaration should exist");
+  assert.ok(
+    currentAppIdx < recoveredItemsIdx,
+    "currentApplication must be initialized before recoveredItems evaluates synchronously",
+  );
 });

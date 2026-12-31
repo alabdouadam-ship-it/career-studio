@@ -1061,42 +1061,6 @@ export default function CareerWorkspace({
     return () => { active = false; };
   }, [ownerId]);
 
-  const voiceClock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
-  const recoveredItems: RecoveredItem[] = [
-    ...sync.recovery.map((item) => {
-      const { labels, more } = recoveredLabels(Array.isArray(item.data) ? item.data : []);
-      return {
-        id: "career:" + item.id, updatedAt: item.updatedAt,
-        title: t("Profile changes not saved: ") + item.data.length.toLocaleString(locale),
-        detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
-        preview: summarizeCareerRecoveryPreview(item.data, locale),
-      };
-    }),
-    ...applicationSync.recovery.map((item) => {
-      const { labels, more } = recoveredLabels(Array.isArray(item.data) ? item.data : []);
-      return {
-        id: "applications:" + item.id, updatedAt: item.updatedAt,
-        title: t("Application changes not saved: ") + item.data.length.toLocaleString(locale),
-        detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
-        preview: summarizeApplicationRecoveryPreview(item.data, locale, currentApplication),
-      };
-    }),
-    ...voiceRecoveries.map((item) => {
-      const { audio, transcript, proposal, target } = item.data;
-      return {
-        id: "voice:" + item.id, updatedAt: item.updatedAt,
-        title: target
-          ? t(target.field === "cv" ? "Dictation of your vision for the CV" : "Dictation of your vision for the letter") + " · " + (applicationLabel(target.application) || t("Untitled application"))
-          : t("Voice description of an experience"),
-        detail: [
-          audio ? t("Recording") + " " + voiceClock(audio.seconds) + " (" + t(audio.transcribed ? "transcribed" : "not transcribed") + ")" : "",
-          transcript.trim() ? t("transcript") : "",
-          proposal ? t("proposed experience") : "",
-        ].filter(Boolean).join(", "),
-      };
-    }),
-  ].sort((a, b) => b.updatedAt - a.updatedAt);
-
   function resumeCareer(id: string) {
     const { entries, skipped } = usableCareerEntries(sync.takeRecovery(id));
     setWorkspace((current) => applyCareerEntries(current, entries));
@@ -1243,6 +1207,41 @@ export default function CareerWorkspace({
     matchReport: jobMatch, matchKey: jobMatchSnapshot,
   };
   const applicationJson = canonicalApplicationJson(currentApplication);
+  const voiceClock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
+  const recoveredItems: RecoveredItem[] = [
+    ...sync.recovery.map((item) => {
+      const { labels, more } = recoveredLabels(Array.isArray(item.data) ? item.data : []);
+      return {
+        id: "career:" + item.id, updatedAt: item.updatedAt,
+        title: t("Profile changes not saved: ") + item.data.length.toLocaleString(locale),
+        detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
+        preview: summarizeCareerRecoveryPreview(item.data, locale),
+      };
+    }),
+    ...applicationSync.recovery.map((item) => {
+      const { labels, more } = recoveredLabels(Array.isArray(item.data) ? item.data : []);
+      return {
+        id: "applications:" + item.id, updatedAt: item.updatedAt,
+        title: t("Application changes not saved: ") + item.data.length.toLocaleString(locale),
+        detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
+        preview: summarizeApplicationRecoveryPreview(item.data, locale, currentApplication),
+      };
+    }),
+    ...voiceRecoveries.map((item) => {
+      const { audio, transcript, proposal, target } = item.data;
+      return {
+        id: "voice:" + item.id, updatedAt: item.updatedAt,
+        title: target
+          ? t(target.field === "cv" ? "Dictation of your vision for the CV" : "Dictation of your vision for the letter") + " · " + (applicationLabel(target.application) || t("Untitled application"))
+          : t("Voice description of an experience"),
+        detail: [
+          audio ? t("Recording") + " " + voiceClock(audio.seconds) + " (" + t(audio.transcribed ? "transcribed" : "not transcribed") + ")" : "",
+          transcript.trim() ? t("transcript") : "",
+          proposal ? t("proposed experience") : "",
+        ].filter(Boolean).join(", "),
+      };
+    }),
+  ].sort((a, b) => b.updatedAt - a.updatedAt);
   const adaptationSource = useRef({ app: currentApplication, order: cvOrder });
   useEffect(() => { adaptationSource.current = { app: JSON.parse(applicationJson) as Application, order: cvOrder }; }, [applicationJson, cvOrder]);
   const [adaptationNotice, setAdaptationNotice] = useState("");
