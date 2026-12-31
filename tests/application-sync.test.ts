@@ -17,6 +17,8 @@ import {
   summarizeApplicationConflictDiff,
 } from "../lib/career/sync-policy.ts";
 import { SaveQueue } from "../lib/save-queue.ts";
+import { usableApplicationEntries } from "../lib/career/recovered-work.ts";
+import { readRecovery, removeRecovery, writeRecovery } from "../lib/recovery.ts";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 
@@ -425,4 +427,98 @@ test("deriveWorkspaceSaveBannerState tracks restored-draft saving to saved and c
   });
   assert.equal(conflict.topbarState, "error");
   assert.equal(conflict.topbarLabel, "Conflict to resolve");
+
+  const retryable = deriveWorkspaceSaveBannerState({
+    hasConflict: false,
+    rejectedCount: 0,
+    queueState: "error",
+    queueError: "Your changes could not be saved. Please try again.",
+    hasRestoredLocalDraft: false,
+    openApplicationRetryableError: "Your changes could not be saved. Please try again.",
+  });
+  assert.equal(retryable.showRetryableBanner, true);
+  assert.equal(retryable.retryableError, "Your changes could not be saved. Please try again.");
+});
+
+test("SaveQueue supersede replaces a stuck retryable failure for the same application key", async () => {
+  const sent: string[] = [];
+  const queue = new SaveQueue<{ kind: "save"; app: Application }>(async (op) => {
+    sent.push(op.app.letterText);
+    if (op.app.letterText.length > 30000) {
+      return { ok: false, error: "Your changes could not be saved. Please try again.", retryable: true };
+    }
+    return { ok: true };
+  });
+
+  const oversized = sampleApp({ letterText: "z".repeat(35000) });
+  queue.save({ kind: "save", app: oversized }, { key: "application:" + ID, supersede: true });
+  await queue.flush();
+  assert.equal(queue.status.state, "error");
+  assert.equal(queue.status.retryable, true);
+
+  // User edits back to a valid letter -> must supersede the stuck oversized head and succeed.
+  const fixed = sampleApp({ letterText: "Valid letter text" });
+  queue.saveDebounced("application:" + ID, { kind: "save", app: fixed }, { delay: 5, supersede: true });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  await queue.flush();
+
+  assert.equal(queue.status.state, "saved");
+  assert.equal(queue.status.error, "");
+  assert.equal(queue.recoverable.length, 0);
+  assert.deepEqual(sent, [oversized.letterText, "Valid letter text"]);
+});
+
+test("SaveQueue dropKey clears stuck entries only for the targeted key", async () => {
+  const queue = new SaveQueue<string>(async () => ({
+    ok: false,
+    error: "Temporary failure",
+    retryable: true,
+  }));
+  queue.save("app-a-broken", { key: "application:a", supersede: true });
+  queue.save("app-b-pending", { key: "application:b", supersede: true });
+  await queue.flush();
+  assert.equal(queue.status.state, "error");
+
+  queue.dropKey("application:a");
+  assert.deepEqual(queue.recoverable.map((e) => e.changes), ["app-b-pending"]);
+  assert.equal(queue.status.retryable, false);
+});
+
+test("usableApplicationEntries recovers over-length letter drafts while rejecting invalid themes", () => {
+  const overLength = sampleApp({ letterText: "a".repeat(35000) });
+  const invalidTheme = { ...sampleApp(), cvTheme: "neon" };
+  const result = usableApplicationEntries([
+    { changes: { kind: "save", app: overLength }, meta: { key: "application:" + ID, label: "QA4" } },
+    { changes: { kind: "save", app: invalidTheme }, meta: {} },
+  ]);
+  assert.equal(result.entries.length, 1);
+  assert.equal(result.skipped, 1);
+  assert.equal(
+    result.entries[0].changes.kind === "save" ? result.entries[0].changes.app.letterText.length : 0,
+    35000,
+  );
+});
+
+test("removing one recovery entry leaves sibling recovery entries intact for other tabs", () => {
+  const map = new Map<string, string>();
+  const storage = {
+    get length() { return map.size; },
+    clear: () => map.clear(),
+    getItem: (k: string) => map.get(k) ?? null,
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    removeItem: (k: string) => { map.delete(k); },
+    setItem: (k: string, v: string) => { map.set(k, v); },
+  } as Storage;
+  const storageProxy = new Proxy(storage, {
+    ownKeys: () => Array.from(map.keys()),
+    getOwnPropertyDescriptor: (_t, prop) => (typeof prop === "string" && map.has(prop) ? { configurable: true, enumerable: true, value: map.get(prop) } : undefined),
+  });
+
+  writeRecovery(storageProxy, { id: "rec-1", owner: "u1", kind: "applications", updatedAt: Date.now() - 1000, data: ["one"] });
+  writeRecovery(storageProxy, { id: "rec-2", owner: "u1", kind: "applications", updatedAt: Date.now(), data: ["two"] });
+  assert.equal(readRecovery(storageProxy, "u1", "applications").length, 2);
+
+  removeRecovery(storageProxy, "rec-1");
+  const remaining = readRecovery(storageProxy, "u1", "applications");
+  assert.deepEqual(remaining.map((item) => item.id), ["rec-2"]);
 });

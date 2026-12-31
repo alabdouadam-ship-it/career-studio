@@ -105,6 +105,8 @@ export type WorkspaceSaveBannerState = {
   restoredBannerMode: "saving" | "rejected" | "saved" | null;
   showRejectedBanner: boolean;
   rejectedReason: string;
+  showRetryableBanner: boolean;
+  retryableError: string;
 };
 
 export function deriveWorkspaceSaveBannerState(params: {
@@ -114,6 +116,7 @@ export function deriveWorkspaceSaveBannerState(params: {
   queueError: string;
   hasRestoredLocalDraft: boolean;
   openApplicationRejectedReason?: string;
+  openApplicationRetryableError?: string;
 }): WorkspaceSaveBannerState {
   const topbarState: "saved" | "saving" | "error" =
     params.hasConflict || params.rejectedCount > 0 || params.queueState === "error"
@@ -131,6 +134,7 @@ export function deriveWorkspaceSaveBannerState(params: {
         : "All changes saved";
 
   const openReason = (params.openApplicationRejectedReason ?? "").trim();
+  const retryableErr = (params.openApplicationRetryableError ?? "").trim();
   if (params.hasRestoredLocalDraft) {
     const restoredBannerMode: "saving" | "rejected" | "saved" = openReason
       ? "rejected"
@@ -145,7 +149,9 @@ export function deriveWorkspaceSaveBannerState(params: {
       showRestoredBanner: true,
       restoredBannerMode,
       showRejectedBanner: false,
-      rejectedReason: openReason,
+      rejectedReason: openReason || (restoredBannerMode === "rejected" ? retryableErr : ""),
+      showRetryableBanner: false,
+      retryableError: "",
     };
   }
 
@@ -156,6 +162,8 @@ export function deriveWorkspaceSaveBannerState(params: {
     restoredBannerMode: null,
     showRejectedBanner: Boolean(openReason),
     rejectedReason: openReason,
+    showRetryableBanner: !params.hasConflict && !openReason && Boolean(retryableErr),
+    retryableError: !params.hasConflict && !openReason ? retryableErr : "",
   };
 }
 

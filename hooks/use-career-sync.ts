@@ -2,7 +2,17 @@
 
 import { useEffect, useRef, useState } from "react";
 import { INITIAL_SAVE_STATUS, SaveQueue, type Sender, type SaveEntry } from "@/lib/save-queue";
-import { holdRecoveryLock, liveRecoveryIds, readRecovery, writeRecovery, removeRecovery, type Recovery } from "@/lib/recovery";
+import {
+  RECOVERY_KEY_PREFIX,
+  RECOVERY_SYNC_CHANNEL,
+  broadcastRecoveryChanged,
+  holdRecoveryLock,
+  liveRecoveryIds,
+  readRecovery,
+  writeRecovery,
+  removeRecovery,
+  type Recovery,
+} from "@/lib/recovery";
 
 export type SyncState = "saved" | "saving" | "error";
 
@@ -23,25 +33,72 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
     const id = crypto.randomUUID();
     const release = holdRecoveryLock(id);
     let active = true;
-    void liveRecoveryIds().then((live) => {
-      if (!active) return;
-      try { setRecovery(readRecovery<SaveEntry<T>[]>(localStorage, owner, kind).filter((item) => item.id !== id && !live.has(item.id) && Array.isArray(item.data) && item.data.length > 0)); }
-      catch { setRecoveryError(true); }
-    });
+    let hadJournal = false;
+    const refreshRecovery = () => {
+      void liveRecoveryIds().then((live) => {
+        if (!active) return;
+        try {
+          setRecovery(
+            readRecovery<SaveEntry<T>[]>(localStorage, owner, kind).filter(
+              (item) => item.id !== id && !live.has(item.id) && Array.isArray(item.data) && item.data.length > 0,
+            ),
+          );
+        } catch {
+          setRecoveryError(true);
+        }
+      });
+    };
+    refreshRecovery();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshRecovery();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key.startsWith(RECOVERY_KEY_PREFIX)) refreshRecovery();
+    };
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(RECOVERY_SYNC_CHANNEL);
+        channel.onmessage = refreshRecovery;
+      }
+    } catch { channel = null; }
+    window.addEventListener("focus", refreshRecovery);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("storage", onStorage);
     queue.setJournal(entries => {
       try {
-        if (entries.length) writeRecovery(localStorage, { id, owner, kind, updatedAt: Date.now(), data: entries });
-        else removeRecovery(localStorage, id);
+        if (entries.length) {
+          writeRecovery(localStorage, { id, owner, kind, updatedAt: Date.now(), data: entries });
+          hadJournal = true;
+          broadcastRecoveryChanged();
+        } else {
+          removeRecovery(localStorage, id);
+          if (hadJournal) {
+            hadJournal = false;
+            broadcastRecoveryChanged();
+          }
+        }
         journalHealthy.current = true;
         setRecoveryError(false);
       } catch { journalHealthy.current = false; setRecoveryError(true); }
     });
-    return () => { active = false; queue.setJournal(null); release(); };
+    return () => {
+      active = false;
+      queue.setJournal(null);
+      window.removeEventListener("focus", refreshRecovery);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
+      release();
+    };
   }, [queue, owner, kind]);
 
   function dismissRecovery(id: string) {
-    try { removeRecovery(localStorage, id); setRecovery(list => list.filter(item => item.id !== id)); }
-    catch { setRecoveryError(true); }
+    try {
+      removeRecovery(localStorage, id);
+      setRecovery(list => list.filter(item => item.id !== id));
+      broadcastRecoveryChanged();
+    } catch { setRecoveryError(true); }
   }
 
   /** Read first; retain the original until its replacement has been journaled. */
@@ -73,6 +130,7 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
     pause: queue.pause,
     resume: queue.resume,
     cancel: queue.cancel,
+    dropKey: queue.dropKey,
     discardRejected: queue.discardRejected,
   };
 }

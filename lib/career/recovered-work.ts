@@ -33,8 +33,20 @@ export function usableCareerEntries(value: unknown): { entries: SaveEntry<Career
   return { entries, skipped: list.length - entries.length };
 }
 
+// Allow recovering over-length text drafts (e.g. a letter exceeding the server's
+// 30,000-char limit) so the user can open, shorten, or discard them instead of
+// leaving an unreadable entry stuck in local recovery.
+const recoverableApplicationSchema = applicationInputSchema
+  .extend({
+    jobOffer: z.string(),
+    cvInstructions: z.string(),
+    letterInstructions: z.string(),
+    letterText: z.string(),
+  })
+  .passthrough();
+
 const applicationOperation = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("save"), app: applicationInputSchema.passthrough() }),
+  z.object({ kind: z.literal("save"), app: recoverableApplicationSchema }),
   z.object({ kind: z.literal("delete"), id: z.string().uuid() }),
   z.object({ kind: z.literal("delete_history"), id: z.string().uuid() }),
   z.object({ kind: z.literal("history"), app: applicationInputSchema.passthrough(), entry: historyInputSchema }),

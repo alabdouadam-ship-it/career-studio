@@ -14,7 +14,7 @@ export type SaveResult = { ok: true } | { ok: false; error: string; retryable: b
 export type Sender<T> = (changes: T) => Promise<SaveResult>;
 
 /** What a batch saves: key identifies the record (e.g. "experiences:<id>"), label names it for the user. */
-export type SaveMeta = { key?: string; label?: string };
+export type SaveMeta = { key?: string; label?: string; supersede?: boolean };
 export type RejectedChange = { key: string; label: string; reason: string };
 
 export type SaveStatus = {
@@ -73,21 +73,35 @@ export class SaveQueue<T> {
     return this.queue.length > 0 || this.timers.size > 0 || this.rejectedChanges.length > 0;
   }
 
+  private enqueue(entry: Entry<T>) {
+    if (entry.meta.supersede && entry.meta.key) {
+      const targetKey = entry.meta.key;
+      if (this.current === null) {
+        const droppedHead = this.queue[0]?.meta.key === targetKey;
+        this.queue = this.queue.filter((item) => item.meta.key !== targetKey);
+        if (droppedHead || this.queue.length === 0) this.retryError = "";
+      } else if (this.queue.length > 1) {
+        this.queue = [this.queue[0], ...this.queue.slice(1).filter((item) => item.meta.key !== targetKey)];
+      }
+    }
+    this.queue.push(entry);
+  }
+
   save = (changes: T, meta: SaveMeta = {}) => {
-    this.queue.push({ changes, meta });
+    this.enqueue({ changes, meta });
     // Journal immediately, even when another request is still in flight.
     this.emit();
     void this.flush();
   };
 
   /** Coalesces rapid changes under one key (e.g. typing in the profile form) into one save. */
-  saveDebounced = (key: string, changes: T, options: { delay?: number; label?: string } = {}) => {
+  saveDebounced = (key: string, changes: T, options: { delay?: number; label?: string; supersede?: boolean } = {}) => {
     const pending = this.timers.get(key);
     if (pending) clearTimeout(pending.timer);
-    const entry = { changes, meta: { key, label: options.label } };
+    const entry = { changes, meta: { key, label: options.label, supersede: options.supersede } };
     const timer = setTimeout(() => {
       this.timers.delete(key);
-      this.queue.push(entry);
+      this.enqueue(entry);
       this.emit();
       void this.flush();
     }, options.delay ?? 700);
@@ -101,6 +115,25 @@ export class SaveQueue<T> {
     if (!pending) return;
     clearTimeout(pending.timer);
     this.timers.delete(key);
+    this.emit();
+  };
+
+  /** Drops pending timers, idle queued saves, and rejected entries for a specific key. */
+  dropKey = (key: string) => {
+    const pending = this.timers.get(key);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.timers.delete(key);
+    }
+    if (this.current === null) {
+      const droppedHead = this.queue[0]?.meta.key === key;
+      this.queue = this.queue.filter((item) => item.meta.key !== key);
+      if (droppedHead || this.queue.length === 0) this.retryError = "";
+    } else if (this.queue.length > 1) {
+      this.queue = [this.queue[0], ...this.queue.slice(1).filter((item) => item.meta.key !== key)];
+    }
+    this.rejectedEntries.delete(key);
+    this.rejectedChanges = this.rejectedChanges.filter((item) => item.key !== key);
     this.emit();
   };
 

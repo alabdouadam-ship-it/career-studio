@@ -4,8 +4,21 @@
 // soon as the work is saved, resumed, or discarded.
 export type Recovery<T = unknown> = { id: string; owner: string; kind: string; updatedAt: number; data: T };
 const PREFIX = "career-recovery-v1:";
+export const RECOVERY_KEY_PREFIX = PREFIX;
+export const RECOVERY_SYNC_CHANNEL = "career-recovery-sync";
 const LOCK_PREFIX = "career-recovery-live:";
 const MAX_AGE = 7 * 24 * 3600000;
+
+/** Notifies other open tabs of this origin that local recovery entries changed. */
+export function broadcastRecoveryChanged() {
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(RECOVERY_SYNC_CHANNEL);
+      ch.postMessage("changed");
+      ch.close();
+    }
+  } catch { /* ignore */ }
+}
 export function readRecovery<T>(storage: Storage, owner: string, kind: string): Recovery<T>[] {
   const found: Recovery<T>[] = [];
   for (const key of Object.keys(storage)) {

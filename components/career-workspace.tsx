@@ -722,6 +722,7 @@ export default function CareerWorkspace({
           setApplications((list) => list.map((item) => (item.id === currentApplication.id ? { ...item, updatedAt: saved.updatedAt! } : item)));
         }
         lastSavedJsonRef.current = canonicalApplicationJson(currentApplication);
+        applicationSync.dropKey("application:" + currentApplication.id);
         broadcastWorkspaceUpdated({ applicationId: currentApplication.id, updatedAt: saved.updatedAt });
       }
       const result = await loadTrackers();
@@ -755,6 +756,7 @@ export default function CareerWorkspace({
           setApplications((list) => list.map((item) => (item.id === app.id ? { ...item, updatedAt: saved.updatedAt! } : item)));
         }
         lastSavedJsonRef.current = canonicalApplicationJson(app);
+        applicationSync.dropKey("application:" + app.id);
         broadcastWorkspaceUpdated({ applicationId: app.id, updatedAt: saved.updatedAt });
       }
       const result = await loadTrackers();
@@ -945,6 +947,7 @@ export default function CareerWorkspace({
     queueError: syncError,
     hasRestoredLocalDraft: Boolean(restoredLocalDraft && restoredLocalDraft.applicationId === applicationId),
     openApplicationRejectedReason: openApplicationRejection?.reason,
+    openApplicationRetryableError: applicationSync.retryable ? applicationSync.error : "",
   });
   const syncState = saveBanner.topbarState;
   const saveStatus = saveBanner.topbarLabel;
@@ -1255,6 +1258,7 @@ export default function CareerWorkspace({
     saveApplicationDebounced("application:" + app.id, { kind: "save", app }, {
       delay: 1000,
       label: t("Application") + " · " + (applicationLabel(app) || t("Untitled application")),
+      supersede: true,
     });
     // t only changes with the language; the label is informational.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1364,7 +1368,8 @@ export default function CareerWorkspace({
       cvStructure: CV_STRUCTURES.find((value) => value === app.cvStructure) ?? "single",
     };
     const snap = canonicalApplicationJson(normalizedApp);
-    applicationSync.cancel("application:" + app.id);
+    if (markAsSaved) applicationSync.dropKey("application:" + app.id);
+    else applicationSync.cancel("application:" + app.id);
     setRemoteConflict(null);
     setConflictError("");
     if (markAsSaved) setRestoredLocalDraft(null);
@@ -1467,13 +1472,13 @@ export default function CareerWorkspace({
       draft.name = cleanApplicationName([applicationLabel(target), t("Document adaptation")].filter(Boolean).join(" - "));
       if (hasApplicationContent(source)) {
         applicationSync.cancel("application:" + source.id);
-        applicationSync.save({ kind: "save", app: source }, { key: "application:" + source.id, label: applicationLabel(source) || t("Documents without an offer") });
+        applicationSync.save({ kind: "save", app: source }, { key: "application:" + source.id, label: applicationLabel(source) || t("Documents without an offer"), supersede: true });
         setApplications(list => [summaryOf(source, new Date().toISOString()), ...list.filter(a => a.id !== source.id)]);
       }
       showApplication(draft);
       setCvOrder(order);
       setStudioStep("documents");
-      applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name });
+      applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name, supersede: true });
       setAdaptationNotice("Your vision and document choices have been kept in a separate draft. Generate the documents to adapt their content to this offer. The original dossiers are unchanged.");
     } catch {
       setWorkspaceNotice(t("This application could not be opened."));
@@ -1491,13 +1496,13 @@ export default function CareerWorkspace({
     // first autosave after opening a dossier, including a newly created copy.
     applicationSync.cancel("application:" + currentApplication.id);
     applicationSync.save({ kind: "save", app: currentApplication }, {
-      key: "application:" + currentApplication.id, label: applicationLabel(currentApplication) || t("Application"),
+      key: "application:" + currentApplication.id, label: applicationLabel(currentApplication) || t("Application"), supersede: true,
     });
     rememberCurrentApplication();
     showApplication(draft);
     setCvOrder(cvOrder);
     setStudioStep("documents");
-    applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name });
+    applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name, supersede: true });
     setAdaptationNotice("A separate copy without an offer has been created. Your CV/letter choices, vision, texts and layout are kept. The original dossier is preserved. Review or regenerate existing texts before using them without an offer.");
   }
 
@@ -2103,6 +2108,7 @@ export default function CareerWorkspace({
         }
         lastApplicationJson.current = snapToSave;
         lastSavedJsonRef.current = snapToSave;
+        applicationSync.dropKey("application:" + appToSave.id);
         setRemoteConflict(null);
         setConflictError("");
         broadcastWorkspaceUpdated({ applicationId: appToSave.id, updatedAt: nextUpdatedAt || undefined });
@@ -2147,7 +2153,7 @@ export default function CareerWorkspace({
     if (!confirmed) return;
     setDiscardingDraft(true);
     try {
-      applicationSync.cancel("application:" + applicationId);
+      applicationSync.dropKey("application:" + applicationId);
       applicationSync.discardRejected();
       const res = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
       if (res.ok) {
@@ -2194,6 +2200,7 @@ export default function CareerWorkspace({
             }
             lastSavedJsonRef.current = snapToSave;
             lastApplicationJson.current = snapToSave;
+            applicationSync.dropKey("application:" + appToSave.id);
             broadcastWorkspaceUpdated({ applicationId: appToSave.id, updatedAt: res.updatedAt });
             return { app: appToSave, refreshed: false };
           }
@@ -3180,7 +3187,7 @@ export default function CareerWorkspace({
               );
             })()}
             <RecoveredWork items={recoveredItems} busy={recoveryBusy || switchingApplication || generating.length > 0 || analyzingMatch} onResume={(id) => void resumeRecovered(id)} onDiscard={(id) => void discardRecovered(id)} />
-            {!remoteConflict && (saveBanner.showRestoredBanner || saveBanner.showRejectedBanner) && (
+            {!remoteConflict && (saveBanner.showRestoredBanner || saveBanner.showRejectedBanner || saveBanner.showRetryableBanner) && (
               <div
                 className="workspace-recovery-notice"
                 role={saveBanner.restoredBannerMode === "saved" ? "status" : "alert"}
@@ -3199,28 +3206,45 @@ export default function CareerWorkspace({
                           : (locale === "fr"
                             ? "Vos modifications locales restaurées ont été enregistrées."
                             : "Your restored local edits have been saved.")
-                      : (locale === "fr"
-                        ? "Modifications locales non enregistrées sur le serveur."
-                        : "Local edits are not saved on the server.")}
+                      : saveBanner.showRetryableBanner
+                        ? (locale === "fr"
+                          ? "Enregistrement temporairement interrompu."
+                          : "Saving temporarily interrupted.")
+                        : (locale === "fr"
+                          ? "Modifications locales non enregistrées sur le serveur."
+                          : "Local edits are not saved on the server.")}
                   </strong>
                 </p>
                 <p>
-                  {saveBanner.rejectedReason
+                  {saveBanner.showRetryableBanner
                     ? (locale === "fr"
-                      ? `${t(saveBanner.rejectedReason)} Votre brouillon reste affiché localement sans modifier la version enregistrée.`
-                      : `${t(saveBanner.rejectedReason)} Your draft remains visible locally without modifying the saved version.`)
-                    : saveBanner.restoredBannerMode === "saving"
+                      ? `${t(saveBanner.retryableError)} Votre brouillon reste affiché localement. Vous pouvez réessayer ou recharger la version enregistrée.`
+                      : `${t(saveBanner.retryableError)} Your draft remains visible locally. You can retry or load the saved version.`)
+                    : saveBanner.rejectedReason
                       ? (locale === "fr"
-                        ? "Enregistrement de la version restaurée en cours…"
-                        : "Saving the restored local version…")
-                      : (locale === "fr"
-                        ? "La version restaurée depuis ce navigateur est désormais synchronisée avec votre compte."
-                        : "The version restored from this browser is now synced to your account.")}
+                        ? `${t(saveBanner.rejectedReason)} Votre brouillon reste affiché localement sans modifier la version enregistrée.`
+                        : `${t(saveBanner.rejectedReason)} Your draft remains visible locally without modifying the saved version.`)
+                      : saveBanner.restoredBannerMode === "saving"
+                        ? (locale === "fr"
+                          ? "Enregistrement de la version restaurée en cours…"
+                          : "Saving the restored local version…")
+                        : (locale === "fr"
+                          ? "La version restaurée depuis ce navigateur est désormais synchronisée avec votre compte."
+                          : "The version restored from this browser is now synced to your account.")}
                 </p>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {saveBanner.showRetryableBanner && (
+                    <button
+                      type="button"
+                      className="button button-primary small-button"
+                      onClick={retrySync}
+                    >
+                      {t("Retry")}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="button button-primary small-button"
+                    className={"button small-button " + (saveBanner.showRetryableBanner ? "button-outline" : "button-primary")}
                     onClick={reviewUnsavedDraft}
                   >
                     {locale === "fr" ? "Examiner le brouillon" : "Review draft"}
