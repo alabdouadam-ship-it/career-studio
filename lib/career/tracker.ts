@@ -43,7 +43,7 @@ export function nextApplicationAction(
   switch (tracker?.status ?? "preparing") {
     case "preparing":
       if (hasDocuments) return { label: "Review documents and record your application", target: "tracker" };
-      if (verdict === "not_recommended") return { label: "Review blocking requirements or archive this offer", target: "tracker" };
+      if (verdict === "not_recommended") return { label: "Review blocking requirements or mark as withdrawn", target: "tracker" };
       return { label: "Prepare application documents", target: "documents" };
     case "applied": return { label: "Plan a follow-up", target: "tracker" };
     case "interview": return { label: "Prepare for the interview", target: "interview" };

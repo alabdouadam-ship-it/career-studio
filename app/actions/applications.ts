@@ -7,14 +7,16 @@ import { z } from "zod";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
 import { applicationNameSchema } from "@/lib/ai/schemas";
-import { loadApplicationRowResult, upsertApplicationRow } from "@/lib/career/server";
+import { loadApplicationRowResult, loadApplicationSummariesOnly, loadHistory, upsertApplicationRow } from "@/lib/career/server";
 import {
   MAX_APPLICATION_NAME,
   applicationInputSchema,
   applicationToRow,
   cleanApplicationName,
   type Application,
+  type ApplicationSummary,
 } from "@/lib/career/applications";
+import type { HistorySummary } from "@/lib/career/history";
 import { createClient } from "@/lib/supabase/server";
 import type { SaveResult } from "./career";
 
@@ -136,6 +138,22 @@ export async function loadApplicationResult(id: string): Promise<LoadApplication
 export async function loadApplication(id: string): Promise<Application | null> {
   const res = await loadApplicationResult(id);
   return res.ok ? res.data : null;
+}
+
+export async function syncWorkspaceLists(): Promise<
+  { ok: true; applications: ApplicationSummary[]; history: HistorySummary[] } | { ok: false }
+> {
+  const auth = await session();
+  if (!auth) return { ok: false };
+  try {
+    const [applications, history] = await Promise.all([
+      loadApplicationSummariesOnly(auth.supabase, auth.userId),
+      loadHistory(auth.supabase, auth.userId, true),
+    ]);
+    return { ok: true, applications, history };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function deleteApplication(id: string): Promise<SaveResult> {

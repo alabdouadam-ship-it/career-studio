@@ -79,7 +79,7 @@ test("next action prioritizes unfinished reminders and resumes suggestions when 
   // while an explicit active reminder still wins.
   const blocked = nextApplicationAction(undefined, false, "not_recommended");
   assert.equal(blocked.target, "tracker");
-  assert.equal(blocked.label, "Review blocking requirements or archive this offer");
+  assert.equal(blocked.label, "Review blocking requirements or mark as withdrawn");
   const withReminder = { ...emptyTracker("test"), reminder: { action: "Check licence", date: "2026-10-05", done: false } };
   assert.equal(nextApplicationAction(withReminder, false, "not_recommended").label, "Check licence");
 });

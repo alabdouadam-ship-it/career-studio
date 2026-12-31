@@ -967,7 +967,7 @@ export const french: Record<string, string> = {
   "The transcription model’s daily quota is used up. It resets at midnight Pacific time (around 9 am in Paris). Your recording is kept.": "Le quota quotidien du modèle de transcription est épuisé. Il se renouvelle à minuit, heure du Pacifique (vers 9 h à Paris). Votre enregistrement est conservé.",
   "The AI service is overloaded right now. Please try again in a moment.": "Le service d’IA est surchargé en ce moment. Réessayez dans un instant.",
   "Generate again": "Générer à nouveau",
-  "Review blocking requirements or archive this offer": "Vérifier les prérequis bloquants ou archiver l’offre",
+  "Review blocking requirements or mark as withdrawn": "Vérifier les prérequis bloquants ou marquer comme retirée",
 };
 
 const english = Object.fromEntries(Object.entries(french).map(([key, value]) => [value, key]));

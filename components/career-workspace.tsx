@@ -154,6 +154,7 @@ import {
   renameApplication,
   saveApplication,
   suggestApplicationName,
+  syncWorkspaceLists,
 } from "@/app/actions/applications";
 import { deleteHistoryEntry, loadHistoryEntryResult, recordHistory } from "@/app/actions/history";
 import { historySummaryOf, type HistoryEntry, type HistoryInput, type HistoryKind, type HistorySummary } from "@/lib/career/history";
@@ -238,8 +239,13 @@ const FIELD_LABELS: Record<string, string> = {
 type OutputTab = "cv" | "letter";
 /** Steps of the document studio: the offer (and its analysis), the documents to create, review and export. */
 type StudioStep = "offer" | "documents" | "review";
-// An application with generated documents reopens on review; otherwise on the offer.
-const studioStepFor = (app: Application): StudioStep => (app.tailoredCv || app.letterGenerated ? "review" : "documents");
+// An application with generated documents reopens on review; a not_recommended offer reopens on the offer evidence; otherwise on documents.
+const studioStepFor = (app: Application): StudioStep =>
+  app.tailoredCv || app.letterGenerated
+    ? "review"
+    : app.matchReport?.verdict === "not_recommended"
+      ? "offer"
+      : "documents";
 type PrintMode = "cv" | "letter" | "both";
 
 type ImportedDraft = {
@@ -600,11 +606,35 @@ function formSnapshot(form: HTMLFormElement) {
 
 // Application saves, deletions, and history entries share one queue so they
 // reach the database in order (an entry needs its application to exist).
-function sendApplicationOperation(operation: ApplicationOperation) {
-  if (operation.kind === "save") return saveApplication(operation.app);
-  if (operation.kind === "delete") return deleteApplication(operation.id);
-  if (operation.kind === "delete_history") return deleteHistoryEntry(operation.id);
-  return recordHistory({ application: operation.app, entry: operation.entry });
+const WORKSPACE_SYNC_CHANNEL = "career-workspace-sync";
+const WORKSPACE_SYNC_STORAGE_KEY = "career-workspace-sync-ts";
+const LETTER_PLACEHOLDER_PATTERN =
+  /\[(?:à confirmer|a confirmer|to confirm|entreprise|company|poste|position|votre nom|your name|nom du recruteur|recipient|date|destinataire|adresse)[^\]]*\]/iu;
+
+function broadcastWorkspaceUpdated() {
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(WORKSPACE_SYNC_CHANNEL);
+      ch.postMessage("updated");
+      ch.close();
+    }
+  } catch { /* ignore */ }
+  try {
+    localStorage.setItem(WORKSPACE_SYNC_STORAGE_KEY, String(Date.now()));
+  } catch { /* ignore */ }
+}
+
+async function sendApplicationOperation(operation: ApplicationOperation) {
+  const result =
+    operation.kind === "save"
+      ? await saveApplication(operation.app)
+      : operation.kind === "delete"
+        ? await deleteApplication(operation.id)
+        : operation.kind === "delete_history"
+          ? await deleteHistoryEntry(operation.id)
+          : await recordHistory({ application: operation.app, entry: operation.entry });
+  if (result.ok) broadcastWorkspaceUpdated();
+  return result;
 }
 
 export default function CareerWorkspace({
@@ -712,16 +742,26 @@ export default function CareerWorkspace({
   const [sharingOpen, setSharingOpen] = useState<false | "list" | "create">(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [reviewExperience, setReviewExperience] = useState<Experience | null>(null);
-  // Selector of a field to focus once the view showing it has rendered.
-  const [focusRequest, setFocusRequest] = useState("");
+  // Selector of a field to focus once the view/tab showing it has rendered.
+  const [focusRequest, setFocusRequest] = useState<{ selector: string; selectPlaceholder?: boolean; seq: number } | null>(null);
   useEffect(() => {
     if (!focusRequest) return;
-    const frame = window.requestAnimationFrame(() => {
-      document.querySelector<HTMLElement>(focusRequest)?.focus();
-      setFocusRequest("");
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [focusRequest, view]);
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector<HTMLElement>(focusRequest.selector);
+      if (el) {
+        el.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        el.focus({ preventScroll: true });
+        if (focusRequest.selectPlaceholder && el instanceof HTMLTextAreaElement) {
+          const match = LETTER_PLACEHOLDER_PATTERN.exec(el.value);
+          if (match && typeof match.index === "number") {
+            el.setSelectionRange(match.index, match.index + match[0].length);
+          }
+        }
+      }
+      setFocusRequest(null);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [focusRequest, view, studioStep, outputTab]);
   const [importDraft, setImportDraft] = useState<ImportedDraft | null>(null);
   // Entry form: validation message, and the values it opened with (to detect changes).
   const [formError, setFormError] = useState("");
@@ -857,6 +897,68 @@ export default function CareerWorkspace({
   const [unavailableLists,setUnavailableLists]=useState(secondaryFailures);
   const [retryingList,setRetryingList]=useState<string|null>(null);
   const listRetryLock=useRef(false);
+  const crossTabSyncLock = useRef(false);
+  const crossTabRefreshRef = useRef<() => Promise<void>>(async () => undefined);
+  useEffect(() => {
+    crossTabRefreshRef.current = async () => {
+      if (crossTabSyncLock.current || generating.length > 0 || analyzingMatch || switchingApplication) return;
+      crossTabSyncLock.current = true;
+      try {
+        const [listsRes, trackersRes] = await Promise.all([
+          syncWorkspaceLists().catch(() => ({ ok: false as const })),
+          loadTrackers().catch(() => ({ ok: false as const })),
+        ]);
+        if (listsRes.ok) {
+          setApplications(listsRes.applications);
+          setHistory(listsRes.history);
+          // If the currently open application has no unsaved local changes and another tab generated documents for it, refresh it cleanly.
+          const remoteCurrent = listsRes.applications.find((item) => item.id === applicationId);
+          if (
+            remoteCurrent &&
+            remoteCurrent.hasDocuments &&
+            !tailoredCv &&
+            !generated &&
+            applicationSync.state === "saved" &&
+            !generating.length &&
+            !analyzingMatch
+          ) {
+            const loaded = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
+            if (loaded.ok) showApplication(loaded.data, false);
+          }
+        }
+        if (trackersRes.ok) {
+          setTrackers(Object.fromEntries(trackersRes.trackers.map((item) => [item.application_id, item])));
+        }
+      } finally {
+        crossTabSyncLock.current = false;
+      }
+    };
+  });
+  useEffect(() => {
+    const trigger = () => void crossTabRefreshRef.current();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") trigger();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === WORKSPACE_SYNC_STORAGE_KEY) trigger();
+    };
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(WORKSPACE_SYNC_CHANNEL);
+        channel.onmessage = trigger;
+      }
+    } catch { channel = null; }
+    window.addEventListener("focus", trigger);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("focus", trigger);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
+    };
+  }, []);
   async function retrySecondary(kind:"history"|"imports") {
     if(listRetryLock.current)return;
     listRetryLock.current=true;setRetryingList(kind);
@@ -1120,6 +1222,7 @@ export default function CareerWorkspace({
         setView("create", () => {
           setDossier(id);
           if (document) { setOutputTab(document); setStudioStep("review"); }
+          else setStudioStep(studioStepFor(currentApplication));
         });
         return;
       }
@@ -1762,7 +1865,7 @@ export default function CareerWorkspace({
   function openPrompt(prompt: CleanupTarget) {
     if (prompt.section === "profile") {
       setView("profile");
-      if (prompt.field) setFocusRequest(`[data-profile-field="${prompt.field}"]`);
+      if (prompt.field) setFocusRequest((prev) => ({ selector: `[data-profile-field="${prompt.field}"]`, seq: (prev?.seq ?? 0) + 1 }));
       return;
     }
     const list = SECTION_LIST[prompt.section];
@@ -1930,11 +2033,17 @@ export default function CareerWorkspace({
     setExportCheck(null);
     if (warning.action === "contact") {
       setView("profile");
-      setFocusRequest(`[data-profile-field="${warning.field}"]`);
+      setFocusRequest((prev) => ({ selector: `[data-profile-field="${warning.field}"]`, seq: (prev?.seq ?? 0) + 1 }));
+    } else if (warning.action === "letter") {
+      setView("create");
+      setStudioStep("review");
+      setOutputTab("letter");
+      setFocusRequest((prev) => ({ selector: '[data-letter-editor="true"]', selectPlaceholder: true, seq: (prev?.seq ?? 0) + 1 }));
     } else {
       setView("create");
       setStudioStep("review");
-      setOutputTab(warning.action);
+      setOutputTab("cv");
+      setFocusRequest((prev) => ({ selector: '[data-cv-review="true"]', seq: (prev?.seq ?? 0) + 1 }));
     }
   }
 
@@ -4549,7 +4658,7 @@ function CreateDocumentsView({
                   />
                 </div>
               )}
-              <div className="document-preview-scroll" ref={wordCvPreview}>
+              <div className="document-preview-scroll" data-cv-review="true" tabIndex={-1} ref={wordCvPreview}>
                 <ResumeDocument cvLayout={cvLayout} showGuidance
                   profile={profile}
                   experiences={workspace.experiences}
@@ -4573,7 +4682,7 @@ function CreateDocumentsView({
               {generated ? (
                 <div className="letter-editor">
                   <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
-                  <textarea aria-label={t("Edit motivation letter")} lang={documentLanguage} onChange={(event) => onLetterChange(event.target.value)} value={letterDraft} />
+                  <textarea data-letter-editor="true" aria-label={t("Edit motivation letter")} lang={documentLanguage} onChange={(event) => onLetterChange(event.target.value)} value={letterDraft} />
                 </div>
               ) : (
                 <div className="letter-empty">

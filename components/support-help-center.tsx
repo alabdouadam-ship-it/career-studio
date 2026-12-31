@@ -67,13 +67,24 @@ export function SupportHelpCenter({
   const faqRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
+  const lastTriggerRef = useRef<HTMLElement | null>(null);
+
+  function openChat(trigger?: HTMLElement | null) {
+    lastTriggerRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setChatOpen(true);
+  }
 
   function closeChat() {
     setChatOpen(false);
+    const target =
+      lastTriggerRef.current && lastTriggerRef.current.isConnected
+        ? lastTriggerRef.current
+        : launcherRef.current;
     if (typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => launcherRef.current?.focus());
+      requestAnimationFrame(() => target?.focus());
     } else {
-      launcherRef.current?.focus();
+      target?.focus();
     }
   }
 
@@ -250,7 +261,7 @@ export function SupportHelpCenter({
           <button
             type="button"
             className="help-quick-pill is-assistant"
-            onClick={() => setChatOpen(true)}
+            onClick={(event) => openChat(event.currentTarget)}
           >
             <Bot size={15} aria-hidden="true" />
             {t("Ouvrir l’assistant IA", "Ask AI Assistant")}
@@ -304,8 +315,8 @@ export function SupportHelpCenter({
               <button
                 type="button"
                 className="button button-primary small-button"
-                onClick={() => {
-                  setChatOpen(true);
+                onClick={(event) => {
+                  openChat(event.currentTarget);
                   if (faqQuery.trim().length >= 2) void sendChat(faqQuery.trim());
                 }}
               >
@@ -499,7 +510,7 @@ export function SupportHelpCenter({
         type="button"
         className="help-chat-fab"
         aria-expanded={chatOpen}
-        onClick={() => (chatOpen ? closeChat() : setChatOpen(true))}
+        onClick={(event) => (chatOpen ? closeChat() : openChat(event.currentTarget))}
       >
         {chatOpen ? <X size={19} aria-hidden="true" /> : <Bot size={19} aria-hidden="true" />}
         <span>{chatOpen ? t("Fermer", "Close") : t("Assistant IA", "AI Assistant")}</span>

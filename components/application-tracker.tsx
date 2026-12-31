@@ -65,7 +65,20 @@ export function ApplicationTracker({ initial, title, onSaved, onClose, voice=VOI
   return <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
     <DialogContent className="record-dialog tracker-dialog" closeLabel={t("Close")}>
       <DialogHeader><DialogTitle>{t("Application tracker")} · {title}</DialogTitle><DialogDescription>{t("Current status: ") + t(STATUS_LABELS[tracker.status])}</DialogDescription></DialogHeader>
-      <p className="field-help">{t("Two independent sections: save your notes below, or record a step in your application. Unsaved changes remain visible.")}</p>
+      <p className="field-help">{t("Two independent sections: record a status change below, or save your notes and reminder. Unsaved changes remain visible.")}</p>
+      <form className="tracker-scope" aria-label={t("Record a status")} onSubmit={(event) => { event.preventDefault(); void persist(true); }}>
+        <fieldset disabled={busy} className="tracker-fields">
+          <legend>{t(editing ? "Edit status event" : "Record a status")}</legend>
+          <p className="tracker-scope-state">{eventDirty ? t("Unsaved changes in this section") : t("Record a new step when your application progresses.")}</p>
+          <div className="form-grid">
+            <label className="form-field"><span className="field-label">{t("Status")}</span><select disabled={Boolean(editing)} value={status} onChange={(event) => { setStatus(event.target.value as ApplicationStatus); setSaved(false); }}>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>
+            <label className="form-field"><span className="field-label">{t("Date")}</span><input type="date" required value={date} onChange={(event) => { setDate(event.target.value); setSaved(false); }} /></label>
+          </div>
+          <VoiceTextarea label={t("Event note (optional)")} maxLength={4000} rows={3} value={note} disabled={busy} settings={voice} recoveryOwner={recoveryOwner} onChange={value=>{setNote(value);setSaved(false);}}/>
+          <p>{t("The latest recorded event sets the current status. Editing a date does not change the status.")}</p>
+          <div className="form-actions tracker-actions"><button className="button button-primary" type="submit">{t(busy ? "Saving…" : editing ? "Save changes" : "Record status")}</button></div>
+        </fieldset>
+      </form>
       <form className="tracker-scope" aria-label={t("Save notes and reminder")} onSubmit={(event) => { event.preventDefault(); void persist(false); }}>
         <fieldset disabled={busy} className="tracker-fields">
           <legend>{t("Notes and next action")}</legend>
@@ -77,20 +90,7 @@ export function ApplicationTracker({ initial, title, onSaved, onClose, voice=VOI
           <label className="form-field"><span>{t("Reminder date")}</span><input type="date" value={reminderDate} onChange={(event) => { setReminderDate(event.target.value); setSaved(false); }} /></label>
           <label><input type="checkbox" disabled={!action.trim() || !reminderDate} checked={done} onChange={(event) => { setDone(event.target.checked); setSaved(false); }} /> {t("Action completed")}</label>
           {(action || reminderDate) && <button className="button button-quiet small-button" type="button" onClick={() => { setAction(""); setReminderDate(""); setDone(false); setSaved(false); }}>{t("Remove reminder (save to apply)")}</button>}
-          <button className="button button-primary tracker-save-notes" disabled={!notesDirty} type="submit">{t("Save notes and reminder")}</button>
-        </fieldset>
-      </form>
-      <form className="tracker-scope" aria-label={t("Record a status")} onSubmit={(event) => { event.preventDefault(); void persist(true); }}>
-        <fieldset disabled={busy} className="tracker-fields">
-          <legend>{t(editing ? "Edit status event" : "Record a status")}</legend>
-          <p className="tracker-scope-state">{eventDirty ? t("Unsaved changes in this section") : t("Record a new step when your application progresses.")}</p>
-          <div className="form-grid">
-            <label className="form-field"><span className="field-label">{t("Status")}</span><select disabled={Boolean(editing)} value={status} onChange={(event) => { setStatus(event.target.value as ApplicationStatus); setSaved(false); }}>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>
-            <label className="form-field"><span className="field-label">{t("Date")}</span><input type="date" required value={date} onChange={(event) => { setDate(event.target.value); setSaved(false); }} /></label>
-          </div>
-          <VoiceTextarea label={t("Event note (optional)")} maxLength={4000} rows={3} value={note} disabled={busy} settings={voice} recoveryOwner={recoveryOwner} onChange={value=>{setNote(value);setSaved(false);}}/>
-          <p>{t("The latest recorded event sets the current status. Editing a date does not change the status.")}</p>
-          <div className="form-actions tracker-actions"><button className="button button-outline" type="submit">{t(busy ? "Saving…" : editing ? "Save changes" : "Record status")}</button></div>
+          <button className="button button-outline tracker-save-notes" disabled={!notesDirty} type="submit">{t("Save notes and reminder")}</button>
         </fieldset>
       </form>
       {error && <div role="alert" className="inline-error">{t(error)} <button className="button button-outline" disabled={busy} onClick={() => void reload()}>{t("Reload tracker")}</button></div>}

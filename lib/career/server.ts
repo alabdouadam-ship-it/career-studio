@@ -49,12 +49,10 @@ export async function loadHistory(supabase: SupabaseClient, userId: string, stri
   return (data ?? []).flatMap((row) => historySummaryFromRow(row) ?? []);
 }
 
-// Lists the user's applications (newest first) and loads the most recent one,
-// so the document studio reopens where the user left off.
-export async function loadApplications(
+export async function loadApplicationSummariesOnly(
   supabase: SupabaseClient,
   userId: string,
-): Promise<{ summaries: ApplicationSummary[]; latest: Application | null }> {
+): Promise<ApplicationSummary[]> {
   // Until the latest application migrations are applied, their columns are
   // missing (Postgres 42703); load without them so the workspace still opens.
   const list = async (columns: string) => supabase
@@ -69,7 +67,16 @@ export async function loadApplications(
     listed = await list(legacyApplicationColumns(APPLICATION_SUMMARY_COLUMNS));
   }
   if (listed.error) throw loadFailure("Applications", listed.error);
-  const summaries = ((listed.data ?? []) as unknown[]).flatMap((row) => summaryFromRow(row) ?? []);
+  return ((listed.data ?? []) as unknown[]).flatMap((row) => summaryFromRow(row) ?? []);
+}
+
+// Lists the user's applications (newest first) and loads the most recent one,
+// so the document studio reopens where the user left off.
+export async function loadApplications(
+  supabase: SupabaseClient,
+  userId: string,
+): Promise<{ summaries: ApplicationSummary[]; latest: Application | null }> {
+  const summaries = await loadApplicationSummariesOnly(supabase, userId);
   if (!summaries.length) return { summaries, latest: null };
   return { summaries, latest: await loadApplicationRow(supabase, summaries[0].id) };
 }
