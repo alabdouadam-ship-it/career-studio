@@ -1,6 +1,12 @@
 import "server-only";
 import { getRuntimeSecret, getRuntimeSecretEntry, getRuntimeSecretMeta } from "./runtime-secrets";
-import { detectStripeMode, encodeStripeForm, type StripeMode } from "./stripe-shared";
+import {
+  detectStripeMode,
+  encodeStripeForm,
+  parseStripeFulfillmentInput,
+  type StripeMode,
+  type StripeWebhookSession,
+} from "./stripe-shared";
 import { effectivePackPrice, packDisplayName, type PointPack } from "./points/packs-shared";
 import { packFreeVoiceMinutes } from "./points/catalog";
 import { pointsDb, PointsError } from "./points/server";
@@ -15,22 +21,7 @@ export type StripeStatus = {
   webhookVersion: string | null;
 };
 
-export type StripeSessionObject = {
-  id: string;
-  url?: string | null;
-  status?: string | null;
-  payment_status?: string | null;
-  payment_intent?: string | null;
-  client_reference_id?: string | null;
-  customer_email?: string | null;
-  customer_details?: { email?: string | null } | null;
-  amount_total?: number | null;
-  currency?: string | null;
-  livemode?: boolean;
-  metadata?: Record<string, string | undefined> | null;
-};
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export type StripeSessionObject = StripeWebhookSession;
 
 export async function getStripeStatus(): Promise<StripeStatus> {
   const [keyEntry, webhookMeta] = await Promise.all([
@@ -133,36 +124,25 @@ export async function retrieveStripeCheckoutSession(
 export async function fulfillStripeCheckoutSession(
   session: StripeSessionObject,
 ): Promise<{ fulfilled: boolean; alreadyFulfilled: boolean; points: number; expiresAt: string | null }> {
-  if (!session?.id || session.payment_status !== "paid") {
+  const parsed = parseStripeFulfillmentInput(session);
+  if (parsed.status === "unpaid") {
     return { fulfilled: false, alreadyFulfilled: false, points: 0, expiresAt: null };
   }
-
-  const userId = session.metadata?.user_id || session.client_reference_id || "";
-  const packId = session.metadata?.pack_id || "";
-  const points = Number(session.metadata?.points || 0);
-  const amountCents = Number(session.amount_total || 0);
-
-  if (
-    !UUID_RE.test(userId) ||
-    !packId ||
-    !Number.isInteger(points) ||
-    points < 1 ||
-    !Number.isInteger(amountCents) ||
-    amountCents < 1
-  ) {
+  if (parsed.status === "invalid_metadata") {
     throw new PointsError("invalid_stripe_metadata", 400);
   }
+  const { sessionId, paymentIntent, userId, packId, points, amountCents, currency, livemode } = parsed;
 
   const db = pointsDb();
   const { data, error } = await db.rpc("points_fulfill_stripe_purchase", {
-    p_session_id: session.id,
-    p_payment_intent: typeof session.payment_intent === "string" ? session.payment_intent : "",
+    p_session_id: sessionId,
+    p_payment_intent: paymentIntent,
     p_user: userId,
     p_pack_id: packId,
     p_points: points,
     p_amount_cents: amountCents,
-    p_currency: session.currency || "usd",
-    p_livemode: Boolean(session.livemode),
+    p_currency: currency,
+    p_livemode: livemode,
   });
 
   if (error || !data) {

@@ -792,6 +792,10 @@ export default function CareerWorkspace({
     focus?: string;
     /** A new record prefilled from voice entry: not saved yet, so closing always asks. */
     draft?: boolean;
+    /** Incremented on "Save & add another" so the uncontrolled form remounts cleanly. */
+    nonce?: number;
+    /** Count of items saved in the current "Save & add another" streak. */
+    savedCount?: number;
   } | null>(null);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [sharingOpen, setSharingOpen] = useState<false | "list" | "create">(false);
@@ -1234,7 +1238,7 @@ export default function CareerWorkspace({
       return {
         id: "voice:" + item.id, updatedAt: item.updatedAt,
         title: target
-          ? t(target.field === "cv" ? "Dictation of your vision for the CV" : "Dictation of your vision for the letter") + " · " + (applicationLabel(target.application) || t("Untitled application"))
+          ? t(target.field === "cv" ? "Voice instructions for the CV" : "Voice instructions for the letter") + " · " + (applicationLabel(target.application) || t("Untitled application"))
           : t("Voice description of an experience"),
         detail: [
           audio ? t("Recording") + " " + voiceClock(audio.seconds) + " (" + t(audio.transcribed ? "transcribed" : "not transcribed") + ")" : "",
@@ -1494,7 +1498,7 @@ export default function CareerWorkspace({
       setCvOrder(order);
       setStudioStep("documents");
       applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name, supersede: true });
-      setAdaptationNotice("Your vision and document choices have been kept in a separate draft. Generate the documents to adapt their content to this offer. The original dossiers are unchanged.");
+      setAdaptationNotice("Your AI instructions and document choices have been kept in a separate draft. Generate the documents to adapt their content to this offer. The original dossiers are unchanged.");
     } catch {
       setWorkspaceNotice(t("This application could not be opened."));
     } finally { setSwitchingApplication(false); }
@@ -1518,7 +1522,7 @@ export default function CareerWorkspace({
     setCvOrder(cvOrder);
     setStudioStep("documents");
     applicationSync.save({ kind: "save", app: draft }, { key: "application:" + draft.id, label: draft.name, supersede: true });
-    setAdaptationNotice("A separate copy without an offer has been created. Your CV/letter choices, vision, texts and layout are kept. The original dossier is preserved. Review or regenerate existing texts before using them without an offer.");
+    setAdaptationNotice("A separate copy without an offer has been created. Your CV/letter choices, instructions, texts and layout are kept. The original dossier is preserved. Review or regenerate existing texts before using them without an offer.");
   }
 
   function startNewApplication() {
@@ -1962,11 +1966,30 @@ export default function CareerWorkspace({
       formElement.querySelector<HTMLElement>(`[name="${problem.field}"]`)?.focus();
       return;
     }
+    const submitter = (event.nativeEvent as SubmitEvent | undefined)?.submitter as HTMLButtonElement | null;
+    const addAnother = submitter?.value === "another";
     setWorkspace(apply);
     sync.save(changes, { key: `${key}:${id}`, label });
     setView(nextView);
     setFormError("");
-    setActiveForm(null);
+    if (addAnother) {
+      const firstField: Record<RecordSection, string> = {
+        experience: "role",
+        education: "qualification",
+        skill: "name",
+        hobby: "name",
+        credential: "name",
+      };
+      setActiveForm({
+        section: activeForm.section,
+        item: null,
+        focus: firstField[activeForm.section],
+        nonce: (activeForm.nonce ?? 0) + 1,
+        savedCount: (activeForm.savedCount ?? 0) + 1,
+      });
+    } else {
+      setActiveForm(null);
+    }
   }
 
   function describeProblem(problem: ChangesProblem) {
@@ -3008,8 +3031,8 @@ export default function CareerWorkspace({
                   jobTitle: ["Intitulé du poste", "Job title"],
                   company: ["Entreprise", "Company"],
                   jobOffer: ["Texte de l’offre", "Job offer text"],
-                  cvInstructions: ["Vision pour le CV", "CV vision"],
-                  letterInstructions: ["Vision pour la lettre", "Letter vision"],
+                  cvInstructions: ["Instructions pour le CV", "CV instructions"],
+                  letterInstructions: ["Instructions pour la lettre", "Letter instructions"],
                   includeCv: ["Option CV", "CV selection"],
                   includeLetter: ["Option lettre", "Letter selection"],
                 };
@@ -3789,7 +3812,7 @@ export default function CareerWorkspace({
             recoveryTarget={{ application: currentApplication, field }}
             restored={restoredVision}
             textEntry={{
-              title: field === "cv" ? "Your vision for the CV (optional)" : "Your vision for the letter (optional)",
+              title: field === "cv" ? "AI instructions for the CV (optional)" : "AI instructions for the letter (optional)",
               maxLength: Math.max(0, 3000 - text.length - (text ? 2 : 0)),
               onApply: (value) => {
                 const combined = text + (text ? "\n\n" : "") + value;
@@ -3816,8 +3839,21 @@ export default function CareerWorkspace({
             <DialogDescription>
               {t("Changes in this form are added to your profile only when you save.")}</DialogDescription>
           </DialogHeader>
+          {activeForm && (activeForm.savedCount ?? 0) > 0 && (
+            <p className="record-saved-banner" role="status">
+              <Check size={14} aria-hidden="true" />
+              {locale === "fr"
+                ? `${activeForm.savedCount} élément${activeForm.savedCount! > 1 ? "s" : ""} enregistré${activeForm.savedCount! > 1 ? "s" : ""} — vous pouvez en ajouter un autre ou fermer.`
+                : `${activeForm.savedCount} item${activeForm.savedCount! > 1 ? "s" : ""} saved — add another or close.`}
+            </p>
+          )}
           {activeForm && (
-            <form className="record-form" onSubmit={saveRecord} ref={recordFormRef}>
+            <form
+              key={`${activeForm.section}:${String(activeForm.item?.id ?? "new")}:${activeForm.nonce ?? 0}`}
+              className="record-form"
+              onSubmit={saveRecord}
+              ref={recordFormRef}
+            >
               {activeForm.section === "experience" && (
                 <>
                   <div className="form-grid">
@@ -4057,6 +4093,10 @@ export default function CareerWorkspace({
                   type="button"
                 >
                   {t("Cancel")}</button>
+                {(!activeForm.item || activeForm.draft) && (
+                  <button className="button button-outline" name="saveMode" value="another" type="submit">
+                    {t("Save & add another")}</button>
+                )}
                 <button className="button button-primary" type="submit">
                   {t("Save to profile")}</button>
               </DialogFooter>
@@ -5287,7 +5327,7 @@ function CreateDocumentsView({
 
       ].filter(Boolean).join(" ")}</p>
       {voiceVision && <VoiceExperienceDialog open settings={voice} profileSkills={[]} onClose={() => setVoiceVision(null)} recoveryOwner={recoveryOwner} recoveryTarget={{ application: recoveryApplication, field: voiceVision }} textEntry={{
-        title: voiceVision === "cv" ? "Your vision for the CV (optional)" : "Your vision for the letter (optional)",
+        title: voiceVision === "cv" ? "AI instructions for the CV (optional)" : "AI instructions for the letter (optional)",
         maxLength: remainingVision,
         onApply: text => {
           const combined = visionText + (visionText ? "\n\n" : "") + text;
@@ -5372,7 +5412,7 @@ function CreateDocumentsView({
                 <Switch checked={includeCv} onCheckedChange={onIncludeCvChange} aria-label={t("Include CV")} />
               </div>
               {includeCv && (cvVisionOpen ? (
-                <div className="studio-vision-entry"><FormField label={t("Your vision for the CV (optional)")}>
+                <div className="studio-vision-entry"><FormField label={t("AI instructions for the CV (optional)")}>
                   <textarea
                     maxLength={3000}
                     onChange={(event) => onCvInstructionsChange(event.target.value)}
@@ -5382,7 +5422,7 @@ function CreateDocumentsView({
                   />
                 </FormField><button className="button button-outline small-button" type="button" disabled={busy} onClick={() => setVoiceVision("cv")}><Mic size={16}/>{t("Dictate or import audio")}</button></div>
               ) : (
-                <button className="text-button studio-vision-link" onClick={() => setCvVisionOpen(true)} type="button">+ {t("Add your vision")}</button>
+                <button className="text-button studio-vision-link" onClick={() => setCvVisionOpen(true)} type="button">+ {t("Add AI instructions")}</button>
               ))}
               {tailoredCv && <small className="studio-doc-done"><Check size={13} /> {t("Already generated")}</small>}
             </div>
@@ -5397,7 +5437,7 @@ function CreateDocumentsView({
                 <Switch checked={includeLetter} onCheckedChange={onIncludeLetterChange} aria-label={t("Include motivation letter")} />
               </div>
               {includeLetter && (letterVisionOpen ? (
-                <div className="studio-vision-entry"><FormField label={t("Your vision for the letter (optional)")}>
+                <div className="studio-vision-entry"><FormField label={t("AI instructions for the letter (optional)")}>
                   <textarea
                     maxLength={3000}
                     onChange={(event) => onLetterInstructionsChange(event.target.value)}
@@ -5407,7 +5447,7 @@ function CreateDocumentsView({
                   />
                 </FormField><button className="button button-outline small-button" type="button" disabled={busy} onClick={() => setVoiceVision("letter")}><Mic size={16}/>{t("Dictate or import audio")}</button></div>
               ) : (
-                <button className="text-button studio-vision-link" onClick={() => setLetterVisionOpen(true)} type="button">+ {t("Add your vision")}</button>
+                <button className="text-button studio-vision-link" onClick={() => setLetterVisionOpen(true)} type="button">+ {t("Add AI instructions")}</button>
               ))}
               {generated && <small className="studio-doc-done"><Check size={13} /> {t("Already generated")}</small>}
             </div>
@@ -5417,7 +5457,35 @@ function CreateDocumentsView({
             <label className="form-field"><span>{t("Document language")}</span><DocumentLanguageSelect value={documentLanguage} onChange={onDocumentLanguageChange} /><small className="field-help">{t(documentLanguage === locale ? "Same as the interface." : "Different from the interface, which stays unchanged.")}</small></label>
             {includeCv && <CvTemplateSelect value={cvLayout} onChange={onCvLayoutChange}/>}
             {includeCv && <details className="studio-presentation-options"><summary>{t("Document presentation")}</summary><div className="studio-preparation-options">
-              <label className="form-field"><span>{t("Theme")}</span><select disabled={cvLayout?.mode === "ats"} value={cvLayout?.mode === "ats" ? "mono" : theme} onChange={e => onThemeChange(e.target.value)}>{[["cobalt","Cobalt & ink"],["ocean","Deep ocean"],["plum","Plum & slate"],["forest","Forest"],["mono","Monochrome"]].map(([value,label]) => <option key={value} value={value}>{t(label)}</option>)}</select></label>
+              <div className="form-field">
+                <span>{t("Theme")}</span>
+                <div className="theme-swatch-group" role="radiogroup" aria-label={t("Theme")}>
+                  {([
+                    ["cobalt", "Cobalt & ink", "#3558d9"],
+                    ["ocean", "Deep ocean", "#087f8c"],
+                    ["plum", "Plum & slate", "#814993"],
+                    ["forest", "Forest", "#377a64"],
+                    ["mono", "Monochrome", "#313a49"],
+                  ] as const).map(([value, label, color]) => {
+                    const activeTheme = cvLayout?.mode === "ats" ? "mono" : theme;
+                    const checked = activeTheme === value;
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={checked}
+                        disabled={cvLayout?.mode === "ats"}
+                        className={"theme-swatch-btn" + (checked ? " is-active" : "")}
+                        onClick={() => onThemeChange(value)}
+                      >
+                        <span className="theme-swatch-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+                        <span>{t(label)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               <label className="form-field"><span>{t("Structure")}</span><select disabled={cvLayout?.mode === "ats"} value={cvLayout?.mode === "ats" ? "single" : structure} onChange={e => onStructureChange(e.target.value)}><option value="single">{t("Single column")}</option><option value="sidebar">{t("Profile sidebar")}</option></select></label>
               <label className="form-field"><span>{t("Experience order")}</span><select value={cvOrder} onChange={e => onCvOrderChange(e.target.value as "recent" | "relevance")}><option value="recent">{t("Most recent first")}</option><option value="relevance">{t("Most relevant first")}</option></select></label>
             </div><CvLayoutControls showTemplate={false} value={cvLayout} onChange={onCvLayoutChange}/></details>}
@@ -5458,7 +5526,7 @@ function CreateDocumentsView({
           {outdatedDocs.length > 0 && (
             <div className="studio-stale" role="status">
               <RotateCcw size={15} />
-              <span><strong>{t("To review")}: {outdatedDocs.map(doc => t(doc === "cv" ? "CV" : "Letter")).join(" + ")}. </strong>{t(hasJobTarget ? "Your profile, the offer, your vision or the document language changed since these documents were generated." : "Your profile, your vision or the document language changed since these documents were generated.")}</span>
+              <span><strong>{t("To review")}: {outdatedDocs.map(doc => t(doc === "cv" ? "CV" : "Letter")).join(" + ")}. </strong>{t(hasJobTarget ? "Your profile, the offer, your AI instructions or the document language changed since these documents were generated." : "Your profile, your AI instructions or the document language changed since these documents were generated.")}</span>
               <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}<PointCost action={outdatedDocs.map(doc=>doc === "cv" ? "rewrite_cv" : "generate_letter")} /></button>
             </div>
           )}
@@ -5526,11 +5594,20 @@ function CreateDocumentsView({
                       <Select disabled={outputTab === "cv" && cvLayout?.mode === "ats"} value={outputTab === "cv" && cvLayout?.mode === "ats" ? "mono" : theme} onValueChange={onThemeChange}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="cobalt">{t("Cobalt & ink")}</SelectItem>
-                          <SelectItem value="ocean">{t("Deep ocean")}</SelectItem>
-                          <SelectItem value="plum">{t("Plum & slate")}</SelectItem>
-                          <SelectItem value="forest">{t("Forest")}</SelectItem>
-                          <SelectItem value="mono">{t("Monochrome")}</SelectItem>
+                          {([
+                            ["cobalt", "Cobalt & ink", "#3558d9"],
+                            ["ocean", "Deep ocean", "#087f8c"],
+                            ["plum", "Plum & slate", "#814993"],
+                            ["forest", "Forest", "#377a64"],
+                            ["mono", "Monochrome", "#313a49"],
+                          ] as const).map(([value, label, color]) => (
+                            <SelectItem key={value} value={value}>
+                              <span className="theme-swatch-label">
+                                <span className="theme-swatch-dot" style={{ backgroundColor: color }} aria-hidden="true" />
+                                {t(label)}
+                              </span>
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     </label>

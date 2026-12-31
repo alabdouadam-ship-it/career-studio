@@ -1,6 +1,11 @@
 import { getRuntimeSecret } from "@/lib/runtime-secrets";
-import { verifyStripeSignature } from "@/lib/stripe-shared";
-import { fulfillStripeCheckoutSession, type StripeSessionObject } from "@/lib/stripe";
+import {
+  processStripeWebhookEvent,
+  verifyStripeSignature,
+  type StripeWebhookEvent,
+} from "@/lib/stripe-shared";
+import { fulfillStripeCheckoutSession } from "@/lib/stripe";
+import { notifyAdminEmail } from "@/lib/email";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
@@ -22,18 +27,29 @@ export async function POST(request: Request) {
       return Response.json({ error: "invalid_signature" }, { status: 400, headers });
     }
 
-    const event = JSON.parse(rawBody) as {
-      type?: string;
-      data?: { object?: StripeSessionObject };
-    };
+    const event = JSON.parse(rawBody) as StripeWebhookEvent;
 
-    if (
-      (event.type === "checkout.session.completed" ||
-        event.type === "checkout.session.async_payment_succeeded") &&
-      event.data?.object
-    ) {
-      await fulfillStripeCheckoutSession(event.data.object);
-    }
+    await processStripeWebhookEvent(event, {
+      fulfill: fulfillStripeCheckoutSession,
+      onPaymentFailed: (ev) => {
+        console.warn("[stripe-webhook] payment failed/expired:", ev.type, ev.data?.object?.id ?? "unknown");
+      },
+      onRefundOrDispute: (ev) => {
+        console.warn("[stripe-webhook] refund/dispute event:", ev.type, ev.id ?? "unknown");
+        void notifyAdminEmail({
+          subject: `[Stripe ${ev.type}] Événement à vérifier`,
+          body: [
+            `Un événement Stripe de type ${ev.type ?? "unknown"} a été reçu.`,
+            ev.id ? `Event ID : ${ev.id}` : "",
+            `Vérifiez le tableau de bord Stripe et l’administration Career Studio si un ajustement de points est nécessaire.`,
+          ]
+            .filter(Boolean)
+            .join("\n"),
+          ctaPath: "/admin",
+          ctaLabel: "Ouvrir l’administration",
+        });
+      },
+    });
 
     return Response.json({ received: true }, { headers });
   } catch (error) {

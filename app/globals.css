@@ -7079,3 +7079,75 @@ html[data-ui-theme="dark"] .letter-limit-alert {
     justify-content: center;
   }
 }
+
+.record-saved-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid #a7f3d0;
+  background: #ecfdf5;
+  color: #065f46;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+html[data-ui-theme="dark"] .record-saved-banner {
+  border-color: #065f46;
+  background: rgba(16, 185, 129, 0.14);
+  color: #6ee7b7;
+}
+
+.theme-swatch-dot {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.16);
+}
+
+.theme-swatch-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.theme-swatch-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.theme-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.theme-swatch-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+}
+
+.theme-swatch-btn.is-active {
+  border-color: var(--primary);
+  background: var(--surface, rgba(15, 23, 42, 0.05));
+  font-weight: 650;
+  box-shadow: 0 0 0 1px var(--primary);
+}
+
+.theme-swatch-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

@@ -56,3 +56,134 @@ export function encodeStripeForm(params: Record<string, string | undefined>): st
   }
   return form.toString();
 }
+
+export type StripeWebhookSession = {
+  id: string;
+  url?: string | null;
+  status?: string | null;
+  payment_status?: string | null;
+  payment_intent?: string | null;
+  client_reference_id?: string | null;
+  customer_email?: string | null;
+  customer_details?: { email?: string | null } | null;
+  amount_total?: number | null;
+  currency?: string | null;
+  livemode?: boolean;
+  metadata?: Record<string, string | undefined> | null;
+};
+
+export type StripeWebhookEvent = {
+  id?: string;
+  type?: string;
+  data?: { object?: StripeWebhookSession };
+};
+
+export type StripeFulfillmentInput =
+  | { status: "unpaid" }
+  | { status: "invalid_metadata" }
+  | {
+      status: "valid";
+      sessionId: string;
+      paymentIntent: string;
+      userId: string;
+      packId: string;
+      points: number;
+      amountCents: number;
+      currency: string;
+      livemode: boolean;
+    };
+
+const STRIPE_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseStripeFulfillmentInput(
+  session: StripeWebhookSession | null | undefined,
+): StripeFulfillmentInput {
+  if (!session?.id || session.payment_status !== "paid") {
+    return { status: "unpaid" };
+  }
+  const userId = session.metadata?.user_id || session.client_reference_id || "";
+  const packId = (session.metadata?.pack_id || "").trim();
+  const points = Number(session.metadata?.points || 0);
+  const amountCents = Number(session.amount_total || 0);
+
+  if (
+    !STRIPE_UUID_RE.test(userId) ||
+    !packId ||
+    !Number.isInteger(points) ||
+    points < 1 ||
+    !Number.isInteger(amountCents) ||
+    amountCents < 1
+  ) {
+    return { status: "invalid_metadata" };
+  }
+
+  return {
+    status: "valid",
+    sessionId: session.id,
+    paymentIntent: typeof session.payment_intent === "string" ? session.payment_intent : "",
+    userId,
+    packId,
+    points,
+    amountCents,
+    currency: session.currency || "usd",
+    livemode: Boolean(session.livemode),
+  };
+}
+
+export type StripeEventCategory = "fulfill" | "payment_failed" | "refund_or_dispute" | "ignore";
+
+export function classifyStripeWebhookEvent(event: StripeWebhookEvent | null | undefined): StripeEventCategory {
+  switch (event?.type) {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded":
+      return "fulfill";
+    case "checkout.session.async_payment_failed":
+    case "checkout.session.expired":
+      return "payment_failed";
+    case "charge.refunded":
+    case "charge.dispute.created":
+      return "refund_or_dispute";
+    default:
+      return "ignore";
+  }
+}
+
+export type StripeWebhookProcessResult = {
+  action: "fulfilled" | "duplicate" | "unpaid" | "payment_failed" | "refund_or_dispute" | "ignored";
+  points: number;
+};
+
+export async function processStripeWebhookEvent(
+  event: StripeWebhookEvent,
+  handlers: {
+    fulfill: (
+      session: StripeWebhookSession,
+    ) => Promise<{ fulfilled: boolean; alreadyFulfilled: boolean; points: number }>;
+    onPaymentFailed?: (event: StripeWebhookEvent) => void | Promise<void>;
+    onRefundOrDispute?: (event: StripeWebhookEvent) => void | Promise<void>;
+  },
+): Promise<StripeWebhookProcessResult> {
+  const category = classifyStripeWebhookEvent(event);
+  if (category === "fulfill") {
+    if (!event.data?.object) {
+      return { action: "ignored", points: 0 };
+    }
+    const res = await handlers.fulfill(event.data.object);
+    if (!res.fulfilled) {
+      return { action: "unpaid", points: 0 };
+    }
+    return {
+      action: res.alreadyFulfilled ? "duplicate" : "fulfilled",
+      points: res.alreadyFulfilled ? 0 : res.points,
+    };
+  }
+  if (category === "payment_failed") {
+    await handlers.onPaymentFailed?.(event);
+    return { action: "payment_failed", points: 0 };
+  }
+  if (category === "refund_or_dispute") {
+    await handlers.onRefundOrDispute?.(event);
+    return { action: "refund_or_dispute", points: 0 };
+  }
+  return { action: "ignored", points: 0 };
+}
