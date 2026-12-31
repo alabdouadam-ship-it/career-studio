@@ -25,6 +25,11 @@
 !scripts/
 !scripts/copy-pdf-worker.mjs
 !scripts/validate-public-build.mjs
+!eslint.config.mjs
+!scripts/run-tests.mjs
+!tests/
+!tests/*.test.ts
+!tests/*.test.mjs
 **/.env*
 **/*.pem
 **/*.key
