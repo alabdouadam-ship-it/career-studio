@@ -14,3 +14,5 @@ next-env.d.ts
 # Local visual checks may contain real profile data.
 /docs/verification-*.png
 /docs/verification-*.jpg
+/deploy/cloud-run.env.yaml
+/extension/dist/
