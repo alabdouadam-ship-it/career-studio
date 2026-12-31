@@ -6973,3 +6973,109 @@ html[data-ui-theme="dark"] .match-mandatory-alert {
   background: rgba(245, 158, 11, 0.12);
   color: #fef3c7;
 }
+
+.letter-editor textarea.is-over-limit {
+  border-color: #dc2626;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.15);
+}
+
+.letter-editor-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.letter-editor-footer.is-ok {
+  color: var(--muted-foreground, #64748b);
+}
+
+.letter-editor-footer.is-warning {
+  color: #92400e;
+  font-weight: 600;
+}
+
+.letter-editor-footer.is-over {
+  color: #b91c1c;
+  font-weight: 650;
+}
+
+html[data-ui-theme="dark"] .letter-editor-footer.is-warning {
+  color: #fbbf24;
+}
+
+html[data-ui-theme="dark"] .letter-editor-footer.is-over {
+  color: #f87171;
+}
+
+.letter-limit-alert {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #fca5a5;
+  border-left: 4px solid #dc2626;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 500;
+}
+
+html[data-ui-theme="dark"] .letter-limit-alert {
+  border-color: #991b1b;
+  border-left-color: #ef4444;
+  background: rgba(220, 38, 38, 0.14);
+  color: #fecaca;
+}
+
+.dash-first-run {
+  display: grid;
+  gap: 14px;
+  padding: 24px 26px;
+  border-inline-start: 4px solid var(--primary);
+}
+
+.dash-first-run h2 {
+  margin: 0;
+  font-size: 22px;
+  line-height: 1.25;
+  color: var(--foreground);
+}
+
+.dash-first-run > p {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--muted-foreground);
+  font-size: 14.5px;
+  line-height: 1.5;
+}
+
+.dash-first-run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.dash-first-run-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding-top: 4px;
+}
+
+@media (max-width: 520px) {
+  .dash-first-run {
+    padding: 18px 16px;
+  }
+  .dash-first-run-actions .button {
+    width: 100%;
+    justify-content: center;
+  }
+}

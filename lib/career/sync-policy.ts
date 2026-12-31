@@ -355,3 +355,27 @@ export function summarizeApplicationConflictDiff(local: Application, remote: App
     otherFields,
   };
 }
+
+export const MAX_LETTER_LENGTH = 30000;
+export const NEAR_LETTER_LIMIT = 28000;
+
+export type LetterLengthStatus = {
+  length: number;
+  max: number;
+  remaining: number;
+  excess: number;
+  status: "ok" | "warning" | "over";
+};
+
+export function getLetterLengthStatus(
+  length: number,
+  max = MAX_LETTER_LENGTH,
+  nearThreshold = NEAR_LETTER_LIMIT,
+): LetterLengthStatus {
+  const safeLen = Math.max(0, Math.floor(length));
+  const excess = Math.max(0, safeLen - max);
+  const remaining = Math.max(0, max - safeLen);
+  const status: LetterLengthStatus["status"] =
+    safeLen > max ? "over" : safeLen >= nearThreshold ? "warning" : "ok";
+  return { length: safeLen, max, remaining, excess, status };
+}

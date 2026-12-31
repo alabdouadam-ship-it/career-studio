@@ -153,6 +153,7 @@ import {
   classifyRemoteSync,
   decidePreExportAction,
   deriveWorkspaceSaveBannerState,
+  getLetterLengthStatus,
   isSelfWorkspaceMessage,
   shouldOpenExportDialog,
   shouldSkipAutosave,
@@ -1216,7 +1217,7 @@ export default function CareerWorkspace({
         id: "career:" + item.id, updatedAt: item.updatedAt,
         title: t("Profile changes not saved: ") + item.data.length.toLocaleString(locale),
         detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
-        preview: summarizeCareerRecoveryPreview(item.data, locale),
+        preview: summarizeCareerRecoveryPreview(item.data, locale, workspace),
       };
     }),
     ...applicationSync.recovery.map((item) => {
@@ -4142,7 +4143,7 @@ export default function CareerWorkspace({
                 />
               )}
               {importDraft.unassignedText && (
-                <details className="source-text" open>
+                <details className="source-text">
                   <summary>{t("Text not attached to any item")}</summary>
                   <pre>{importDraft.unassignedText}</pre>
                 </details>
@@ -4416,71 +4417,118 @@ function OverviewView({
         )}
       </div>
 
-      {(() => {
-        const step1 = workspace.experiences.length > 0 || workspace.skills.length > 0;
-        const step2 = analyzedOfferCount > 0;
-        const step3 = hasSavedWork;
-        const doneCount = Number(step1) + Number(step2) + Number(step3);
-        if (doneCount >= 3) return null;
-        const nextNum = !step1 ? "1" : !step2 ? "2" : "3";
-        const milestones = [
-          { done: step1, num: "1", label: fr ? "Compléter mon profil (CV ou voix)" : "Complete my profile (CV or voice)", onClick: () => onNavigate("profile") },
-          { done: step2, num: "2", label: fr ? "Analyser une première offre" : "Analyze a first job offer", onClick: onOpenStudio },
-          { done: step3, num: "3", label: fr ? "Préparer un CV, une lettre ou un entretien" : "Prepare a CV, letter or interview", onClick: onCreateCv },
-        ];
-        return (
-          <section className="panel onboarding-progress" aria-label={fr ? "Progression de démarrage" : "Getting started progress"}>
-            <div className="onboarding-progress-head">
-              <div>
-                <strong>{fr ? `Votre démarrage (${doneCount}/3)` : `Your quick start (${doneCount}/3)`}</strong>
-                {doneCount === 0 && (
-                  <span className="onboarding-gift-pill">
-                    {fr ? "Points de bienvenue + 30 min audio offerts" : "Welcome points + 30 free voice min"}
-                  </span>
-                )}
-              </div>
-              {!step1 && !importDisabled && (
-                <button type="button" className="button button-outline small-button onboarding-quick-import" disabled={studioBusy} onClick={onImport}>
-                  <Upload size={14} aria-hidden="true" />
-                  {fr ? "Importer un CV existant" : "Import an existing CV"}
-                </button>
-              )}
-            </div>
-            <div className="onboarding-progress-grid">
-              {milestones.map((m) => (
-                <button key={m.num} type="button" className={"onboarding-step-btn" + (m.done ? " is-done" : m.num === nextNum ? " is-next" : "")} onClick={m.onClick}>
-                  <span className="onboarding-step-badge">{m.done ? <Check size={14} /> : m.num}</span>
-                  <span>{m.label}</span>
-                  <ArrowRight size={14} aria-hidden="true" />
-                </button>
-              ))}
-            </div>
-          </section>
-        );
-      })()}
+      {!established ? (
+        <section className="panel dash-first-run" aria-label={fr ? "Bien démarrer" : "Quick start"}>
+          <span className="onboarding-gift-pill">
+            {fr ? "Points de bienvenue + 30 min audio offerts" : "Welcome points + 30 free voice min"}
+          </span>
+          <h2>{fr ? "Vous avez déjà un CV ?" : "Already have a CV?"}</h2>
+          <p>
+            {fr
+              ? "Importez-le pour remplir votre profil en 1 minute, ou partez de zéro gratuitement."
+              : "Import it to fill your profile in 1 minute, or start from scratch for free."}
+          </p>
+          <div className="dash-first-run-actions">
+            {!importDisabled && (
+              <button
+                type="button"
+                className="button button-primary"
+                disabled={studioBusy}
+                onClick={onImport}
+              >
+                <Upload size={16} aria-hidden="true" />
+                {fr ? "Importer mon CV (PDF, DOCX, TXT)" : "Import my CV (PDF, DOCX, TXT)"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="button button-outline"
+              onClick={() => onNavigate("profile")}
+            >
+              {fr ? "Partir de zéro" : "Start from scratch"}
+            </button>
+          </div>
+          <div className="dash-first-run-links">
+            <button type="button" className="text-button" disabled={studioBusy} onClick={onOpenStudio}>
+              {fr ? "Analyser directement une offre" : "Analyze a job offer directly"}{" "}
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+            <button type="button" className="text-button" disabled={studioBusy} onClick={onCreateCv}>
+              {fr ? "Aperçu gratuit de mon CV" : "Preview my free CV"}{" "}
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          </div>
+          {importError && <p className="form-error" role="alert">{t(importError)}</p>}
+        </section>
+      ) : (
+        <>
+          {(() => {
+            const step1 = workspace.experiences.length > 0 || workspace.skills.length > 0;
+            const step2 = analyzedOfferCount > 0;
+            const step3 = hasSavedWork;
+            const doneCount = Number(step1) + Number(step2) + Number(step3);
+            if (doneCount >= 3) return null;
+            const nextNum = !step1 ? "1" : !step2 ? "2" : "3";
+            const milestones = [
+              { done: step1, num: "1", label: fr ? "Compléter mon profil (CV ou voix)" : "Complete my profile (CV or voice)", onClick: () => onNavigate("profile") },
+              { done: step2, num: "2", label: fr ? "Analyser une première offre" : "Analyze a first job offer", onClick: onOpenStudio },
+              { done: step3, num: "3", label: fr ? "Préparer un CV, une lettre ou un entretien" : "Prepare a CV, letter or interview", onClick: onCreateCv },
+            ];
+            return (
+              <section className="panel onboarding-progress" aria-label={fr ? "Progression de démarrage" : "Getting started progress"}>
+                <div className="onboarding-progress-head">
+                  <div>
+                    <strong>{fr ? `Votre démarrage (${doneCount}/3)` : `Your quick start (${doneCount}/3)`}</strong>
+                    {doneCount === 0 && (
+                      <span className="onboarding-gift-pill">
+                        {fr ? "Points de bienvenue + 30 min audio offerts" : "Welcome points + 30 free voice min"}
+                      </span>
+                    )}
+                  </div>
+                  {!step1 && !importDisabled && (
+                    <button type="button" className="button button-outline small-button onboarding-quick-import" disabled={studioBusy} onClick={onImport}>
+                      <Upload size={14} aria-hidden="true" />
+                      {fr ? "Importer un CV existant" : "Import an existing CV"}
+                    </button>
+                  )}
+                </div>
+                <div className="onboarding-progress-grid">
+                  {milestones.map((m) => (
+                    <button key={m.num} type="button" className={"onboarding-step-btn" + (m.done ? " is-done" : m.num === nextNum ? " is-next" : "")} onClick={m.onClick}>
+                      <span className="onboarding-step-badge">{m.done ? <Check size={14} /> : m.num}</span>
+                      <span>{m.label}</span>
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </section>
+            );
+          })()}
 
-      <GettingStarted initiallyCollapsed={established} ownerId={ownerId} busy={studioBusy} onCv={onCreateCv} onOffer={onOpenStudio} onTracker={() => onNavigate("history")} onImport={onImport} importDisabled={importDisabled}/>
+          <GettingStarted initiallyCollapsed={true} ownerId={ownerId} busy={studioBusy} onCv={onCreateCv} onOffer={onOpenStudio} onTracker={() => onNavigate("history")} onImport={onImport} importDisabled={importDisabled}/>
 
-      <div className="dash-primary-grid" role="region" aria-label={fr ? "Actions principales" : "Main actions"}>
-        <button type="button" className="dash-primary-card is-primary" disabled={studioBusy} onClick={onOpenStudio}>
-          <span className="dash-primary-icon"><Target size={20} aria-hidden="true" /></span>
-          <strong>{fr ? "Analyser une offre" : "Analyze a job offer"}</strong>
-          <span>{fr ? "Collez une annonce et obtenez un score d’adéquation honnête." : "Paste a job ad and get an honest fit score."}</span>
-          <em className="dash-primary-cta">{fr ? "Commencer" : "Start"} <ArrowRight size={14} aria-hidden="true" /></em>
-        </button>
-        <button type="button" className="dash-primary-card" disabled={studioBusy} onClick={onCreateCv}>
-          <span className="dash-primary-icon"><FileText size={20} aria-hidden="true" /></span>
-          <strong>{fr ? "Créer un CV" : "Create a CV"}</strong>
-          <span>{fr ? "Préparez un CV général ou ciblé (export PDF/Word gratuit)." : "Build a general or tailored CV (free PDF/Word export)."}</span>
-          <em className="dash-primary-cta">{fr ? "Ouvrir l’atelier" : "Open studio"} <ArrowRight size={14} aria-hidden="true" /></em>
-        </button>
-        <button type="button" className="dash-primary-card" onClick={() => onNavigate("history")}>
-          <span className="dash-primary-icon"><HistoryIcon size={20} aria-hidden="true" /></span>
-          <strong>{fr ? "Suivre mes candidatures" : "Track my applications"}</strong>
-          <span>{fr ? "Reprenez vos dossiers, relances et préparations d’entretien." : "Continue your dossiers, follow-ups, and interview prep."}</span>
-          <em className="dash-primary-cta">{fr ? "Voir la liste" : "View list"} <ArrowRight size={14} aria-hidden="true" /></em>
-        </button>
-      </div>
+          <div className="dash-primary-grid" role="region" aria-label={fr ? "Actions principales" : "Main actions"}>
+            <button type="button" className="dash-primary-card is-primary" disabled={studioBusy} onClick={onOpenStudio}>
+              <span className="dash-primary-icon"><Target size={20} aria-hidden="true" /></span>
+              <strong>{fr ? "Analyser une offre" : "Analyze a job offer"}</strong>
+              <span>{fr ? "Collez une annonce et obtenez un score d’adéquation honnête." : "Paste a job ad and get an honest fit score."}</span>
+              <em className="dash-primary-cta">{fr ? "Commencer" : "Start"} <ArrowRight size={14} aria-hidden="true" /></em>
+            </button>
+            <button type="button" className="dash-primary-card" disabled={studioBusy} onClick={onCreateCv}>
+              <span className="dash-primary-icon"><FileText size={20} aria-hidden="true" /></span>
+              <strong>{fr ? "Créer un CV" : "Create a CV"}</strong>
+              <span>{fr ? "Préparez un CV général ou ciblé (export PDF/Word gratuit)." : "Build a general or tailored CV (free PDF/Word export)."}</span>
+              <em className="dash-primary-cta">{fr ? "Ouvrir l’atelier" : "Open studio"} <ArrowRight size={14} aria-hidden="true" /></em>
+            </button>
+            <button type="button" className="dash-primary-card" onClick={() => onNavigate("history")}>
+              <span className="dash-primary-icon"><HistoryIcon size={20} aria-hidden="true" /></span>
+              <strong>{fr ? "Suivre mes candidatures" : "Track my applications"}</strong>
+              <span>{fr ? "Reprenez vos dossiers, relances et préparations d’entretien." : "Continue your dossiers, follow-ups, and interview prep."}</span>
+              <em className="dash-primary-cta">{fr ? "Voir la liste" : "View list"} <ArrowRight size={14} aria-hidden="true" /></em>
+            </button>
+          </div>
+        </>
+      )}
 
       {established && (
         <div className="dash-kpi-grid" role="region" aria-label={fr ? "Résumé d’activité" : "Activity summary"}>
@@ -4624,7 +4672,7 @@ function OverviewView({
         </div>
       )}
 
-      <details className="overview-profile-details" open={!established}><summary>{t("My profile and improvement suggestions")}<span>{t("Experience, skills and CV import")}</span></summary>
+      <details className="overview-profile-details"><summary>{t("My profile and improvement suggestions")}<span>{t("Experience, skills and CV import")}</span></summary>
       <div className="overview-stats">
         {stats.map((stat, index) => {
           const Icon = stat.icon;
@@ -5208,6 +5256,7 @@ function CreateDocumentsView({
     workspace.education.length > 0 ||
     Boolean(workspace.importedText);
   const letterReady = Boolean(profile.name || profile.summary || workspace.experiences.length);
+  const letterLimit = getLetterLengthStatus(letterDraft.length);
   const profileReady =
     workspace.experiences.length + workspace.education.length + workspace.skills.length + workspace.credentials.length > 0 ||
     Boolean(profile.summary);
@@ -5584,7 +5633,35 @@ function CreateDocumentsView({
               {generated ? (
                 <div className="letter-editor">
                   <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
-                  <textarea data-letter-editor="true" aria-label={t("Edit motivation letter")} lang={documentLanguage} onChange={(event) => onLetterChange(event.target.value)} value={letterDraft} />
+                  <textarea
+                    data-letter-editor="true"
+                    aria-label={t("Edit motivation letter")}
+                    aria-invalid={letterLimit.status === "over" || undefined}
+                    className={letterLimit.status === "over" ? "is-over-limit" : undefined}
+                    lang={documentLanguage}
+                    onChange={(event) => onLetterChange(event.target.value)}
+                    value={letterDraft}
+                  />
+                  <div className={"letter-editor-footer is-" + letterLimit.status}>
+                    <span className="letter-char-count">
+                      {letterLimit.length.toLocaleString(locale)} / {letterLimit.max.toLocaleString(locale)}{" "}
+                      {locale === "fr" ? "caractères" : "characters"}
+                    </span>
+                    {letterLimit.status === "warning" && (
+                      <span className="letter-char-hint">
+                        {locale === "fr"
+                          ? `Plus que ${letterLimit.remaining.toLocaleString(locale)} caractère${letterLimit.remaining > 1 ? "s" : ""} avant la limite.`
+                          : `${letterLimit.remaining.toLocaleString(locale)} character${letterLimit.remaining > 1 ? "s" : ""} remaining before the limit.`}
+                      </span>
+                    )}
+                  </div>
+                  {letterLimit.status === "over" && (
+                    <p className="letter-limit-alert" role="alert">
+                      {locale === "fr"
+                        ? `Votre lettre dépasse la limite de 30 000 caractères. Supprimez ${letterLimit.excess.toLocaleString("fr-FR")} caractère${letterLimit.excess > 1 ? "s" : ""} pour réactiver l’enregistrement automatique.`
+                        : `Your letter exceeds the 30,000-character limit. Remove ${letterLimit.excess.toLocaleString("en-GB")} character${letterLimit.excess > 1 ? "s" : ""} to re-enable autosave.`}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="letter-empty">

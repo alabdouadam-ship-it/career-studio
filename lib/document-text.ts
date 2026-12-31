@@ -2,7 +2,7 @@
 // images (photos, scanned pages, logos) are never analyzed or sent anywhere.
 
 export const NOT_ADAPTED_MESSAGE =
-  "This file is not suited to Career Studio: not enough selectable text was found. CVs made of images (scanned or photographed) are not analyzed. Upload a text-based PDF or a DOCX file, or enter your details manually.";
+  "This file is not suited to Career Studio: not enough selectable text was found. CVs made of images (scanned or photographed) are not analyzed. Upload a text-based PDF or a DOCX file, or enter your details manually. Tip: you can also export your LinkedIn profile as a PDF and import it here.";
 
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_PDF_PAGES = 100;

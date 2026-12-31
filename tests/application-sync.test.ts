@@ -12,6 +12,7 @@ import {
   classifyRemoteSync,
   decidePreExportAction,
   deriveWorkspaceSaveBannerState,
+  getLetterLengthStatus,
   isSelfWorkspaceMessage,
   shouldOpenExportDialog,
   shouldSkipAutosave,
@@ -649,6 +650,75 @@ test("summarizeCareerRecoveryPreview lists touched profile sections in FR and EN
   ];
   assert.equal(summarizeCareerRecoveryPreview(entries, "fr"), "Profil · Expériences · Compétences");
   assert.equal(summarizeCareerRecoveryPreview(entries, "en"), "Profile · Experience · Skills");
+});
+
+test("summarizeCareerRecoveryPreview reports field-level profile deltas, role/skill names and CV import filename", () => {
+  const current = {
+    ...EMPTY_DATA,
+    profile: {
+      ...EMPTY_DATA.profile,
+      name: "Adam",
+      title: "Engineer",
+      summary: "Short bio.",
+    },
+  };
+  const entries = [
+    {
+      changes: {
+        profile: {
+          ...current.profile,
+          title: "Tech Lead IA",
+          summary: "Short bio. Extended with RAG and architecture leadership.",
+        },
+        experiences: [
+          {
+            id: "11111111-1111-4111-8111-111111111114",
+            role: "Tech Lead IA",
+            company: "Acme",
+            location: "Paris",
+            startDate: "2023",
+            endDate: "",
+            current: true,
+            description: "RAG platform",
+            position: 0,
+          },
+        ],
+        skills: [
+          { id: "11111111-1111-4111-8111-111111111115", name: "SQL", category: "Data", notes: "", position: 0 },
+          { id: "11111111-1111-4111-8111-111111111116", name: "Docker", category: "Cloud", notes: "", position: 1 },
+        ],
+        cvImport: {
+          id: "11111111-1111-4111-8111-111111111117",
+          fileName: "adam-cv.pdf",
+          method: "ai",
+          extractedText: "Adam Tech Lead",
+          unassignedText: "",
+        },
+      },
+      meta: {},
+    },
+  ];
+
+  const frPreview = summarizeCareerRecoveryPreview(entries, "fr", current);
+  assert.match(frPreview, /Profil \(Titre, Présentation \(\+47 car\.\)\)/);
+  assert.match(frPreview, /Expériences : Tech Lead IA/);
+  assert.match(frPreview, /Compétences : SQL, Docker/);
+  assert.match(frPreview, /Import CV : adam-cv\.pdf/);
+
+  const enPreview = summarizeCareerRecoveryPreview(entries, "en", current);
+  assert.match(enPreview, /Profile \(Title, Summary \(\+47 chars\)\)/);
+  assert.match(enPreview, /Experience: Tech Lead IA/);
+  assert.match(enPreview, /Skills: SQL, Docker/);
+  assert.match(enPreview, /CV import: adam-cv\.pdf/);
+});
+
+test("getLetterLengthStatus classifies ok, warning, and over states with exact excess", () => {
+  assert.deepEqual(getLetterLengthStatus(0), { length: 0, max: 30000, remaining: 30000, excess: 0, status: "ok" });
+  assert.deepEqual(getLetterLengthStatus(27999), { length: 27999, max: 30000, remaining: 2001, excess: 0, status: "ok" });
+  assert.deepEqual(getLetterLengthStatus(28000), { length: 28000, max: 30000, remaining: 2000, excess: 0, status: "warning" });
+  assert.deepEqual(getLetterLengthStatus(30000), { length: 30000, max: 30000, remaining: 0, excess: 0, status: "warning" });
+  assert.deepEqual(getLetterLengthStatus(30001), { length: 30001, max: 30000, remaining: 0, excess: 1, status: "over" });
+  assert.deepEqual(getLetterLengthStatus(31250), { length: 31250, max: 30000, remaining: 0, excess: 1250, status: "over" });
 });
 
 test("CareerWorkspace declares currentApplication before recoveredItems (prevents TDZ crash)", () => {
