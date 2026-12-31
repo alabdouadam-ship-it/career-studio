@@ -968,6 +968,7 @@ export const french: Record<string, string> = {
   "The AI service is overloaded right now. Please try again in a moment.": "Le service d’IA est surchargé en ce moment. Réessayez dans un instant.",
   "Generate again": "Générer à nouveau",
   "Review blocking requirements or mark as withdrawn": "Vérifier les prérequis bloquants ou marquer comme retirée",
+  "Conflict to resolve": "Conflit à résoudre",
 };
 
 const english = Object.fromEntries(Object.entries(french).map(([key, value]) => [value, key]));

@@ -17,6 +17,7 @@ import { DocumentChecklist } from "@/components/document-checklist";
 import { preExportWarnings, type ExportWarning } from "@/lib/career/pre-export";
 
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -135,6 +136,7 @@ import {
   DOCUMENT_LANGUAGE_NAMES,
   MAX_APPLICATION_NAME,
   applicationLabel,
+  canonicalApplicationJson,
   emptyApplication,
   adaptDocumentsToOffer,
   documentsWithoutOffer,
@@ -146,6 +148,12 @@ import {
   type ApplicationSummary,
   type DocumentLanguage,
 } from "@/lib/career/applications";
+import {
+  classifyRemoteSync,
+  decidePreExportAction,
+  isSelfWorkspaceMessage,
+  shouldSkipAutosave,
+} from "@/lib/career/sync-policy";
 import {
   deleteApplication,
   loadApplication,
@@ -172,7 +180,7 @@ import { SkillsList } from "@/components/skills-list";
 import { ExperienceOrderChoice } from "@/components/experience-order";
 import { VoiceExperienceDialog, type VoiceDraft } from "@/components/voice-experience";
 import { VOICE_DISABLED, type VoiceSettings } from "@/lib/voice/settings";
-import { REJECTED_MESSAGE, type RejectedChange } from "@/lib/save-queue";
+import { REJECTED_MESSAGE, type RejectedChange, type SaveResult } from "@/lib/save-queue";
 import { ImportReview } from "@/components/import-review";
 import { CvImportsPanel } from "@/components/cv-imports-panel";
 import { LetterDocument } from "@/components/letter-document";
@@ -608,33 +616,30 @@ function formSnapshot(form: HTMLFormElement) {
 // reach the database in order (an entry needs its application to exist).
 const WORKSPACE_SYNC_CHANNEL = "career-workspace-sync";
 const WORKSPACE_SYNC_STORAGE_KEY = "career-workspace-sync-ts";
+const WORKSPACE_TAB_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : "tab-" + Math.random().toString(36).slice(2);
 const LETTER_PLACEHOLDER_PATTERN =
   /\[(?:à confirmer|a confirmer|to confirm|entreprise|company|poste|position|votre nom|your name|nom du recruteur|recipient|date|destinataire|adresse)[^\]]*\]/iu;
 
-function broadcastWorkspaceUpdated() {
+function broadcastWorkspaceUpdated(meta?: { applicationId?: string; updatedAt?: string }) {
+  const payload = {
+    sourceTabId: WORKSPACE_TAB_ID,
+    applicationId: meta?.applicationId,
+    updatedAt: meta?.updatedAt,
+    ts: Date.now(),
+  };
   try {
     if (typeof BroadcastChannel !== "undefined") {
       const ch = new BroadcastChannel(WORKSPACE_SYNC_CHANNEL);
-      ch.postMessage("updated");
+      ch.postMessage(payload);
       ch.close();
     }
   } catch { /* ignore */ }
   try {
-    localStorage.setItem(WORKSPACE_SYNC_STORAGE_KEY, String(Date.now()));
+    localStorage.setItem(WORKSPACE_SYNC_STORAGE_KEY, JSON.stringify(payload));
   } catch { /* ignore */ }
-}
-
-async function sendApplicationOperation(operation: ApplicationOperation) {
-  const result =
-    operation.kind === "save"
-      ? await saveApplication(operation.app)
-      : operation.kind === "delete"
-        ? await deleteApplication(operation.id)
-        : operation.kind === "delete_history"
-          ? await deleteHistoryEntry(operation.id)
-          : await recordHistory({ application: operation.app, entry: operation.entry });
-  if (result.ok) broadcastWorkspaceUpdated();
-  return result;
 }
 
 export default function CareerWorkspace({
@@ -697,8 +702,23 @@ export default function CareerWorkspace({
     try {
       if (id === applicationId) {
         if (!hasApplicationContent(currentApplication)) { setTrackingError("Add a job title, a company, or a job offer first."); return; }
-        const saved = await saveApplication(currentApplication);
-        if (!saved.ok) { setTrackingError(saved.error); return; }
+        const expected = loadedApplicationUpdatedAtRef.current || undefined;
+        const saved = await saveApplication(currentApplication, expected ? { expectedUpdatedAt: expected } : undefined);
+        if (!saved.ok) {
+          if (saved.conflict) {
+            setConflictError("");
+            setRemoteConflict({ app: saved.latest, updatedAt: saved.latestUpdatedAt });
+            return;
+          }
+          setTrackingError(saved.error);
+          return;
+        }
+        if (saved.updatedAt) {
+          loadedApplicationUpdatedAtRef.current = saved.updatedAt;
+          setApplications((list) => list.map((item) => (item.id === currentApplication.id ? { ...item, updatedAt: saved.updatedAt! } : item)));
+        }
+        lastSavedJsonRef.current = canonicalApplicationJson(currentApplication);
+        broadcastWorkspaceUpdated({ applicationId: currentApplication.id, updatedAt: saved.updatedAt });
       }
       const result = await loadTrackers();
       if (!result.ok) { setTrackingError(result.error); return; }
@@ -714,7 +734,25 @@ export default function CareerWorkspace({
     try {
       const app = id === applicationId ? currentApplication : await loadApplication(id);
       if (!app) { setTrackingError("This application could not be opened."); return; }
-      if (id === applicationId) { const result = await saveApplication(app); if (!result.ok) { setTrackingError(result.error); return; } }
+      if (id === applicationId) {
+        const expected = loadedApplicationUpdatedAtRef.current || undefined;
+        const saved = await saveApplication(app, expected ? { expectedUpdatedAt: expected } : undefined);
+        if (!saved.ok) {
+          if (saved.conflict) {
+            setConflictError("");
+            setRemoteConflict({ app: saved.latest, updatedAt: saved.latestUpdatedAt });
+            return;
+          }
+          setTrackingError(saved.error);
+          return;
+        }
+        if (saved.updatedAt) {
+          loadedApplicationUpdatedAtRef.current = saved.updatedAt;
+          setApplications((list) => list.map((item) => (item.id === app.id ? { ...item, updatedAt: saved.updatedAt! } : item)));
+        }
+        lastSavedJsonRef.current = canonicalApplicationJson(app);
+        broadcastWorkspaceUpdated({ applicationId: app.id, updatedAt: saved.updatedAt });
+      }
       const result = await loadTrackers();
       if (!result.ok) { setTrackingError(result.error); return; }
       setTrackers(Object.fromEntries(result.trackers.map(item => [item.application_id, item])));
@@ -856,12 +894,36 @@ export default function CareerWorkspace({
   const [jobMatchError, setJobMatchError] = useState("");
   const [cvSnapshot, setCvSnapshot] = useState(initialApplication.tailoredCvKey);
   const [letterSnapshot, setLetterSnapshot] = useState(initialApplication.letterKey);
-  const applicationSync = useCareerSync<ApplicationOperation>(sendApplicationOperation, ownerId, "applications");
+  const loadedApplicationUpdatedAtRef = useRef<string>(
+    initialApplications.find((item) => item.id === initialApplication.id)?.updatedAt ?? ""
+  );
+  const [remoteConflict, setRemoteConflict] = useState<{ app: Application; updatedAt: string; thirdEditArrived?: boolean } | null>(null);
+  const remoteConflictRef = useRef(remoteConflict);
+  useEffect(() => { remoteConflictRef.current = remoteConflict; }, [remoteConflict]);
+  const [resolvingConflict, setResolvingConflict] = useState(false);
+  const [conflictError, setConflictError] = useState("");
+  const conflictBannerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!remoteConflict) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [remoteConflict]);
+  const applicationSenderRef = useRef<(operation: ApplicationOperation) => Promise<SaveResult>>(async () => ({
+    ok: false,
+    error: "Your application could not be saved. Please try again.",
+    retryable: true,
+  }));
+  const sendQueuedApplicationOperation = useCallback(
+    (operation: ApplicationOperation) => applicationSenderRef.current(operation),
+    [],
+  );
+  const applicationSync = useCareerSync<ApplicationOperation>(sendQueuedApplicationOperation, ownerId, "applications");
   const saveApplicationDebounced = applicationSync.saveDebounced;
   // One save indicator for career records and applications.
   const syncError = sync.state === "error" ? sync.error : applicationSync.state === "error" ? applicationSync.error : "";
-  const syncState = syncError ? "error" : sync.state === "saving" || applicationSync.state === "saving" ? "saving" : "saved";
-  const saveStatus = syncState === "saving" ? "Saving…" : syncState === "error" ? syncError : "All changes saved";
+  const syncState = remoteConflict ? "error" : syncError ? "error" : sync.state === "saving" || applicationSync.state === "saving" ? "saving" : "saved";
+  const saveStatus = remoteConflict ? "Conflict to resolve" : syncState === "saving" ? "Saving…" : syncState === "error" ? syncError : "All changes saved";
   const retrySync = () => {
     sync.retry();
     applicationSync.retry();
@@ -898,75 +960,25 @@ export default function CareerWorkspace({
   const [retryingList,setRetryingList]=useState<string|null>(null);
   const listRetryLock=useRef(false);
   const crossTabSyncLock = useRef(false);
-  const loadedApplicationUpdatedAtRef = useRef<string>(
-    initialApplications.find((item) => item.id === initialApplication.id)?.updatedAt ?? ""
-  );
-  const [remoteConflict, setRemoteConflict] = useState<{ app: Application; updatedAt: string } | null>(null);
   const crossTabRefreshRef = useRef<() => Promise<void>>(async () => undefined);
-  useEffect(() => {
-    crossTabRefreshRef.current = async () => {
-      if (crossTabSyncLock.current || generating.length > 0 || analyzingMatch || switchingApplication) return;
-      crossTabSyncLock.current = true;
-      try {
-        const [listsRes, trackersRes] = await Promise.all([
-          syncWorkspaceLists().catch(() => ({ ok: false as const })),
-          loadTrackers().catch(() => ({ ok: false as const })),
-        ]);
-        if (listsRes.ok) {
-          setApplications(listsRes.applications);
-          setHistory(listsRes.history);
-          // If another tab saved a newer version of the open application, reload it cleanly when there are no unsaved local edits; otherwise offer a non-destructive choice.
-          const remoteCurrent = listsRes.applications.find((item) => item.id === applicationId);
-          const remoteUpdatedAt = remoteCurrent?.updatedAt ?? "";
-          const hasNewerRemoteVersion = Boolean(
-            remoteCurrent &&
-            (
-              (remoteUpdatedAt && remoteUpdatedAt !== loadedApplicationUpdatedAtRef.current) ||
-              (remoteCurrent.hasDocuments && !tailoredCv && !generated)
-            )
-          );
-          if (hasNewerRemoteVersion) {
-            const loaded = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
-            if (loaded.ok) {
-              const loadedJson = JSON.stringify(loaded.data);
-              if (loadedJson !== applicationJson) {
-                if (
-                  applicationSync.state === "saved" &&
-                  applicationJson === lastApplicationJson.current &&
-                  !generating.length &&
-                  !analyzingMatch
-                ) {
-                  showApplication(loaded.data, false, remoteUpdatedAt);
-                } else {
-                  setRemoteConflict({ app: loaded.data, updatedAt: remoteUpdatedAt });
-                }
-              } else if (remoteUpdatedAt) {
-                loadedApplicationUpdatedAtRef.current = remoteUpdatedAt;
-              }
-            }
-          }
-        }
-        if (trackersRes.ok) {
-          setTrackers(Object.fromEntries(trackersRes.trackers.map((item) => [item.application_id, item])));
-        }
-      } finally {
-        crossTabSyncLock.current = false;
-      }
-    };
-  });
   useEffect(() => {
     const trigger = () => void crossTabRefreshRef.current();
     const onVisibility = () => {
       if (document.visibilityState === "visible") trigger();
     };
     const onStorage = (event: StorageEvent) => {
-      if (event.key === WORKSPACE_SYNC_STORAGE_KEY) trigger();
+      if (event.key !== WORKSPACE_SYNC_STORAGE_KEY) return;
+      if (isSelfWorkspaceMessage(event.newValue, WORKSPACE_TAB_ID)) return;
+      trigger();
     };
     let channel: BroadcastChannel | null = null;
     try {
       if (typeof BroadcastChannel !== "undefined") {
         channel = new BroadcastChannel(WORKSPACE_SYNC_CHANNEL);
-        channel.onmessage = trigger;
+        channel.onmessage = (event: MessageEvent) => {
+          if (isSelfWorkspaceMessage(event.data, WORKSPACE_TAB_ID)) return;
+          trigger();
+        };
       }
     } catch { channel = null; }
     window.addEventListener("focus", trigger);
@@ -1183,20 +1195,27 @@ export default function CareerWorkspace({
     letterText: letterDraft, letterGenerated: generated, letterKey: letterSnapshot,
     matchReport: jobMatch, matchKey: jobMatchSnapshot,
   };
-  const applicationJson = JSON.stringify(currentApplication);
+  const applicationJson = canonicalApplicationJson(currentApplication);
   const adaptationSource = useRef({ app: currentApplication, order: cvOrder });
   useEffect(() => { adaptationSource.current = { app: JSON.parse(applicationJson) as Application, order: cvOrder }; }, [applicationJson, cvOrder]);
   const [adaptationNotice, setAdaptationNotice] = useState("");
   const lastApplicationJson = useRef(applicationJson);
-  // Set when an application is opened, so loading it does not count as an edit.
-  const skipApplicationSave = useRef<string | null>(null);
+  const lastSavedJsonRef = useRef(applicationJson);
+  // Content-bound snapshot set when an application is loaded, so loading it
+  // does not count as an edit — while any genuine subsequent edit is never swallowed.
+  const skipApplicationSaveRef = useRef<string | null>(null);
   useEffect(() => {
-    if (skipApplicationSave.current === applicationId) {
-      skipApplicationSave.current = null;
-      lastApplicationJson.current = applicationJson;
+    const decision = shouldSkipAutosave({
+      currentCanonical: applicationJson,
+      lastQueuedCanonical: lastApplicationJson.current,
+      skipSnapshot: skipApplicationSaveRef.current,
+      hasActiveConflict: Boolean(remoteConflictRef.current && remoteConflictRef.current.app.id === applicationId),
+    });
+    if (decision.clearSkip) skipApplicationSaveRef.current = null;
+    if (decision.skip) {
+      if (!remoteConflictRef.current) lastApplicationJson.current = applicationJson;
       return;
     }
-    if (applicationJson === lastApplicationJson.current) return;
     const app = JSON.parse(applicationJson) as Application;
     if (!hasApplicationContent(app)) return;
     lastApplicationJson.current = applicationJson;
@@ -1238,11 +1257,20 @@ export default function CareerWorkspace({
     try {
       if (id === currentApplication.id) {
         let targetApp = currentApplication;
-        if (applicationSync.state === "saved" && applicationJson === lastApplicationJson.current) {
+        if (
+          !remoteConflictRef.current &&
+          applicationSync.state === "saved" &&
+          applicationJson === lastSavedJsonRef.current &&
+          applicationJson === lastApplicationJson.current
+        ) {
           const fresh = await loadApplicationResult(id).catch(() => ({ ok: false as const, reason: "network" as const }));
-          if (fresh.ok && JSON.stringify(fresh.data) !== applicationJson) {
-            targetApp = fresh.data;
-            showApplication(fresh.data, false);
+          if (fresh.ok) {
+            if (canonicalApplicationJson(fresh.data) !== applicationJson) {
+              targetApp = fresh.data;
+              showApplication(fresh.data, false, fresh.updatedAt);
+            } else if (fresh.updatedAt) {
+              loadedApplicationUpdatedAtRef.current = fresh.updatedAt;
+            }
           }
         }
         setWorkspaceNotice("");
@@ -1263,7 +1291,7 @@ export default function CareerWorkspace({
       setWorkspaceRetry(null);
       setView("create", () => {
         rememberCurrentApplication();
-        showApplication(res.data);
+        showApplication(res.data, true, res.updatedAt);
         setDossier(id);
         if (document) { setOutputTab(document); setStudioStep("review"); }
       });
@@ -1286,15 +1314,25 @@ export default function CareerWorkspace({
     setWorkspaceRetry(null);
     rememberCurrentApplication();
     route.document ??= res.data.tailoredCv || !res.data.letterGenerated ? "cv" : "letter";
-    showApplication(res.data, false);
+    showApplication(res.data, false, res.updatedAt);
     return true;
   }
 
   function showApplication(app: Application, updateRoute = true, updatedAt?: string) {
+    const normalizedApp: Application = {
+      ...app,
+      cvTheme: CV_THEMES.find((value) => value === app.cvTheme) ?? "cobalt",
+      cvStructure: CV_STRUCTURES.find((value) => value === app.cvStructure) ?? "single",
+    };
+    const snap = canonicalApplicationJson(normalizedApp);
+    applicationSync.cancel("application:" + app.id);
     setRemoteConflict(null);
+    setConflictError("");
     loadedApplicationUpdatedAtRef.current = updatedAt ?? applications.find((item) => item.id === app.id)?.updatedAt ?? "";
     setAdaptationNotice("");
-    skipApplicationSave.current = app.id;
+    skipApplicationSaveRef.current = snap;
+    lastApplicationJson.current = snap;
+    lastSavedJsonRef.current = snap;
     setApplicationId(app.id);
     setApplicationName(app.name);
     setJobTitle(app.jobTitle);
@@ -1305,8 +1343,8 @@ export default function CareerWorkspace({
     setIncludeCv(app.includeCv);
     setIncludeLetter(app.includeLetter);
     setIncludeImportedText(app.includeImportedText);
-    setTheme(app.cvTheme);
-    setStructure(app.cvStructure);
+    setTheme(normalizedApp.cvTheme);
+    setStructure(normalizedApp.cvStructure);
     setCvLayout(app.cvLayout);
     setCvOrder(app.tailoredCv?.experienceOrder ?? "recent");
     setShowLinkedinQr(app.showLinkedinQr);
@@ -1327,8 +1365,9 @@ export default function CareerWorkspace({
   // Keeps the application being left in the list before another one is shown.
   function rememberCurrentApplication() {
     if (!hasApplicationContent(currentApplication)) return;
+    const knownUpdatedAt = loadedApplicationUpdatedAtRef.current || applications.find((item) => item.id === applicationId)?.updatedAt || "";
     setApplications((list) => [
-      summaryOf(currentApplication, new Date().toISOString()),
+      summaryOf(currentApplication, knownUpdatedAt),
       ...list.filter((item) => item.id !== applicationId),
     ]);
   }
@@ -1346,7 +1385,7 @@ export default function CareerWorkspace({
     setWorkspaceNotice("");
     setWorkspaceRetry(null);
     rememberCurrentApplication();
-    showApplication(res.data);
+    showApplication(res.data, true, res.updatedAt);
     return true;
   }
 
@@ -2005,23 +2044,228 @@ export default function CareerWorkspace({
     }));
   }
 
-  async function refreshBeforeExport(): Promise<{ app: Application; refreshed: boolean }> {
-    if (
-      applicationSync.state === "saved" &&
-      applicationJson === lastApplicationJson.current &&
-      !generating.length &&
-      !analyzingMatch
-    ) {
+  async function keepLocalConflictVersion() {
+    if (!remoteConflict || resolvingConflict) return;
+    setResolvingConflict(true);
+    setConflictError("");
+    const expected = remoteConflict.updatedAt || undefined;
+    applicationSync.cancel("application:" + applicationId);
+    await applicationSync.pause();
+    const appToSave = currentApplication;
+    const snapToSave = canonicalApplicationJson(appToSave);
+    try {
+      const res = await saveApplication(appToSave, expected ? { expectedUpdatedAt: expected } : undefined);
+      if (res.ok) {
+        const nextUpdatedAt = res.updatedAt || expected || loadedApplicationUpdatedAtRef.current;
+        if (nextUpdatedAt) {
+          loadedApplicationUpdatedAtRef.current = nextUpdatedAt;
+          setApplications((list) => list.map((item) => (item.id === appToSave.id ? { ...item, updatedAt: nextUpdatedAt } : item)));
+        }
+        lastApplicationJson.current = snapToSave;
+        lastSavedJsonRef.current = snapToSave;
+        setRemoteConflict(null);
+        setConflictError("");
+        broadcastWorkspaceUpdated({ applicationId: appToSave.id, updatedAt: nextUpdatedAt || undefined });
+      } else if (res.conflict) {
+        setRemoteConflict({ app: res.latest, updatedAt: res.latestUpdatedAt, thirdEditArrived: true });
+      } else {
+        setConflictError(t(res.error));
+      }
+    } catch {
+      setConflictError(t("Your application could not be saved. Please try again."));
+    } finally {
+      applicationSync.resume();
+      setResolvingConflict(false);
+    }
+  }
+
+  function loadRemoteConflictVersion() {
+    if (!remoteConflict || resolvingConflict) return;
+    applicationSync.cancel("application:" + applicationId);
+    setConflictError("");
+    showApplication(remoteConflict.app, false, remoteConflict.updatedAt);
+  }
+
+  async function refreshBeforeExport(): Promise<{ app: Application; refreshed: boolean; blocked?: boolean }> {
+    const isDirtyOrBusy =
+      applicationSync.state !== "saved" ||
+      applicationJson !== lastSavedJsonRef.current ||
+      applicationJson !== lastApplicationJson.current;
+    const action = decidePreExportAction({
+      hasActiveConflict: Boolean(remoteConflictRef.current),
+      isDirtyOrBusy,
+    });
+
+    if (action === "block_conflict") {
+      conflictBannerRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      conflictBannerRef.current?.focus?.({ preventScroll: true });
+      return { app: currentApplication, refreshed: false, blocked: true };
+    }
+
+    if (action === "flush_local_first") {
+      if (generating.length || analyzingMatch) return { app: currentApplication, refreshed: false };
+      applicationSync.cancel("application:" + applicationId);
+      await applicationSync.pause();
+      const appToSave = currentApplication;
+      const snapToSave = canonicalApplicationJson(appToSave);
+      try {
+        if (snapToSave !== lastSavedJsonRef.current && hasApplicationContent(appToSave)) {
+          const expected = loadedApplicationUpdatedAtRef.current || undefined;
+          const res = await saveApplication(appToSave, expected ? { expectedUpdatedAt: expected } : undefined);
+          if (res.ok) {
+            if (res.updatedAt) {
+              loadedApplicationUpdatedAtRef.current = res.updatedAt;
+              setApplications((list) => list.map((item) => (item.id === appToSave.id ? { ...item, updatedAt: res.updatedAt! } : item)));
+            }
+            lastSavedJsonRef.current = snapToSave;
+            lastApplicationJson.current = snapToSave;
+            broadcastWorkspaceUpdated({ applicationId: appToSave.id, updatedAt: res.updatedAt });
+            return { app: appToSave, refreshed: false };
+          }
+          if (res.conflict) {
+            setConflictError("");
+            setRemoteConflict({ app: res.latest, updatedAt: res.latestUpdatedAt });
+            window.requestAnimationFrame(() => {
+              conflictBannerRef.current?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+              conflictBannerRef.current?.focus?.({ preventScroll: true });
+            });
+            return { app: appToSave, refreshed: false, blocked: true };
+          }
+        }
+        return { app: appToSave, refreshed: false };
+      } finally {
+        applicationSync.resume();
+      }
+    }
+
+    if (!generating.length && !analyzingMatch) {
       const fresh = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
-      if (fresh.ok && JSON.stringify(fresh.data) !== applicationJson) {
-        flushSync(() => {
-          showApplication(fresh.data, false);
-        });
-        return { app: fresh.data, refreshed: true };
+      if (fresh.ok) {
+        if (canonicalApplicationJson(fresh.data) !== applicationJson) {
+          flushSync(() => {
+            showApplication(fresh.data, false, fresh.updatedAt);
+          });
+          return { app: fresh.data, refreshed: true };
+        }
+        if (fresh.updatedAt) {
+          loadedApplicationUpdatedAtRef.current = fresh.updatedAt;
+        }
       }
     }
     return { app: currentApplication, refreshed: false };
   }
+
+  useEffect(() => {
+    applicationSenderRef.current = async (operation: ApplicationOperation): Promise<SaveResult> => {
+      if (operation.kind === "save") {
+        const isCurrent = operation.app.id === applicationId;
+        const expectedUpdatedAt = isCurrent
+          ? (loadedApplicationUpdatedAtRef.current || undefined)
+          : (applications.find((item) => item.id === operation.app.id)?.updatedAt || undefined);
+        const res = await saveApplication(operation.app, expectedUpdatedAt ? { expectedUpdatedAt } : undefined);
+        if (res.ok) {
+          if (isCurrent) {
+            if (res.updatedAt) loadedApplicationUpdatedAtRef.current = res.updatedAt;
+            lastSavedJsonRef.current = canonicalApplicationJson(operation.app);
+          }
+          if (res.updatedAt) {
+            setApplications((list) => list.map((item) => (item.id === operation.app.id ? { ...item, updatedAt: res.updatedAt! } : item)));
+          }
+          broadcastWorkspaceUpdated({ applicationId: operation.app.id, updatedAt: res.updatedAt });
+          return { ok: true };
+        }
+        if (res.conflict) {
+          if (isCurrent) {
+            const localCanon = canonicalApplicationJson(operation.app);
+            if (canonicalApplicationJson(res.latest) === localCanon) {
+              loadedApplicationUpdatedAtRef.current = res.latestUpdatedAt;
+              lastSavedJsonRef.current = localCanon;
+              setRemoteConflict(null);
+              return { ok: true };
+            }
+            setConflictError("");
+            setRemoteConflict((prev) => ({
+              app: res.latest,
+              updatedAt: res.latestUpdatedAt,
+              thirdEditArrived: Boolean(prev && prev.updatedAt !== res.latestUpdatedAt),
+            }));
+          }
+          return { ok: true };
+        }
+        return res;
+      }
+      const result =
+        operation.kind === "delete"
+          ? await deleteApplication(operation.id)
+          : operation.kind === "delete_history"
+            ? await deleteHistoryEntry(operation.id)
+            : await recordHistory({ application: operation.app, entry: operation.entry });
+      if (result.ok) broadcastWorkspaceUpdated();
+      return result;
+    };
+
+    crossTabRefreshRef.current = async () => {
+      if (crossTabSyncLock.current || generating.length > 0 || analyzingMatch || switchingApplication) return;
+      crossTabSyncLock.current = true;
+      try {
+        const [listsRes, trackersRes] = await Promise.all([
+          syncWorkspaceLists().catch(() => ({ ok: false as const })),
+          loadTrackers().catch(() => ({ ok: false as const })),
+        ]);
+        if (listsRes.ok) {
+          setApplications(listsRes.applications);
+          setHistory(listsRes.history);
+          const remoteCurrent = listsRes.applications.find((item) => item.id === applicationId);
+          const remoteUpdatedAt = remoteCurrent?.updatedAt ?? "";
+          const shouldFetchOpen = Boolean(
+            remoteCurrent &&
+            (
+              (remoteUpdatedAt && remoteUpdatedAt !== loadedApplicationUpdatedAtRef.current) ||
+              Boolean(remoteConflictRef.current) ||
+              (remoteCurrent.hasDocuments && !tailoredCv && !generated)
+            )
+          );
+          if (shouldFetchOpen) {
+            const loaded = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
+            if (loaded.ok) {
+              const nextUpdatedAt = loaded.updatedAt || remoteUpdatedAt;
+              const decision = classifyRemoteSync({
+                localCanonical: applicationJson,
+                lastSavedCanonical: lastSavedJsonRef.current,
+                isQueueBusy: applicationSync.state !== "saved",
+                hasActiveConflict: Boolean(remoteConflictRef.current && remoteConflictRef.current.app.id === applicationId),
+                activeConflictUpdatedAt: remoteConflictRef.current?.updatedAt,
+                remoteCanonical: canonicalApplicationJson(loaded.data),
+                remoteUpdatedAt: nextUpdatedAt,
+              });
+              if (decision === "clear_conflict") {
+                if (nextUpdatedAt) loadedApplicationUpdatedAtRef.current = nextUpdatedAt;
+                lastSavedJsonRef.current = applicationJson;
+                setRemoteConflict(null);
+                setConflictError("");
+              } else if (decision === "update_version_only") {
+                if (nextUpdatedAt) loadedApplicationUpdatedAtRef.current = nextUpdatedAt;
+                lastSavedJsonRef.current = applicationJson;
+              } else if (decision === "auto_reload") {
+                showApplication(loaded.data, false, nextUpdatedAt);
+              } else if (decision === "conflict") {
+                setConflictError("");
+                setRemoteConflict({ app: loaded.data, updatedAt: nextUpdatedAt });
+              } else if (decision === "refresh_conflict") {
+                setConflictError("");
+                setRemoteConflict({ app: loaded.data, updatedAt: nextUpdatedAt, thirdEditArrived: true });
+              }
+            }
+          }
+        }
+        if (trackersRes.ok) {
+          setTrackers(Object.fromEntries(trackersRes.trackers.map((item) => [item.application_id, item])));
+        }
+      } finally {
+        crossTabSyncLock.current = false;
+      }
+    };
+  });
 
   async function printDocuments(mode: PrintMode) {
     if (exportBusy.current) return;
@@ -2031,7 +2275,12 @@ export default function CareerWorkspace({
       setExportCheck({ mode, format: "pdf", checking: true, warnings: [] });
     });
     try {
-      const { app: freshApp } = await refreshBeforeExport();
+      const refreshRes = await refreshBeforeExport();
+      if (refreshRes.blocked) {
+        setExportCheck(null);
+        return;
+      }
+      const { app: freshApp } = refreshRes;
       const freshCvOutdated = freshApp.tailoredCv !== null && freshApp.tailoredCvKey !== cvKey && freshApp.tailoredCvKey !== legacyCvKey;
       const freshLetterOutdated = freshApp.letterGenerated && Boolean(freshApp.letterText) && freshApp.letterKey !== letterKey && freshApp.letterKey !== legacyLetterKey;
       const area = document.getElementById("print-area");
@@ -2049,7 +2298,12 @@ export default function CareerWorkspace({
     if (exportBusy.current) return;
     exportBusy.current = true;
     try {
-      const { app: freshApp, refreshed } = await refreshBeforeExport();
+      const refreshRes = await refreshBeforeExport();
+      if (refreshRes.blocked) {
+        setExportCheck(null);
+        return;
+      }
+      const { app: freshApp, refreshed } = refreshRes;
       const freshCvOutdated = freshApp.tailoredCv !== null && freshApp.tailoredCvKey !== cvKey && freshApp.tailoredCvKey !== legacyCvKey;
       const freshLetterOutdated = freshApp.letterGenerated && Boolean(freshApp.letterText) && freshApp.letterKey !== letterKey && freshApp.letterKey !== legacyLetterKey;
       const warnings = preExportWarnings({
@@ -2544,39 +2798,67 @@ export default function CareerWorkspace({
               </div>
             )}
             {remoteConflict && (
-              <div className="workspace-recovery-notice" role="alert">
+              <div className="workspace-recovery-notice" role="alert" ref={conflictBannerRef} tabIndex={-1}>
                 <p>
                   <strong>
-                    {locale === "fr"
-                      ? "Une version plus récente de ce dossier a été enregistrée dans un autre onglet."
-                      : "A newer version of this dossier was saved in another tab."}
+                    {remoteConflict.thirdEditArrived
+                      ? (locale === "fr"
+                        ? "Une nouvelle modification a encore été enregistrée depuis un autre onglet."
+                        : "Another newer edit was saved in another tab.")
+                      : (locale === "fr"
+                        ? "Une version plus récente de ce dossier a été enregistrée dans un autre onglet."
+                        : "A newer version of this dossier was saved in another tab.")}
                   </strong>
                 </p>
                 <p>
                   {locale === "fr"
-                    ? "Vous avez des modifications locales en cours. Choisissez la version à conserver."
-                    : "You have local edits in progress. Choose which version to keep."}
+                    ? "Vos modifications locales ne sont pas encore enregistrées sur le serveur. Choisissez la version à conserver avant d’exporter."
+                    : "Your local edits are not saved on the server yet. Choose which version to keep before exporting."}
                 </p>
+                {conflictError && <p className="inline-error" role="alert">{conflictError}</p>}
+                <details style={{ margin: "6px 0 10px" }}>
+                  <summary style={{ cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
+                    {locale === "fr" ? "Comparer les deux versions" : "Compare both versions"}
+                  </summary>
+                  <div style={{ display: "grid", gap: 10, gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", marginTop: 8 }}>
+                    <div style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)" }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                        {locale === "fr" ? "Votre version locale" : "Your local version"}
+                        {` · ${letterDraft.length} ${locale === "fr" ? "car." : "chars"}`}
+                        {tailoredCv ? ` · ${tailoredCv.skills.length} ${locale === "fr" ? "compétences" : "skills"}` : ""}
+                      </div>
+                      <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, maxHeight: 160, overflow: "auto" }}>
+                        {letterDraft || (locale === "fr" ? "(Aucune lettre)" : "(No letter)")}
+                      </pre>
+                    </div>
+                    <div style={{ padding: 8, borderRadius: 8, border: "1px solid var(--border)", background: "var(--surface)" }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 4 }}>
+                        {locale === "fr" ? "Version enregistrée (autre onglet)" : "Saved version (other tab)"}
+                        {` · ${remoteConflict.app.letterText.length} ${locale === "fr" ? "car." : "chars"}`}
+                        {remoteConflict.app.tailoredCv ? ` · ${remoteConflict.app.tailoredCv.skills.length} ${locale === "fr" ? "compétences" : "skills"}` : ""}
+                      </div>
+                      <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 12, maxHeight: 160, overflow: "auto" }}>
+                        {remoteConflict.app.letterText || (locale === "fr" ? "(Aucune lettre)" : "(No letter)")}
+                      </pre>
+                    </div>
+                  </div>
+                </details>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
                   <button
                     type="button"
                     className="button button-primary small-button"
-                    onClick={() => {
-                      const target = remoteConflict;
-                      setRemoteConflict(null);
-                      showApplication(target.app, false, target.updatedAt);
-                    }}
+                    disabled={resolvingConflict}
+                    onClick={loadRemoteConflictVersion}
                   >
                     {locale === "fr" ? "Charger la version enregistrée" : "Load saved version"}
                   </button>
                   <button
                     type="button"
                     className="button button-outline small-button"
-                    onClick={() => {
-                      loadedApplicationUpdatedAtRef.current = remoteConflict.updatedAt;
-                      setRemoteConflict(null);
-                    }}
+                    disabled={resolvingConflict}
+                    onClick={() => void keepLocalConflictVersion()}
                   >
+                    {resolvingConflict && <LoaderCircle size={14} className="spin" />}
                     {locale === "fr" ? "Garder mes modifications" : "Keep my edits"}
                   </button>
                 </div>

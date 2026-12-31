@@ -82,7 +82,7 @@ export async function loadApplications(
 }
 
 export type LoadRowOutcome<T> =
-  | { ok: true; data: T }
+  | { ok: true; data: T; updatedAt: string }
   | { ok: false; reason: "session" | "not_found" | "network"; code?: string };
 
 /** One full application with typed failure reason; falls back to older columns until latest migrations are applied. */
@@ -90,7 +90,10 @@ export async function loadApplicationRowResult(
   supabase: SupabaseClient,
   id: string,
 ): Promise<LoadRowOutcome<Application>> {
-  const select = (columns: string) => supabase.from("applications").select(columns).eq("id", id).maybeSingle();
+  const select = (columns: string) => {
+    const withUpdatedAt: string = `${columns}, updated_at`;
+    return supabase.from("applications").select(withUpdatedAt).eq("id", id).maybeSingle();
+  };
   let result = await select(APPLICATION_COLUMNS);
   if (result.error?.code === "42703") result = await select(withoutColumn(APPLICATION_COLUMNS, "cv_layout"));
   // Only the newest column missing: keep the name and QR setting.
@@ -106,7 +109,9 @@ export async function loadApplicationRowResult(
   }
   const app = applicationFromRow(result.data);
   if (!app) return { ok: false, reason: "not_found" };
-  return { ok: true, data: app };
+  const rawRow = result.data as unknown as { updated_at?: unknown } | null;
+  const updatedAt = typeof rawRow?.updated_at === "string" ? rawRow.updated_at : "";
+  return { ok: true, data: app, updatedAt };
 }
 
 /** One full application; falls back to the older columns until the latest migrations are applied. */
@@ -121,12 +126,40 @@ export async function loadApplicationRow(supabase: SupabaseClient, id: string): 
  * keeps working (documents then follow the stored default, French).
  */
 export async function upsertApplicationRow(supabase: SupabaseClient, row: Record<string, unknown>) {
-  const saved = await supabase.from("applications").upsert(row, { onConflict: "id" });
+  const saved = await supabase.from("applications").upsert(row, { onConflict: "id" }).select("updated_at").maybeSingle();
   if (!isMissingColumn(saved.error) || !("document_language" in row)) return saved;
   console.error("applications.document_language is missing; apply the latest Supabase migrations.");
   const legacy = { ...row };
   delete legacy.document_language;
-  return supabase.from("applications").upsert(legacy, { onConflict: "id" });
+  return supabase.from("applications").upsert(legacy, { onConflict: "id" }).select("updated_at").maybeSingle();
+}
+
+/**
+ * Conditionally updates an existing application row only if its server updated_at
+ * still matches expectedUpdatedAt (optimistic concurrency control).
+ */
+export async function updateApplicationRowChecked(
+  supabase: SupabaseClient,
+  row: Record<string, unknown>,
+  userId: string,
+  expectedUpdatedAt: string,
+) {
+  const payload = { ...row };
+  const run = (data: Record<string, unknown>) =>
+    supabase
+      .from("applications")
+      .update(data)
+      .eq("id", String(row.id))
+      .eq("user_id", userId)
+      .eq("updated_at", expectedUpdatedAt)
+      .select("updated_at")
+      .maybeSingle();
+  const saved = await run(payload);
+  if (!isMissingColumn(saved.error) || !("document_language" in payload)) return saved;
+  console.error("applications.document_language is missing; apply the latest Supabase migrations.");
+  const legacy = { ...payload };
+  delete legacy.document_language;
+  return run(legacy);
 }
 
 type Seed = { name: string; email: string };

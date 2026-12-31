@@ -7,11 +7,12 @@ import { z } from "zod";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
 import { applicationNameSchema } from "@/lib/ai/schemas";
-import { loadApplicationRowResult, loadApplicationSummariesOnly, loadHistory, upsertApplicationRow } from "@/lib/career/server";
+import { loadApplicationRowResult, loadApplicationSummariesOnly, loadHistory, updateApplicationRowChecked, upsertApplicationRow } from "@/lib/career/server";
 import {
   MAX_APPLICATION_NAME,
   applicationInputSchema,
   applicationToRow,
+  canonicalApplicationJson,
   cleanApplicationName,
   type Application,
   type ApplicationSummary,
@@ -105,22 +106,68 @@ async function session() {
   return null;
 }
 
+export type SaveApplicationResult =
+  | { ok: true; updatedAt?: string }
+  | { ok: false; error: string; retryable: boolean; conflict?: false }
+  | { ok: false; conflict: true; latest: Application; latestUpdatedAt: string; error: string; retryable: false };
+
 // Creates or updates one application. RLS ensures it belongs to the caller.
-export async function saveApplication(input: unknown): Promise<SaveResult> {
+export async function saveApplication(
+  input: unknown,
+  options?: { expectedUpdatedAt?: string },
+): Promise<SaveApplicationResult> {
   const parsed = applicationInputSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "Some information is invalid or too long.", retryable: false };
   const auth = await saveSession();
   if (!auth.ok) return auth;
-  const { error } = await upsertApplicationRow(auth.supabase, { ...applicationToRow(parsed.data), user_id: auth.userId });
-  if (error) {
-    console.error("saveApplication failed", error.code);
-    return saveFailure(error, "Your application could not be saved. Please try again.");
+  const row = { ...applicationToRow(parsed.data), user_id: auth.userId };
+  const expected = typeof options?.expectedUpdatedAt === "string" ? options.expectedUpdatedAt.trim() : "";
+
+  if (expected) {
+    const checked = await updateApplicationRowChecked(auth.supabase, row, auth.userId, expected);
+    if (checked.error) {
+      console.error("saveApplication checked update failed", checked.error.code);
+      return saveFailure(checked.error, "Your application could not be saved. Please try again.");
+    }
+    if (checked.data && typeof checked.data.updated_at === "string") {
+      return { ok: true, updatedAt: checked.data.updated_at };
+    }
+    const latest = await loadApplicationRowResult(auth.supabase, parsed.data.id);
+    if (latest.ok) {
+      if (canonicalApplicationJson(latest.data) === canonicalApplicationJson(parsed.data)) {
+        return { ok: true, updatedAt: latest.updatedAt };
+      }
+      return {
+        ok: false,
+        conflict: true,
+        latest: latest.data,
+        latestUpdatedAt: latest.updatedAt,
+        error: "A newer version of this application was saved in another tab.",
+        retryable: false,
+      };
+    }
+    if (latest.reason !== "not_found") {
+      return {
+        ok: false,
+        error: "Your application could not be saved. Please try again.",
+        retryable: latest.reason === "network",
+      };
+    }
   }
-  return { ok: true };
+
+  const saved = await upsertApplicationRow(auth.supabase, row);
+  if (saved.error) {
+    console.error("saveApplication failed", saved.error.code);
+    return saveFailure(saved.error, "Your application could not be saved. Please try again.");
+  }
+  return {
+    ok: true,
+    updatedAt: saved.data && typeof saved.data.updated_at === "string" ? saved.data.updated_at : undefined,
+  };
 }
 
 export type LoadApplicationOutcome =
-  | { ok: true; data: Application }
+  | { ok: true; data: Application; updatedAt: string }
   | { ok: false; reason: "session" | "not_found" | "network" };
 
 export async function loadApplicationResult(id: string): Promise<LoadApplicationOutcome> {
@@ -132,7 +179,7 @@ export async function loadApplicationResult(id: string): Promise<LoadApplication
     console.error("[loadApplicationResult] failed", { reason: res.reason, code: res.code });
     return { ok: false, reason: res.reason };
   }
-  return { ok: true, data: res.data };
+  return { ok: true, data: res.data, updatedAt: res.updatedAt };
 }
 
 export async function loadApplication(id: string): Promise<Application | null> {

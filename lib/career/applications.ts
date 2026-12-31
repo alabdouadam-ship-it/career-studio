@@ -156,11 +156,26 @@ export function applicationFromRow(row: unknown): Application | null {
     id: r.id, name: r.name, jobTitle: r.job_title, company: r.company, jobOffer: r.job_offer,
     cvInstructions: r.cv_instructions, letterInstructions: r.letter_instructions,
     includeCv: r.include_cv, includeLetter: r.include_letter, includeImportedText: r.include_imported_text,
-    ...(r.cv_layout ? {cvLayout:r.cv_layout} : {}), cvTheme: r.cv_theme, cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr, documentLanguage: r.document_language,
+    cvTheme: r.cv_theme, ...(r.cv_layout ? { cvLayout: r.cv_layout } : {}), cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr, documentLanguage: r.document_language,
     tailoredCv: r.tailored_cv, tailoredCvKey: r.tailored_cv_key,
     letterText: r.letter_text, letterGenerated: r.letter_generated, letterKey: r.letter_key,
     matchReport: r.match_report, matchKey: r.match_key,
   };
+}
+
+/** Deterministic JSON string independent of object key insertion order and omitted undefined keys. */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return "[" + value.map((item) => (item === undefined ? "null" : canonicalJson(item))).join(",") + "]";
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).filter((k) => record[k] !== undefined).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalJson(record[k])).join(",") + "}";
+}
+
+export function canonicalApplicationJson(app: Application): string {
+  return canonicalJson(app);
 }
 
 export function summaryFromRow(row: unknown): ApplicationSummary | null {

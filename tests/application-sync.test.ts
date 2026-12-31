@@ -1,0 +1,219 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  applicationFromRow,
+  applicationToRow,
+  canonicalApplicationJson,
+  emptyApplication,
+  type Application,
+} from "../lib/career/applications.ts";
+import {
+  classifyRemoteSync,
+  decidePreExportAction,
+  isSelfWorkspaceMessage,
+  shouldSkipAutosave,
+} from "../lib/career/sync-policy.ts";
+
+const ID = "11111111-1111-4111-8111-111111111111";
+
+function sampleApp(overrides: Partial<Application> = {}): Application {
+  return {
+    ...emptyApplication(ID, "fr"),
+    jobTitle: "Lead Engineer",
+    company: "Atelier Boréal",
+    cvTheme: "cobalt",
+    cvLayout: { mode: "ats", font: "arial", size: 11, heading: 24, lineHeight: 1.5, spacing: "compact", margin: "normal", background: "white", alignment: "left" },
+    cvStructure: "single",
+    letterGenerated: true,
+    letterText: "Madame, Monsieur,\n\n[Destinataire]\n\nJe souhaite postuler.",
+    tailoredCv: {
+      title: "Lead Engineer",
+      summary: "Expérience confirmée.",
+      experiences: [{ id: "exp-1", description: "Pilotage RAG." }],
+      skills: ["C#", ".NET", "SQL"],
+      experienceOrder: "recent",
+    },
+    ...overrides,
+  };
+}
+
+test("canonicalApplicationJson ignores key insertion order and omitted undefined fields", () => {
+  const appA = sampleApp();
+  // Simulate row deserialization where cvLayout and cvTheme or nested keys appear in a different order.
+  const roundTripped = applicationFromRow(applicationToRow(appA));
+  assert.ok(roundTripped);
+  const reordered: Application = {
+    matchKey: appA.matchKey,
+    matchReport: appA.matchReport,
+    letterKey: appA.letterKey,
+    letterGenerated: appA.letterGenerated,
+    letterText: appA.letterText,
+    tailoredCvKey: appA.tailoredCvKey,
+    tailoredCv: appA.tailoredCv
+      ? {
+          experienceOrder: appA.tailoredCv.experienceOrder,
+          skills: [...appA.tailoredCv.skills],
+          experiences: appA.tailoredCv.experiences.map((e) => ({ description: e.description, id: e.id })),
+          summary: appA.tailoredCv.summary,
+          title: appA.tailoredCv.title,
+        }
+      : null,
+    documentLanguage: appA.documentLanguage,
+    showLinkedinQr: appA.showLinkedinQr,
+    cvStructure: appA.cvStructure,
+    cvLayout: { alignment: "left", background: "white", margin: "normal", spacing: "compact", lineHeight: 1.5, heading: 24, size: 11, mode: "ats", font: "arial" },
+    cvTheme: appA.cvTheme,
+    includeImportedText: appA.includeImportedText,
+    includeLetter: appA.includeLetter,
+    includeCv: appA.includeCv,
+    letterInstructions: appA.letterInstructions,
+    cvInstructions: appA.cvInstructions,
+    jobOffer: appA.jobOffer,
+    company: appA.company,
+    jobTitle: appA.jobTitle,
+    name: appA.name,
+    id: appA.id,
+  };
+
+  assert.equal(canonicalApplicationJson(appA), canonicalApplicationJson(roundTripped));
+  assert.equal(canonicalApplicationJson(appA), canonicalApplicationJson(reordered));
+
+  const withoutLayout = { ...emptyApplication(ID, "fr") };
+  const withUndefinedLayout = { ...emptyApplication(ID, "fr"), cvLayout: undefined };
+  assert.equal(canonicalApplicationJson(withoutLayout), canonicalApplicationJson(withUndefinedLayout));
+
+  // A 1-char letter edit or 1-skill change must produce a distinct canonical snapshot.
+  const editedLetter = sampleApp({ letterText: appA.letterText + "!" });
+  const editedSkills = sampleApp({
+    tailoredCv: { ...appA.tailoredCv!, skills: ["C#", ".NET"] },
+  });
+  assert.notEqual(canonicalApplicationJson(appA), canonicalApplicationJson(editedLetter));
+  assert.notEqual(canonicalApplicationJson(appA), canonicalApplicationJson(editedSkills));
+});
+
+test("shouldSkipAutosave skips exact loaded snapshot but never swallows a subsequent user edit", () => {
+  const initial = canonicalApplicationJson(sampleApp());
+  const edited = canonicalApplicationJson(sampleApp({ letterText: "Edited once" }));
+
+  // Normal load: effect runs with the exact loaded snapshot -> skip & clear.
+  assert.deepEqual(
+    shouldSkipAutosave({
+      currentCanonical: initial,
+      lastQueuedCanonical: initial,
+      skipSnapshot: initial,
+      hasActiveConflict: false,
+    }),
+    { skip: true, clearSkip: true },
+  );
+
+  // Bug 1 regression: an identical reload armed skipSnapshot, React skipped effect,
+  // and then the user made their first edit -> MUST NOT skip saving the edit.
+  assert.deepEqual(
+    shouldSkipAutosave({
+      currentCanonical: edited,
+      lastQueuedCanonical: initial,
+      skipSnapshot: initial,
+      hasActiveConflict: false,
+    }),
+    { skip: false, clearSkip: true },
+  );
+
+  // Active conflict pauses autosave until the user explicitly chooses a version.
+  assert.deepEqual(
+    shouldSkipAutosave({
+      currentCanonical: edited,
+      lastQueuedCanonical: initial,
+      skipSnapshot: null,
+      hasActiveConflict: true,
+    }),
+    { skip: true, clearSkip: false },
+  );
+});
+
+test("isSelfWorkspaceMessage filters out self-originating broadcasts", () => {
+  assert.equal(isSelfWorkspaceMessage({ sourceTabId: "tab-a", ts: 1 }, "tab-a"), true);
+  assert.equal(isSelfWorkspaceMessage(JSON.stringify({ sourceTabId: "tab-a", ts: 1 }), "tab-a"), true);
+  assert.equal(isSelfWorkspaceMessage({ sourceTabId: "tab-b", ts: 1 }, "tab-a"), false);
+  assert.equal(isSelfWorkspaceMessage(JSON.stringify({ sourceTabId: "tab-b", ts: 1 }), "tab-a"), false);
+  assert.equal(isSelfWorkspaceMessage("updated", "tab-a"), false);
+});
+
+test("classifyRemoteSync avoids false conflicts on identical content and tracks real conflicts", () => {
+  const v1 = canonicalApplicationJson(sampleApp({ letterText: "Version 1" }));
+  const v2 = canonicalApplicationJson(sampleApp({ letterText: "Version 2" }));
+  const v3 = canonicalApplicationJson(sampleApp({ letterText: "Version 3" }));
+
+  // Bug 3 regression: identical canonical content never triggers a conflict even if queue is busy.
+  assert.equal(
+    classifyRemoteSync({
+      localCanonical: v1,
+      lastSavedCanonical: v1,
+      isQueueBusy: true,
+      hasActiveConflict: false,
+      remoteCanonical: v1,
+      remoteUpdatedAt: "2026-12-31T12:00:01Z",
+    }),
+    "update_version_only",
+  );
+
+  // Clean tab auto-reloads newer remote content.
+  assert.equal(
+    classifyRemoteSync({
+      localCanonical: v1,
+      lastSavedCanonical: v1,
+      isQueueBusy: false,
+      hasActiveConflict: false,
+      remoteCanonical: v2,
+      remoteUpdatedAt: "2026-12-31T12:00:02Z",
+    }),
+    "auto_reload",
+  );
+
+  // Dirty tab with unsaved local edit vs different remote content -> conflict.
+  assert.equal(
+    classifyRemoteSync({
+      localCanonical: v2,
+      lastSavedCanonical: v1,
+      isQueueBusy: false,
+      hasActiveConflict: false,
+      remoteCanonical: v3,
+      remoteUpdatedAt: "2026-12-31T12:00:03Z",
+    }),
+    "conflict",
+  );
+
+  // Active conflict + a 3rd edit arrives -> refresh_conflict.
+  assert.equal(
+    classifyRemoteSync({
+      localCanonical: v2,
+      lastSavedCanonical: v1,
+      isQueueBusy: false,
+      hasActiveConflict: true,
+      activeConflictUpdatedAt: "2026-12-31T12:00:02Z",
+      remoteCanonical: v3,
+      remoteUpdatedAt: "2026-12-31T12:00:03Z",
+    }),
+    "refresh_conflict",
+  );
+
+  // Active conflict clears if remote converges back to local content.
+  assert.equal(
+    classifyRemoteSync({
+      localCanonical: v2,
+      lastSavedCanonical: v1,
+      isQueueBusy: false,
+      hasActiveConflict: true,
+      activeConflictUpdatedAt: "2026-12-31T12:00:02Z",
+      remoteCanonical: v2,
+      remoteUpdatedAt: "2026-12-31T12:00:04Z",
+    }),
+    "clear_conflict",
+  );
+});
+
+test("decidePreExportAction blocks during conflict and flushes unsaved local edits", () => {
+  assert.equal(decidePreExportAction({ hasActiveConflict: true, isDirtyOrBusy: false }), "block_conflict");
+  assert.equal(decidePreExportAction({ hasActiveConflict: true, isDirtyOrBusy: true }), "block_conflict");
+  assert.equal(decidePreExportAction({ hasActiveConflict: false, isDirtyOrBusy: true }), "flush_local_first");
+  assert.equal(decidePreExportAction({ hasActiveConflict: false, isDirtyOrBusy: false }), "check_remote_freshness");
+});
