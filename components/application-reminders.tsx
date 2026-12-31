@@ -1,4 +1,5 @@
 "use client";
+import { CalendarDownload } from "./calendar-download";
 import { useEffect, useState } from "react";
 import { usePreferences } from "@/components/preferences";
 import { localToday, reminderTiming, type Tracker } from "@/lib/career/tracker";
@@ -26,6 +27,7 @@ export function ApplicationReminders({ trackers, applications, onOpen, busy }: {
     {visible.length === 0 && <p>{t(items.length ? "No reminders in this view." : "Add a next action and a date from an application’s tracker.")}</p>}
     <ul className="reminder-list">{(expanded ? visible : visible.slice(0, 5)).map(({ app, reminder, timing }) => <li key={app.id}>
       <div><span className={"reminder-badge reminder-" + timing}>{t(labels[timing])}</span> <time dateTime={reminder.date}>{new Date(reminder.date + "T12:00:00").toLocaleDateString(locale)}</time><strong>{reminder.action}</strong><span>{applicationLabel(app) || t("Untitled application")}</span></div>
+      {!reminder.done && <CalendarDownload id={"reminder-"+app.id} title={reminder.action+" · "+applicationLabel(app)} start={reminder.date} day/>}
       <button className="button button-outline small-button" disabled={busy} onClick={() => onOpen(app.id)}>{t("Manage reminder")}</button>
     </li>)}</ul>
     {visible.length > 5 && <button className="button button-quiet" onClick={() => setExpanded(!expanded)}>{t(expanded ? "Show less" : "Show all reminders")}</button>}

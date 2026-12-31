@@ -5,7 +5,7 @@ import { translate, type Locale } from "@/lib/i18n";
 
 export type UITheme = "classic" | "light" | "blue" | "green" | "dark";
 type PreferencesValue = { locale: Locale; theme: UITheme; t: (text: string) => string; setLocale: (value: Locale) => void; setTheme: (value: UITheme) => void };
-const Preferences = createContext<PreferencesValue>({ locale: "fr", theme: "classic", t: text => text, setLocale: () => {}, setTheme: () => {} });
+const Preferences = createContext<PreferencesValue>({ locale: "fr", theme: "green", t: text => text, setLocale: () => {}, setTheme: () => {} });
 
 export function PreferencesProvider({ children, initialLocale, initialTheme }: { children: ReactNode; initialLocale: Locale; initialTheme: UITheme }) {
   const [locale, changeLocale] = useState(initialLocale);
@@ -33,13 +33,18 @@ function Flag({ country }: { country: "fr" | "gb" }) {
   );
 }
 
+export function LanguageControls({ compact = false }: { compact?: boolean }) {
+  const { locale, setLocale, t } = usePreferences();
+  return <div className={"language-options" + (compact ? " language-compact" : "")} role="group" aria-label={t("Language")}>
+    <button type="button" lang="fr" aria-label="Français" title="Français" aria-pressed={locale === "fr"} onClick={() => setLocale("fr")}><Flag country="fr" /> {compact ? "FR" : "Français"}</button>
+    <button type="button" lang="en" aria-label="English" title="English" aria-pressed={locale === "en"} onClick={() => setLocale("en")}><Flag country="gb" /> {compact ? "EN" : "English"}</button>
+  </div>;
+}
+
 export function PreferenceControls() {
-  const { locale, theme, setLocale, setTheme, t } = usePreferences();
+  const { theme, setTheme, t } = usePreferences();
   return <div className="preference-controls">
-    <div className="language-options" role="group" aria-label={t("Language")}>
-      <button type="button" lang="fr" aria-pressed={locale === "fr"} onClick={() => setLocale("fr")}><Flag country="fr" /> Français</button>
-      <button type="button" lang="en" aria-pressed={locale === "en"} onClick={() => setLocale("en")}><Flag country="gb" /> English</button>
-    </div>
+    <LanguageControls />
     <div className="interface-theme"><span aria-hidden="true">{t("Appearance")}</span>
       <div className="theme-options" role="group" aria-label={t("Interface theme")}>
         {THEME_OPTIONS.map(({ value, name, swatch }) => swatch

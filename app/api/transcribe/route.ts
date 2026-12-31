@@ -1,6 +1,16 @@
+import { accountAccess, aiServiceAvailable } from "@/lib/account-access";
 import { createClient } from "@/lib/supabase/server";
 import { audioType, resolveTranscriptionConfig, transcribeAudio, TranscriptionError } from "@/lib/voice/transcription";
 import { billedSeconds } from "@/lib/voice/duration";
+import { paidOperation, hashInput, pointsDb, pointsEnabled, pointFailure, PointsError } from "@/lib/points/server";
+import { budgetContext } from "@/lib/ai/budget-context";
+import { generateAI } from "@/lib/ai/controller";
+import { AIError } from "@/lib/ai/engine";
+import { reserveProviderEstimate } from "@/lib/ai/budget-server";
+import {accountKind} from "@/lib/account-kind";
+import { contextualTranscriptSchema } from "@/lib/ai/schemas";
+import { routedAudio, routingEnabled, pooledVoiceLimits } from "@/lib/ai/routing-server";
+import { applyActiveGeminiKey, getRuntimeAiEnv, handleGeminiKeyFailover } from "@/lib/ai/key-failover";
 
 export const runtime = "nodejs";
 
@@ -22,17 +32,46 @@ type Supabase = Awaited<ReturnType<typeof createClient>>;
  * only known here: the browser cannot give seconds back. Until the migration
  * adding reserve_voice_seconds is applied, the previous functions are used.
  */
-async function reserveSeconds(supabase: Supabase, requested: number, dailyLimit: number): Promise<{ ok: true; release: () => Promise<void> } | { ok: false; code: string }> {
-  const reserved = await supabase.rpc("reserve_voice_seconds", { requested, daily_limit: dailyLimit });
+async function reserveSeconds(
+  supabase: Supabase,
+  requested: number,
+  dailyLimit: number,
+  requireFree = false,
+): Promise<{ ok: true; free: boolean; remainingSeconds: number; release: () => Promise<void> } | { ok: false; code: string }> {
+  const reserved = await supabase.rpc("reserve_voice_seconds", { requested, daily_limit: dailyLimit, require_free: requireFree });
   if (!reserved.error) {
-    const claim = reserved.data as { id?: unknown; key?: unknown } | null;
+    const claim = reserved.data as { id?: unknown; key?: unknown; free?: unknown; remainingSeconds?: unknown } | null;
     if (typeof claim?.id !== "number" || typeof claim.key !== "string") return { ok: false, code: "invalid_claim" };
-    return { ok: true, release: async () => { await supabase.rpc("return_voice_seconds", { claim_id: claim.id, claim_key: claim.key }); } };
+    return {
+      ok: true,
+      free: Boolean(claim.free),
+      remainingSeconds: typeof claim.remainingSeconds === "number" ? claim.remainingSeconds : 0,
+      release: async () => { await supabase.rpc("return_voice_seconds", { claim_id: claim.id, claim_key: claim.key }); },
+    };
   }
   if (!MISSING.includes(reserved.error.code ?? "")) return { ok: false, code: reserved.error.code ?? "" };
+  if (requireFree) return { ok: false, code: reserved.error.code ?? "" };
+  // Backwards compatibility when the 3-arg migration has not been applied yet.
+  const reservedTwoArg = await supabase.rpc("reserve_voice_seconds", { requested, daily_limit: dailyLimit });
+  if (!reservedTwoArg.error) {
+    const claim = reservedTwoArg.data as { id?: unknown; key?: unknown } | null;
+    if (typeof claim?.id !== "number" || typeof claim.key !== "string") return { ok: false, code: "invalid_claim" };
+    return {
+      ok: true,
+      free: false,
+      remainingSeconds: 0,
+      release: async () => { await supabase.rpc("return_voice_seconds", { claim_id: claim.id, claim_key: claim.key }); },
+    };
+  }
+  if (!MISSING.includes(reservedTwoArg.error.code ?? "")) return { ok: false, code: reservedTwoArg.error.code ?? "" };
   const legacy = await supabase.rpc("claim_voice_seconds", { requested, daily_limit: dailyLimit });
   if (legacy.error) return { ok: false, code: legacy.error.code ?? "" };
-  return { ok: true, release: async () => { await supabase.rpc("release_voice_seconds", { claim_id: legacy.data }); } };
+  return {
+    ok: true,
+    free: false,
+    remainingSeconds: 0,
+    release: async () => { await supabase.rpc("release_voice_seconds", { claim_id: legacy.data }); },
+  };
 }
 
 export async function POST(request: Request) {
@@ -45,9 +84,13 @@ export async function POST(request: Request) {
     const supabase = await createClient();
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return fail("unauthorized", "Please sign in again.", 401);
+    await accountKind(supabase); // Both registered account types may transcribe their own audio.
+    if(!await aiServiceAvailable(supabase))return fail("maintenance","AI is temporarily paused. Please try again later.",503);
+    if(await accountAccess(supabase)!=="active")return fail("access_suspended","AI access is suspended. Contact support.",403);
 
-    const config = resolveTranscriptionConfig(process.env);
-    if (!config) return fail("not_configured", "Voice entry is not configured yet.", 503);
+    const rawConfig = routingEnabled() ? pooledVoiceLimits() : resolveTranscriptionConfig(await getRuntimeAiEnv());
+    if (!rawConfig) return fail("not_configured", "Voice entry is not configured yet.", 503);
+    const config = routingEnabled() ? rawConfig : await applyActiveGeminiKey(rawConfig);
 
     const type = audioType(request.headers.get("content-type"));
     if (!type) return fail("unsupported_audio", "This recording format is not supported.", 415);
@@ -82,27 +125,74 @@ export async function POST(request: Request) {
     const billed = billedSeconds(audio, type, seconds);
     // An estimate based on file size is not safe for enforcing a duration quota.
     if (billed.measured === null) return fail("unsupported_audio", "This recording format is not supported.", 415);
-    if (billed.measured !== null && billed.measured > config.maxSeconds + 2) return fail("too_long", "The recording is too long.", 413);
+    if (billed.measured !== null && billed.measured > Math.min(config.maxSeconds, pointsEnabled() ? 300 : config.maxSeconds) + 2) return fail("too_long", "The recording is too long.", 413);
 
     // Reserve the seconds against the daily limit before calling the provider.
     if (billed.seconds > 3600) return fail("too_long", "The recording is too long.", 413);
-    const claim = await reserveSeconds(supabase, billed.seconds, config.dailySeconds);
-    if (!claim.ok) {
-      if (claim.code === "CS429") return fail("limit_reached", "You reached today’s voice entry limit. You can still type your description.", 429);
-      if (MISSING.includes(claim.code)) return fail("migration_needed", "Voice entry needs the latest database migration.", 503);
-      return fail("unavailable", "Voice entry is temporarily unavailable. Please try again.", 503);
+    const language = request.headers.get("x-language") === "en" ? "en" : "fr";
+    const payload = audio;
+    const executeTranscription = async (claim: { release: () => Promise<void> }) => {
+      try {
+        const result = routingEnabled() ? await routedAudio({audio:payload,type},billed.seconds,request.signal) : await transcribeAudio({ audio: payload, type }, config,fetch,undefined,async model=>{
+          request.signal.throwIfAborted();
+          await reserveProviderEstimate({provider:config.provider==="compatible"?new URL(config.baseUrl!).origin:config.provider,model,kind:"audio",seconds:billed.seconds});
+        },(info)=>handleGeminiKeyFailover({service:"audio",...info}));
+        if (!routingEnabled() && result.model !== config.model) console.info(`Transcription used the fallback model ${result.model}.`);
+        let text = result.text;
+        let contextFailed = false;
+        let questions: string[] = [];
+        if (pointsEnabled()) {
+          try {
+            const contextual = await generateAI({ task: "contextualize_transcript", context: JSON.stringify({ transcript: result.text }), language }, { userId: data.user.id });
+            const corrected = contextualTranscriptSchema.parse(JSON.parse(contextual.text));
+            text = corrected.text;
+            questions = corrected.uncertainties.map(item=>item.question);
+          } catch { contextFailed = true; }
+        }
+        return { text, originalText: result.text, contextualized: pointsEnabled(), contextFailed, questions };
+      } catch (error) {
+        // Nothing was transcribed: the seconds are given back.
+        await claim.release();
+        throw error;
+      }
+    };
+
+    const rawPrice = request.headers.get("x-points-price");
+    if (pointsEnabled() && rawPrice === null) {
+      throw new PointsError("points_confirmation_required", 400);
     }
-    try {
-      const result = await transcribeAudio({ audio, type }, config);
-      if (result.model !== config.model) console.info(`Transcription used the fallback model ${result.model}.`);
-      return json({ data: { text: result.text } });
-    } catch (error) {
-      // Nothing was transcribed: the seconds are given back.
-      await claim.release();
-      throw error;
+    if (pointsEnabled() && rawPrice === "0") {
+      const claim = await reserveSeconds(supabase, billed.seconds, config.dailySeconds, true);
+      if (!claim.ok) {
+        if (claim.code === "CS402" || MISSING.includes(claim.code)) {
+          throw new PointsError("points_price_changed", 409);
+        }
+        throw new PointsError(claim.code === "CS429" ? "points_voice_limit" : "points_unavailable", claim.code === "CS429" ? 429 : 503);
+      }
+      const output = await budgetContext.run({ userId: data.user.id }, () => executeTranscription(claim));
+      return json({ data: { ...output, freeMinutesUsed: true, remainingFreeSeconds: claim.remainingSeconds } });
     }
+
+    if (pointsEnabled() && rawPrice !== null && rawPrice !== "0") {
+      // Never charge points if the user actually has free voice minutes remaining.
+      const summary = await pointsDb().rpc("voice_free_summary", { p_user: data.user.id });
+      const remainingFree = !summary.error && summary.data ? Number((summary.data as { remainingSeconds?: unknown }).remainingSeconds ?? 0) : 0;
+      if (remainingFree > 0) {
+        throw new PointsError("points_price_changed", 409);
+      }
+    }
+
+    const output = await paidOperation({ userId: data.user.id, request, action: "transcribe", inputHash: hashInput(Buffer.concat([Buffer.from(language),payload])), run: async () => {
+      const claim = await reserveSeconds(supabase, billed.seconds, config.dailySeconds, false);
+      if (!claim.ok) {
+        throw new PointsError(claim.code === "CS429" ? "points_voice_limit" : "points_unavailable", claim.code === "CS429" ? 429 : 503);
+      }
+      return executeTranscription(claim);
+    }});
+    return json({ data: output });
   } catch (error) {
-    if (error instanceof TranscriptionError) {
+    if (error instanceof PointsError) return pointFailure(error);
+    if (error instanceof TranscriptionError || error instanceof AIError) {
       // The provider's own reason, for the site owner. Never the audio or the key.
       if (error.log) console.error("Transcription failed: " + error.log);
       return json({ error: { code: error.code, message: error.message, detail: error.detail || undefined } }, error.status);

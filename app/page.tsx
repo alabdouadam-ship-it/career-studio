@@ -1,15 +1,20 @@
+import { loadSecondaryData } from "@/app/actions/workspace-secondary";
 import { loadCleanupDismissals } from "@/app/actions/cleanup";
 import { loadTrackers } from "@/app/actions/tracker";
 import { describeVoice } from "@/lib/voice/transcription";
+import { routingEnabled, routingVoiceDescription } from "@/lib/ai/routing-server";
+import { VOICE_DISABLED } from "@/lib/voice/settings";
 import { randomUUID } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { emptyApplication } from "@/lib/career/applications";
 import CareerWorkspace from "@/components/career-workspace";
 import { accountFromClaims } from "@/lib/account";
-import { loadApplications, loadCareerData, loadCvImports, loadHistory, SessionRejectedError } from "@/lib/career/server";
+import { loadApplications, loadCareerData, SessionRejectedError } from "@/lib/career/server";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
+import { accountAccess } from "@/lib/account-access";
+import {accountKind} from "@/lib/account-kind";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +23,8 @@ export default async function Home() {
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
   if (error || !data?.claims?.sub) redirect("/login");
+  if (await accountAccess(supabase) === "account") redirect("/account-suspended");
+  if(await accountKind(supabase)==="recruiter")redirect("/recruiter");
   // Name, email, and picture come from the verified session token (Google via Supabase).
   const account = accountFromClaims(data.claims);
   // Career data lives in Supabase; a new account's profile starts with the Google name and email.
@@ -26,9 +33,9 @@ export default async function Home() {
     loaded = await Promise.all([
       loadCareerData(supabase, data.claims.sub, { name: account.fullName, email: account.email }),
       loadApplications(supabase, data.claims.sub),
-      loadHistory(supabase, data.claims.sub),
-      loadCvImports(supabase, data.claims.sub),
-      loadTrackers(),
+      loadSecondaryData("history"),
+      loadSecondaryData("imports"),
+      loadTrackers().catch(() => ({ok:false as const,error:"Application tracking data could not be read."})),
       loadCleanupDismissals(),
     ]);
   } catch (loadError) {
@@ -43,16 +50,18 @@ export default async function Home() {
     <CareerWorkspace
       key={data.claims.sub}
       account={account}
+      isAdmin={data.claims.app_metadata?.role === "admin"}
       initialData={career}
       initialApplications={applications.summaries}
-      initialHistory={history}
-      initialImports={imports}
+      initialHistory={history.ok && history.kind === "history" ? history.items : []}
+      initialImports={imports.ok && imports.kind === "imports" ? imports.items : []}
+      secondaryFailures={[...(!history.ok ? ["history" as const] : []), ...(!imports.ok ? ["imports" as const] : [])]}
       initialTracking={tracking}
       initialCleanup={cleanup}
       // Interrupted work is kept per account in the browser.
       ownerId={data.claims.sub}
       // Whether voice entry is available and which provider receives the audio (no secrets).
-      voice={describeVoice(process.env)}
+      voice={routingEnabled() ? await routingVoiceDescription().catch(()=>VOICE_DISABLED) : describeVoice(process.env)}
       // Without saved applications, a new one starts; it is stored once it has content.
       initialApplication={applications.latest ?? emptyApplication(randomUUID(), locale)}
     />

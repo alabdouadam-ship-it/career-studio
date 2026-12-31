@@ -1,0 +1,346 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from "./ui/dialog";
+import { CheckCircle2, Coins, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { usePreferences } from "@/components/preferences";
+import { actionLabel, effectiveActionPrice, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
+import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
+
+let walletRequest: Promise<Wallet> | null = null;
+function fetchWallet() {
+  walletRequest ??= fetch("/api/points", {cache:"no-store"}).then(async response => {if(!response.ok)throw new Error();return await response.json() as Wallet;}).finally(()=>{walletRequest=null;});
+  return walletRequest;
+}
+
+const POINTS_SYNC_CHANNEL = "career-points-sync";
+const POINTS_SYNC_STORAGE_KEY = "career-points-sync-ts";
+
+function broadcastPointsUpdated() {
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const ch = new BroadcastChannel(POINTS_SYNC_CHANNEL);
+      ch.postMessage("updated");
+      ch.close();
+    }
+  } catch { /* ignore */ }
+  try {
+    localStorage.setItem(POINTS_SYNC_STORAGE_KEY, String(Date.now()));
+  } catch { /* ignore */ }
+}
+
+function useWallet() {
+  const [data, setData] = useState<Wallet | null>(null);
+  const [error, setError] = useState(false);
+  const refresh = useCallback(async () => {
+    try {
+      setData(await fetchWallet()); setError(false);
+    } catch { setError(true); }
+  }, []);
+  useEffect(() => {
+    let mounted = true;
+    void fetchWallet().then(value=>{if(mounted){setData(value);setError(false);}},()=>{if(mounted)setError(true);});
+    const onLocalUpdate = () => {
+      void refresh();
+      broadcastPointsUpdated();
+    };
+    const onFocus = () => void refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === POINTS_SYNC_STORAGE_KEY) void refresh();
+    };
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        channel = new BroadcastChannel(POINTS_SYNC_CHANNEL);
+        channel.onmessage = () => void refresh();
+      }
+    } catch { channel = null; }
+    window.addEventListener("points-updated", onLocalUpdate);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      mounted = false;
+      window.removeEventListener("points-updated", onLocalUpdate);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("storage", onStorage);
+      channel?.close();
+    };
+  }, [refresh]);
+  return { data, error, refresh };
+}
+
+export function PointCost({ action }: { action: PointAction | PointAction[] }) {
+  const { data, error } = useWallet();
+  const { locale } = usePreferences();
+  if (error || !data) return <span className="point-cost point-cost-pending" role="status">{locale === "fr" ? error ? "Tarif indisponible" : "Chargement du tarif…" : error ? "Price unavailable" : "Loading price…"}</span>;
+  if (!data.enabled) return <span className="point-cost">{locale === "fr" ? "Sans débit de points" : "No points charged"}</span>;
+  const actions = Array.isArray(action) ? action : [action];
+  const total = actions.reduce((sum, item) => sum + effectiveActionPrice(item, data), 0);
+  if (!Number.isSafeInteger(total) || total < 0) return <span className="point-cost">{locale === "fr" ? "Tarif indisponible" : "Price unavailable"}</span>;
+  if (total === 0 && actions.length === 1 && actions[0] === "transcribe" && (data.voiceFree?.remainingSeconds ?? 0) > 0) {
+    const mins = formatVoiceMinutes(data.voiceFree!.remainingSeconds, locale);
+    return <span className="point-cost">{locale === "fr" ? `Gratuit · ${mins}` : `Free · ${mins}`}</span>;
+  }
+  return <span className="point-cost">{total} points</span>;
+}
+
+export function PointsBadge({onOpen,active=false}:{onOpen?:()=>void;active?:boolean}={}) {
+  const { data } = useWallet();
+  const { locale } = usePreferences();
+  if (!data) return null;
+  return <a href="/points" aria-current={active?"page":undefined} onClick={onOpen?event=>{if(event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey){event.preventDefault();onOpen();}}:undefined} className="button button-outline small-button points-badge" aria-label={`${locale === "fr" ? "Mes points" : "My points"}: ${data.balance}`}><Coins size={16} aria-hidden="true" /><span>{data.balance} points</span></a>;
+}
+
+export function VoicePointPrice({ experience }: { experience: boolean }) {
+  const { data, error, refresh } = useWallet();
+  const { locale } = usePreferences();
+  if (error || !data) return <p className="points-notice" role="status">{locale === "fr" ? error ? "Tarif de transcription indisponible. Aucun appel ne sera lancé sans vérification du tarif." : "Chargement du tarif de transcription…" : error ? "Transcription price unavailable. Pricing must be checked before starting." : "Loading transcription price…"}{error && <button type="button" className="text-button" onClick={()=>void refresh()}>{locale === "fr" ? "Réessayer" : "Retry"}</button>}</p>;
+  if (!data.enabled) return <p className="points-notice">{locale === "fr" ? "Aucun point débité actuellement." : "No points currently charged."}</p>;
+  const voice = data.prices.transcribe, text = data.prices.structure_experience;
+  const freeRem = data.voiceFree?.remainingSeconds ?? 0;
+  const freeTot = data.voiceFree?.totalSeconds ?? 0;
+  if (freeRem > 0) {
+    const remLabel = formatVoiceMinutes(freeRem, locale);
+    const totLabel = formatVoiceMinutes(freeTot, locale);
+    return <p className="points-notice">{locale === "fr"
+      ? experience
+        ? `Minutes audio offertes : ${remLabel} restantes sur ${totLabel} (0 point pour transcrire et contextualiser, puis ${text} points pour structurer l’expérience). Après épuisement : ${voice} points par audio (5 min max). +1 min offerte par tranche de 10 points achetés.`
+        : `Minutes audio offertes : ${remLabel} restantes sur ${totLabel} (0 point pour cet audio, jusqu’à 5 min). Après épuisement : ${voice} points par audio. +1 min offerte par tranche de 10 points achetés.`
+      : experience
+        ? `Free voice minutes: ${remLabel} left of ${totLabel} (0 points to transcribe and contextualize, then ${text} points to structure the experience). After exhaustion: ${voice} points per audio (up to 5 min). +1 free minute per 10 purchased points.`
+        : `Free voice minutes: ${remLabel} left of ${totLabel} (0 points for this audio, up to 5 min). After exhaustion: ${voice} points per audio. +1 free minute per 10 purchased points.`}</p>;
+  }
+  return <p className="points-notice">{locale === "fr"
+    ? experience ? `Minutes audio offertes épuisées — une expérience avec audio : ${voice + text} points (${voice} pour transcrire et contextualiser, puis ${text} pour préparer l’expérience). Texte saisi : ${text} points. 5 min max par audio. +1 min offerte par tranche de 10 points achetés.` : `Minutes audio offertes épuisées — transcription et contextualisation : ${voice} points par audio, jusqu’à 5 minutes. +1 min offerte par tranche de 10 points achetés.`
+    : experience ? `Free voice minutes used — an experience with audio: ${voice + text} points (${voice} to transcribe and contextualize, then ${text} to prepare the experience). Typed text: ${text} points. Up to 5 min per audio. +1 free minute per 10 purchased points.` : `Free voice minutes used — transcription and contextualization: ${voice} points per audio, up to 5 minutes. +1 free minute per 10 purchased points.`}</p>;
+}
+
+export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:string}) {
+  const { data, error, refresh } = useWallet();
+  const { locale } = usePreferences();
+  const fr = locale === "fr";
+  const [more, setMore] = useState<Wallet["history"]>([]);
+  const [hasMore, setHasMore] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [buyingPackId, setBuyingPackId] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [celebration, setCelebration] = useState<{ points?: number; voiceMins?: number; expiresAt?: string | null } | null>(null);
+  const [celebrationLeaving, setCelebrationLeaving] = useState(false);
+  const [recovered, setRecovered] = useState("");
+  const [resultSummary,setResultSummary]=useState("");
+  const [resultOpen,setResultOpen]=useState(false),[resultBusy,setResultBusy]=useState(false),[resultError,setResultError]=useState(false);
+  const resultSequence=useRef(0),resultTrigger=useRef<HTMLButtonElement|null>(null);
+  const date = (value: string) => new Date(value).toLocaleString(locale === "fr" ? "fr-FR" : "en-GB");
+
+  useEffect(() => {
+    if (!celebration) return;
+    const fadeTimer = window.setTimeout(() => setCelebrationLeaving(true), 19_600);
+    const hideTimer = window.setTimeout(() => {
+      setCelebrationLeaving(false);
+      setCelebration(null);
+    }, 20_000);
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(hideTimer);
+    };
+  }, [celebration]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const checkout = params.get("checkout");
+    const sessionId = params.get("session_id");
+    if (!checkout) return;
+
+    const cleanUrl = () => {
+      params.delete("checkout");
+      params.delete("session_id");
+      const next = params.toString();
+      window.history.replaceState({}, "", `${window.location.pathname}${next ? `?${next}` : ""}`);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (checkout === "cancelled") {
+        setNotice(fr ? "Paiement annulé. Aucun montant n’a été débité." : "Payment cancelled. Nothing was charged.");
+        cleanUrl();
+        return;
+      }
+
+      if (checkout === "success" && sessionId) {
+        setNotice(fr ? "Confirmation de votre paiement en cours…" : "Confirming your payment…");
+        void fetch("/api/stripe/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId }),
+        })
+          .then(async (r) => {
+            if (!r.ok) throw new Error();
+            const res = (await r.json()) as { fulfilled?: boolean; points?: number; expiresAt?: string | null };
+            await refresh();
+            window.dispatchEvent(new Event("points-updated"));
+            setNotice("");
+            setCelebrationLeaving(false);
+            if (res.fulfilled && res.points) {
+              setCelebration({
+                points: res.points,
+                voiceMins: packFreeVoiceMinutes(res.points),
+                expiresAt: res.expiresAt ?? null,
+              });
+            } else {
+              setCelebration({ expiresAt: res.expiresAt ?? null });
+            }
+          })
+          .catch(() => {
+            setNotice(
+              fr
+                ? "Paiement reçu. Si votre solde ne s’est pas encore mis à jour, cliquez sur Actualiser dans quelques secondes."
+                : "Payment received. If your balance has not updated yet, click Refresh in a few seconds.",
+            );
+          })
+          .finally(cleanUrl);
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [fr, refresh]);
+
+  async function startCheckout(packId: string) {
+    setBuyingPackId(packId);
+    setNotice("");
+    try {
+      const r = await fetch("/api/stripe/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ packId, locale: fr ? "fr" : "en" }),
+      });
+      if (!r.ok) throw new Error();
+      const json = (await r.json()) as { url?: string };
+      if (!json.url) throw new Error();
+      window.location.assign(json.url);
+    } catch {
+      setNotice(fr ? "Impossible d’ouvrir la page de paiement Stripe. Réessayez." : "Could not start Stripe checkout. Please retry.");
+      setBuyingPackId(null);
+    }
+  }
+  async function loadMore() {
+    if (!data) return;
+    setBusy(true);
+    try {
+      const last = more.at(-1)?.id ?? data.history.at(-1)?.id;
+      const response = await fetch(`/api/points?before=${last}`);
+      if (!response.ok) throw new Error();
+      const next = await response.json() as Wallet;
+      setMore(current => [...current,...next.history]); setHasMore(next.history.length === 50);
+    } catch { setNotice(fr ? "Impossible de charger la suite." : "Could not load more history."); }
+    finally { setBusy(false); }
+  }
+  async function recover(id: string, trigger: HTMLButtonElement) {
+    const sequence=++resultSequence.current;resultTrigger.current=trigger;setResultOpen(true);setResultBusy(true);setResultError(false);setRecovered("");setResultSummary("");
+    try {
+      const response = await fetch(`/api/points/result?id=${id}`);
+      if (!response.ok) throw new Error();
+      const operation = await response.json();
+      if (!operation.result) throw new Error();
+      if(sequence===resultSequence.current){setRecovered(operation.result.text ?? JSON.stringify(operation.result,null,2));const result=operation.result;setResultSummary([result.title,result.summary,result.recommendation].filter(v=>typeof v==="string"&&v.trim()).join("\n\n"));}
+    } catch { if(sequence===resultSequence.current)setResultError(true); } finally {if(sequence===resultSequence.current)setResultBusy(false); }
+  }
+  return <section className="points-page">
+    <h1>{fr ? "Mes points" : "My points"}</h1>
+    {celebration && (
+      <section className={`purchase-celebration${celebrationLeaving ? " is-leaving" : ""}`} role="status" aria-live="polite">
+        <div className="purchase-celebration-confetti" aria-hidden="true">
+          <span>🎉</span><span>✨</span><span>🚀</span><span>💎</span><span>⭐</span><span>🎊</span><span>✨</span>
+        </div>
+        <div className="purchase-celebration-inner">
+          <span className="purchase-celebration-icon" aria-hidden="true">🎉</span>
+          <div className="purchase-celebration-body">
+            <h2 className="purchase-celebration-title">
+              {fr ? "Félicitations ! Votre recharge est prête !" : "Awesome! Your top-up is ready!"}
+            </h2>
+            {celebration.points ? (
+              <div className="purchase-celebration-pills">
+                <span className="purchase-celebration-pill">⚡ +{celebration.points} {fr ? "points IA" : "AI points"}</span>
+                {celebration.voiceMins ? (
+                  <span className="purchase-celebration-pill">🎙️ +{celebration.voiceMins} {fr ? "min audio offertes" : "free voice min"}</span>
+                ) : null}
+              </div>
+            ) : null}
+            <p className="purchase-celebration-sub">
+              {fr
+                ? "✨ Vos crédits sont actifs dès maintenant — prêt à décrocher votre prochain poste ! 🚀"
+                : "✨ Your credits are active right now — ready to land your next role! 🚀"}
+            </p>
+          </div>
+          <button
+            type="button"
+            className="button button-quiet small-button"
+            onClick={() => setCelebration(null)}
+            aria-label={fr ? "Fermer" : "Close"}
+          >
+            ✕
+          </button>
+        </div>
+        {celebration.expiresAt && Number.isFinite(Date.parse(celebration.expiresAt)) && (
+          <p className="purchase-celebration-meta">
+            {fr
+              ? `Valable jusqu’au ${new Date(celebration.expiresAt).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })}`
+              : `Valid until ${new Date(celebration.expiresAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`}
+          </p>
+        )}
+      </section>
+    )}
+    {error && <p role="alert">{fr ? "Le portefeuille est temporairement indisponible." : "The wallet is temporarily unavailable."} <button onClick={() => void refresh()}>{fr ? "Réessayer" : "Retry"}</button></p>}
+    {!data && !error && <p role="status">{fr ? "Chargement…" : "Loading…"}</p>}
+    {notice && <p role="status">{notice}</p>}
+    {data && <>
+      {!data.enabled && <p className="points-notice">{fr ? "Le système de points est en préparation. Aucun point n’est débité actuellement." : "Points are being prepared. No points are currently charged."}</p>}
+      {!data.welcomeSeen && (() => {
+        const welcomeAward = data.welcomePoints > 0 ? data.welcomePoints : data.balance > 0 ? data.balance : data.policy.welcome;
+        return <section className="panel points-welcome"><h2>{fr ? "Bienvenue !" : "Welcome!"}</h2><p>{fr ? `Bienvenue : ${welcomeAward} points + 30 minutes d’audio offerts pour construire votre profil. Consultez les tarifs ci-dessous avant d’utiliser l’IA.` : `${welcomeAward} welcome points + 30 free voice minutes are yours to build your profile. Check the prices below before using AI.`}</p><button className="button button-primary" onClick={async () => { const result = await fetch("/api/points",{method:"POST"}); if(result.ok) await refresh(); }}>{fr ? "J’ai compris" : "Got it"}</button></section>;
+      })()}
+      <section className="panel points-summary"><div><h2>{data.balance} points</h2><p>{fr ? "Disponibles" : "Available"}{data.reserved>0 && ` · ${data.reserved} ${fr ? "réservés pour des opérations en cours" : "reserved for ongoing operations"}`}</p>{data.voiceFree && <div style={{marginTop:10}}><p style={{margin:0}}><strong>{fr ? "Minutes audio offertes" : "Included voice minutes"} : {formatVoiceMinutes(data.voiceFree.remainingSeconds, locale)} / {formatVoiceMinutes(data.voiceFree.totalSeconds, locale)}</strong></p><progress max={Math.max(1, data.voiceFree.totalSeconds)} value={data.voiceFree.remainingSeconds} style={{width:"100%",maxWidth:280,height:8}} aria-label={fr ? "Minutes audio offertes restantes" : "Remaining free voice minutes"} /><small style={{display:"block",color:"var(--muted-foreground)"}}>{fr ? "30 min de bienvenue + 1 min offerte par tranche de 10 points achetés." : "30 welcome min + 1 free minute per 10 purchased points."}</small></div>}</div><button className="button button-outline" onClick={() => { setMore([]);setHasMore(true);void refresh(); }}><RefreshCw size={16}/>{fr ? "Actualiser" : "Refresh"}</button></section>
+      <section id="packs">
+        {(() => {
+          const packValidityDays = data.policy.purchased_validity_days ?? 365;
+          const fullCycleCost =
+            (data.prices.analyze_job ?? 10) +
+            (data.prices.rewrite_cv ?? 10) +
+            (data.prices.generate_letter ?? 10) +
+            (data.prices.prepare_interview ?? 10);
+          return <>
+            <h2>{fr ? (data.enabled && data.balance === 0 ? "Recharger mes points — votre solde est épuisé" : "Packs de points disponibles") : (data.enabled && data.balance === 0 ? "Top up your points — your balance is empty" : "Available point packs")}</h2>
+            <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours et inclut 1 minute d’audio offerte par tranche de 10 points achetés.` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days and includes 1 free voice minute per 10 purchased points.`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours et inclut 1 minute d’audio offerte par tranche de 10 points achetés. Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days and includes 1 free voice minute per 10 purchased points. Payments are temporarily unavailable.`)}</p>
+            <div className="points-packs" style={{ marginTop: 14 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const promoLabel = packPromoLabel(pack, locale); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); const estimate = packValueSummary(pack.points, locale, fullCycleCost); return <article className={`panel points-pack-card ${isFeatured ? "is-featured" : ""}`} key={pack.id}><div className="points-pack-head"><h3>{packDisplayName(pack, locale)}</h3>{(isFeatured || pricing.hasPromo) && <div className="points-pack-badges">{isFeatured && <span className="points-pack-featured-badge">{fr ? "Recommandé" : "Recommended"}</span>}{pricing.hasPromo && <span className="points-pack-promo-badge">-{pricing.discountPercent}%{promoLabel ? ` · ${promoLabel}` : ""}</span>}</div>}</div><p className="points-pack-points">{pack.points} points</p>{estimate && <p className="points-pack-estimate">{estimate}</p>}<div className="points-pack-price-row"><strong className="points-pack-price">{formatUsdCents(pricing.finalCents, locale)}</strong>{pricing.hasPromo && <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>}</div><p className="points-pack-voice">{fr ? `+${packFreeVoiceMinutes(pack.points)} min audio offertes` : `+${packFreeVoiceMinutes(pack.points)} free voice min`}</p>{data.paymentsEnabled ? <button type="button" className="button button-primary points-pack-cta" disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
+            <div className="points-free-callout">
+              <div className="points-free-callout-body">
+                <span className="points-free-callout-icon" aria-hidden="true">
+                  <CheckCircle2 size={18} />
+                </span>
+                <p>
+                  <strong>{fr ? "Toujours gratuit : " : "Always free: "}</strong>
+                  {fr
+                    ? "vous pouvez consulter vos données, modifier vos documents manuellement, les exporter et les partager sans utiliser de points."
+                    : "you can view your data, edit your documents manually, export and share them without spending points."}
+                </p>
+              </div>
+              {!data.paymentsEnabled && <Link href="/support?purpose=points" className="button button-outline small-button">{fr ? "Contacter l’assistance" : "Contact support"}</Link>}
+            </div>
+          </>;
+        })()}
+      </section>
+      <section className="panel"><h2>{fr ? "Validité de mes points" : "Point expiry"}</h2><p>{fr ? "Les points qui expirent en premier sont utilisés en premier. Un nouvel achat ne prolonge pas les anciens lots." : "Points expiring first are spent first. A new purchase does not extend existing lots."}</p>{data.lots.length === 0 ? <p>{fr ? "Aucun lot disponible." : "No available lots."}</p> : <ul className="points-lots">{data.lots.map(lot => <li key={lot.id}><strong>{lot.remaining} points</strong><span>{fr ? "Expiration" : "Expires"} : {date(lot.expires_at)}</span></li>)}</ul>}</section>
+      <section className="panel"><h2>{fr ? "Tarifs des fonctionnalités" : "Feature prices"}</h2><ul className="points-lots">{Object.entries(data.prices).map(([action,price]) => <li key={action}><span>{actionLabel(action,locale)}</span><strong>{action === "transcribe" ? (fr ? `30 min offertes puis ${price} points` : `30 min free, then ${price} points`) : price === 0 ? (fr ? "Gratuit" : "Free") : `${price} points`}</strong></li>)}</ul><p>{fr ? `Transcription vocale : 30 minutes offertes à l’inscription (+1 min offerte par tranche de 10 points achetés), puis ${data.prices.transcribe} points par audio. CV et lettre : ${data.prices.rewrite_cv + data.prices.generate_letter} points. Modification manuelle, export et partage gratuits.` : `Voice transcription: 30 free minutes on sign-up (+1 free minute per 10 purchased points), then ${data.prices.transcribe} points per audio. CV and letter: ${data.prices.rewrite_cv + data.prices.generate_letter} points. Manual editing, export and sharing are free.`}</p></section>
+      <section className="panel"><h2>{fr ? "Historique" : "History"}</h2><p>{fr ? "Les expirations restent visibles. Une réservation libérée n’est pas une consommation." : "Expirations remain visible. A released reservation is not a charge."}</p><ul className="points-history">{[...data.history,...more].filter((row,index,rows) => rows.findIndex(r=>r.id===row.id)===index).map(row => { const purchasePack = row.description.startsWith("purchase:") ? (data.packs ?? []).find(p => p.id === row.description.slice("purchase:".length)) : undefined; const rowTitle = row.description === "welcome" ? (fr ? "Points de bienvenue" : "Welcome points") : row.description === "expiration" ? (fr ? "Points expirés" : "Expired points") : row.description.startsWith("purchase:") ? (fr ? (purchasePack ? `Achat de pack — ${packDisplayName(purchasePack, locale)}` : "Achat de pack de points") : (purchasePack ? `Pack purchase — ${packDisplayName(purchasePack, locale)}` : "Point pack purchase")) : actionLabel(row.description, locale); return <li key={row.id}><div><strong>{rowTitle}</strong><small>{date(row.created_at)} · {row.kind === "released" ? fr ? "Réservation libérée" : "Reservation released" : row.kind === "refund" ? fr ? "Remboursement" : "Refund" : row.kind === "grant" ? fr ? "Attribution" : "Grant" : row.kind === "expiration" ? fr ? "Expiration" : "Expiry" : fr ? "Consommation" : "Consumption"}</small></div><strong>{row.amount>0?"+":""}{row.amount}</strong>{row.kind === "consumption" && row.operation_id && <button className="button button-outline small-button" onClick={event => void recover(row.operation_id!,event.currentTarget)}>{fr ? "Voir le résultat" : "View result"}</button>}</li>; })}</ul>{data.history.length===50 && hasMore && <button className="button button-outline" disabled={busy} onClick={() => void loadMore()}>{fr ? "Afficher la suite" : "Load more"}</button>}</section>
+      {resultOpen && <Dialog open onOpenChange={open=>{if(!open){resultSequence.current++;setResultOpen(false);}}}><DialogContent scrollable className="profile-share-dialog" closeLabel={fr?"Fermer":"Close"} onCloseAutoFocus={event=>{event.preventDefault();resultTrigger.current?.focus();}}><DialogHeader><DialogTitle>{fr?"Résultat conservé":"Saved result"}</DialogTitle><DialogDescription>{fr?"Copie du résultat de l’opération sélectionnée. Les données structurées restent disponibles en texte brut.":"Saved copy of the selected operation. Structured data remains available as raw text."}</DialogDescription></DialogHeader>{resultBusy&&<p role="status">{fr?"Chargement…":"Loading…"}</p>}{resultError&&<p role="alert">{fr?"Résultat indisponible. Fermez puis réessayez depuis cette opération.":"Result unavailable. Close and retry from this operation."}</p>}{recovered&&<>{resultSummary&&<p style={{whiteSpace:"pre-wrap"}}>{resultSummary}</p>}<details open={!resultSummary}><summary>{fr?"Résultat complet à copier":"Full result to copy"}</summary><textarea readOnly value={recovered} rows={10} aria-label={fr ? "Résultat conservé à copier" : "Saved result to copy"}/></details><a className="button button-outline" download="resultat-ia.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(recovered)}`}>{fr ? "Télécharger le texte" : "Download text"}</a></>}<button className="button button-quiet" onClick={()=>{resultSequence.current++;setResultOpen(false);}}>{fr ? "Fermer" : "Close"}</button></DialogContent></Dialog>}
+    </>}
+  </section>;
+}
+
+export function PointsAvailabilityNotice() {
+ const {error,refresh}=useWallet();const {locale}=usePreferences();const [retrying,setRetrying]=useState(false);
+ if(!error)return null;
+ return <div className="workspace-recovery-notice" role="status"><p>{locale==="fr"?"Les tarifs IA sont indisponibles. Le tarif doit être vérifié avant toute utilisation payante.":"AI prices are unavailable. Pricing must be checked before a paid request."}</p><button type="button" className="button button-outline" disabled={retrying} onClick={async()=>{setRetrying(true);await refresh();window.dispatchEvent(new Event("points-updated"));setRetrying(false);}}>{locale==="fr"?(retrying?"Rechargement…":"Réessayer les tarifs"):(retrying?"Reloading…":"Retry prices")}</button></div>;
+}

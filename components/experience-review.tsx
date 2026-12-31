@@ -7,10 +7,14 @@ import { usePreferences } from "@/components/preferences";
 import { requestAI } from "@/lib/ai/client";
 import { experienceReviewSchema, type ExperienceReview } from "@/lib/ai/schemas";
 import type { Experience } from "@/lib/career/types";
+import { PointCost } from "@/components/points-wallet";
+import { VoiceTextarea } from "@/components/voice-textarea";
+import type { VoiceSettings } from "@/lib/voice/settings";
 
 const labels = { well_detailed: "Well detailed", needs_detail: "Needs clarification", too_general: "Too general" };
 
-export function ExperienceReviewDialog({ item, onClose, onApply }: {
+export function ExperienceReviewDialog({ item, onClose, onApply, voice, ownerId }: {
+  voice: VoiceSettings; ownerId?: string;
   item: Experience; onClose: () => void; onApply: (description: string) => string | null;
 }) {
   const { t, locale } = usePreferences();
@@ -19,7 +23,7 @@ export function ExperienceReviewDialog({ item, onClose, onApply }: {
   const [draft, setDraft] = useState(item.description);
   const [clarifications, setClarifications] = useState("");
   const [reviewedClarifications, setReviewedClarifications] = useState("");
-  const [busy, setBusy] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const controller = useRef<AbortController | null>(null);
   const analyze = useCallback(async (description: string, answers: string) => {
@@ -40,9 +44,8 @@ export function ExperienceReviewDialog({ item, onClose, onApply }: {
     } finally { if (!active.signal.aborted) setBusy(false); }
   }, [role, company, location, startDate, endDate, current, skills, notes, locale]);
   useEffect(() => {
-    const timer = window.setTimeout(() => void analyze(item.description, ""), 0);
-    return () => { window.clearTimeout(timer); controller.current?.abort(); };
-  }, [analyze, item.description]);
+    return () => { controller.current?.abort(); };
+  }, []);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (draft !== item.description || clarifications.trim()) event.preventDefault(); };
     window.addEventListener("beforeunload", warn);
@@ -56,6 +59,7 @@ export function ExperienceReviewDialog({ item, onClose, onApply }: {
     <DialogContent className="experience-review-dialog" closeLabel={t("Close")}>
       <DialogHeader><DialogTitle>{t("Review with AI")} · {item.role || t("Untitled role")}</DialogTitle><DialogDescription>{t("Review the wording, not the value of your career. Your experience changes only when you apply the proposal.")}</DialogDescription></DialogHeader>
       <p role="status" aria-atomic="true">{busy ? t("Reviewing the experience…") : ""}</p>
+      {!review && !busy && !error && <button className="button button-primary" onClick={() => void analyze(item.description, "")}>{t("Review with AI")}<PointCost action="review_experience" /></button>}
       {error && <div className="inline-error" role="alert">{t(error)} <button className="button button-outline small-button" disabled={busy} onClick={() => void analyze(draft, clarifications)}>{t("Retry")}</button></div>}
       {review && <>
         <AiConfirmationNotice points={review.questions} />
@@ -73,12 +77,12 @@ export function ExperienceReviewDialog({ item, onClose, onApply }: {
         </div>
         <div className="experience-review-compare">
           <section><h3>{t("Current description")}</h3><p className="voice-original">{item.description || t("Not mentioned")}</p></section>
-          <label className="form-field"><span className="field-label">{t("Editable proposal")}</span><textarea disabled={busy} rows={10} maxLength={6000} value={draft} onChange={(event) => setDraft(event.target.value)} /></label>
+          <VoiceTextarea label={t("Editable proposal")} disabled={busy} rows={10} maxLength={6000} value={draft} onChange={setDraft} settings={voice} recoveryOwner={ownerId}/>
         </div>
         {draft === item.description && <p>{t("The proposed description matches your current text. You can keep it as it is.")}</p>}
         <details className="review-clarifications"><summary>{t("Add details to improve the proposal (optional)")}</summary>
-          <label className="form-field"><span className="field-label">{t("Your clarifications")}</span><textarea disabled={busy} rows={4} maxLength={4000} value={clarifications} onChange={(event) => setClarifications(event.target.value)} /></label>
-          <button className="button button-outline" disabled={busy || !clarifications.trim()} onClick={() => void analyze(draft, clarifications)}>{t("Update the proposal")}</button>
+          <VoiceTextarea label={t("Your clarifications")} disabled={busy} rows={4} maxLength={4000} value={clarifications} onChange={setClarifications} settings={voice} recoveryOwner={ownerId}/>
+          <button className="button button-outline" disabled={busy || !clarifications.trim()} onClick={() => void analyze(draft, clarifications)}>{t("Update the proposal")}<PointCost action="review_experience" /></button>
         </details>
       </>}
       {clarifications.trim() !== reviewedClarifications.trim() && <p role="status">{t("Update the proposal to include your latest clarifications.")}</p>}

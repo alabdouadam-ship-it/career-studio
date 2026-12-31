@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createClient as publicClient } from "@supabase/supabase-js";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import { bookingDetails, bookingInput, bookingMove, calendarError, calendarSchema, entryInput, guestSchema, invitationInput, recordIdentity, quotaUsage, type CalendarData, type GuestData } from "@/lib/calendar/types";
+import { notifyCalendarBooking } from "@/lib/email-notifications";
 import { z } from "zod";
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string };
@@ -13,7 +14,8 @@ function failure(error: unknown, operation: "read" | "write" = "write"): string 
   console.error("[calendar]", operation, /^[A-Za-z0-9_]{1,40}$/.test(code) ? code : "UNKNOWN");
   return calendarError(operation === "write" && value.code === "23514" ? "INVALID_INPUT" : value.message ?? "", operation);
 }
-const inputs = { save_entry: entryInput, delete_entry: recordIdentity, save_invitation: invitationInput, rotate: recordIdentity, book: bookingInput, move: bookingMove, approve: recordIdentity, cancel: recordIdentity, decline: recordIdentity, complete: recordIdentity };
+const seriesInput = z.object({entries:z.array(entryInput.refine(v=>!v.id&&v.revision===undefined&&v.category==="availability"&&v.mode==="fixed")).min(1).max(180)});
+const inputs = { save_series: seriesInput, save_entry: entryInput, delete_entry: recordIdentity, save_invitation: invitationInput, rotate: recordIdentity, book: bookingInput, move: bookingMove, approve: recordIdentity, cancel: recordIdentity, decline: recordIdentity, complete: recordIdentity };
 export async function readCalendar(): Promise<Result<CalendarData>> {
   try {
     const client = await createClient();
@@ -22,12 +24,17 @@ export async function readCalendar(): Promise<Result<CalendarData>> {
     return { ok: true, data: calendarSchema.parse(data) };
   } catch (error) { return { ok: false, error: failure(error, "read") }; }
 }
-export async function changeCalendar(action: string, input: unknown): Promise<Result<null>> {
+export async function changeCalendar(action: string, input: unknown): Promise<Result<{created:number;skipped:number}|null>> {
   if (!Object.hasOwn(inputs, action)) return { ok: false, error: calendarError("INVALID_INPUT") };
   const parsed = inputs[action as keyof typeof inputs].safeParse(input);
   if (!parsed.success) return { ok: false, error: calendarError(parsed.error.issues.some((i) => i.message === "INVALID_TIME") ? "INVALID_TIME" : "INVALID_INPUT") };
   try {
     const client = await createClient();
+    if(action === "save_series") {
+      const {data,error}=await client.rpc("calendar_create_series",{p:parsed.data});
+      if(error)return {ok:false,error:failure(error)};
+      return {ok:true,data:z.object({created:z.number().int().nonnegative(),skipped:z.number().int().nonnegative()}).parse(data)};
+    }
     if (action === "save_invitation" && ("host_name" in parsed.data || "host_email" in parsed.data)) {
       const { error } = await client.from("calendar_invitations").select("host_name,host_email").limit(0);
       if (error) return { ok: false, error: failure(error) };
@@ -87,6 +94,17 @@ export async function bookInvitation(token: string, action: string, input: unkno
   try {
     const { data, error } = await guestClient().rpc("calendar_guest", { token_value: token, action, p: parsed.data });
     if (error || data?.error) return { ok: false, error: error ? failure(error) : calendarError(data.error) };
+    const d = parsed.data as { person?: string; company?: string; email?: string; starts_at?: string; ends_at?: string; details?: string };
+    void notifyCalendarBooking({
+      token,
+      action: action as "book" | "move" | "cancel",
+      person: d.person,
+      company: d.company,
+      guestEmail: d.email,
+      startsAt: d.starts_at,
+      endsAt: d.ends_at,
+      details: d.details,
+    });
     return { ok: true, data: null };
   } catch (error) { return { ok: false, error: failure(error) }; }
 }

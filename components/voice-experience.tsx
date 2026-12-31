@@ -7,6 +7,8 @@ import { ArrowDownToLine, Check, FileAudio, LoaderCircle, Mic, RotateCcw, Square
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePreferences } from "@/components/preferences";
 import { requestAI } from "@/lib/ai/client";
+import { authorizePoints, pointsFailure } from "@/lib/points/client";
+import { VoicePointPrice, PointCost } from "@/components/points-wallet";
 import { AiConfirmationNotice } from "@/components/ai-confirmation-notice";
 import { voiceExperienceSchema, contextualTranscriptSchema, type VoiceExperience } from "@/lib/ai/schemas";
 import { parseExperienceSkills } from "@/lib/experience-skills";
@@ -96,9 +98,10 @@ export function VoiceExperienceDialog({
   profileSkills: string[];
   onClose: () => void;
   onReview?: (draft: VoiceDraft) => void;
-  textEntry?: { title: string; maxLength: number; onApply: (text: string) => void };
+  textEntry?: { title: string; description?: string; maxLength: number; applyLabel?: string; onApply: (text: string) => void };
 }) {
   const { t, locale } = usePreferences();
+  const [previousProposal, setPreviousProposal] = useState<{ context: string; language: string; id: string } | null>(null);
   const [phase, setPhase] = useState<Phase>(restored?.data.proposal ? "review" : restored?.data.transcript ? "transcript" : restored?.data.audio ? "audio" : "intro");
   const [elapsed, setElapsed] = useState(0);
   const [transcript, setTranscript] = useState(restored?.data.transcript ?? "");
@@ -349,23 +352,36 @@ export function VoiceExperienceDialog({
     const controller = new AbortController();
     request.current = controller;
     try {
+      const bytes = await source.blob.arrayBuffer();
+      const digest = await crypto.subtle.digest("SHA-256", bytes);
+      const fingerprint = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("") + locale;
+      const billing = await authorizePoints("transcribe", fingerprint, locale, controller.signal);
       const response = await fetch("/api/transcribe", {
         method: "POST",
         body: source.blob,
-        headers: { "Content-Type": source.type, "X-Recording-Seconds": String(Math.max(1, Math.ceil(source.seconds))) },
+        headers: { "Content-Type": source.type, "X-Recording-Seconds": String(Math.max(1, Math.ceil(source.seconds))), "X-Language": locale, ...billing.headers },
         signal: controller.signal,
       });
       const result = await response.json().catch(() => null);
       if (!response.ok || typeof result?.data?.text !== "string") {
+        if (result?.error?.code?.startsWith("points_")) {
+          if (["points_price_changed","points_result_deleted"].includes(result.error.code)) billing.complete();
+          throw pointsFailure(result.error.code, locale);
+        }
         const message = t(result?.error?.message || "The recording could not be transcribed. Please try again.");
         throw new Error(result?.error?.detail ? `${message} (${result.error.detail})` : message);
       }
+      billing.complete();
       // Another recording adds to the transcript instead of replacing it.
       const combined = [transcript.trim(), result.data.text].filter(Boolean).join("\n").slice(0, MAX_TRANSCRIPT_LENGTH);
       setTranscript(combined);
-      setOriginalTranscript((current) => [current.trim(), result.data.text].filter(Boolean).join("\n").slice(0, MAX_TRANSCRIPT_LENGTH));
+      setOriginalTranscript((current) => [current.trim(), result.data.originalText ?? result.data.text].filter(Boolean).join("\n").slice(0, MAX_TRANSCRIPT_LENGTH));
       setAudio((current) => (current && current.url === source.url ? { ...current, transcribed: true } : current));
-      if (textEntry) setPhase("transcript");
+      if (textEntry || result.data.contextualized) {
+        setPhase("transcript");
+        if (Array.isArray(result.data.questions)) setTranscriptQuestions(current=>[...current,...result.data.questions.filter((value: unknown): value is string=>typeof value === "string")]);
+        if (result.data.contextFailed) setError(locale === "fr" ? "Transcription sauvegardée. La contextualisation a échoué ; vous pouvez modifier le texte avant de continuer." : "Transcript saved. Contextualization failed; you can edit the text before continuing.");
+      }
       else await contextualize(combined);
     } catch (reason) {
       if (controller.signal.aborted) return;
@@ -422,11 +438,14 @@ export function VoiceExperienceDialog({
     setError("");
     setPhase("structuring");
     try {
+      const context = JSON.stringify({ transcript: transcript.trim(), profileSkills });
+      const previous = previousProposal;
       const result = await requestAI({
         task: "structure_experience",
-        context: JSON.stringify({ transcript: transcript.trim(), profileSkills }),
+        context,
         language: locale,
-      },controller.signal);
+      },controller.signal,locale,previous?.context === context && previous.language === locale ? previous.id : undefined);
+      if (result.operationId) setPreviousProposal({ context, language: locale, id: result.operationId });
       if(controller.signal.aborted)return;
       const next = voiceExperienceSchema.parse(JSON.parse(result.text));
       if (![next.role, next.company, next.description, ...next.skills].some((value) => value.trim())) {
@@ -473,12 +492,12 @@ export function VoiceExperienceDialog({
     <>
       {settings.enabled && (
         <button className="button button-primary" disabled={!canRecord || busy || startingRecording} onClick={() => void startRecording()} type="button">
-          <Mic size={16} /> {t(phase === "transcript" && transcript.trim() ? "Record more" : audio ? "New recording" : "Start recording")}
+          <Mic size={16} /> {t(phase === "transcript" && transcript.trim() ? "Record more" : audio ? "New recording" : "Start recording")}<PointCost action="transcribe" />
         </button>
       )}
       {settings.enabled && (
         <button className="button button-outline" disabled={busy} onClick={() => fileInput.current?.click()} type="button">
-          <Upload size={16} /> {t("Use a saved recording")}
+          <Upload size={16} /> {t("Use a saved recording")}<PointCost action="transcribe" />
         </button>
       )}
     </>
@@ -489,8 +508,9 @@ export function VoiceExperienceDialog({
       <DialogContent className="record-dialog voice-dialog" closeLabel={t("Close")}>
         <DialogHeader>
           <DialogTitle>{t(textEntry?.title ?? "Describe an experience out loud")}</DialogTitle>
-          <DialogDescription>{t(textEntry ? "Review the transcript before adding it to your vision. Your existing text will be kept." : "Nothing is added to your profile until you review and save the experience.")}</DialogDescription>
+          <DialogDescription>{textEntry?.description ?? t(textEntry ? "Review the transcript before adding it to your vision. Your existing text will be kept." : "Nothing is added to your profile until you review and save the experience.")}</DialogDescription>
         </DialogHeader>
+        <VoicePointPrice experience={!textEntry} />
 
         <p className="visually-hidden" role="status" aria-atomic="true">{t(({
           recording:remaining<=30?"The recording stops by itself at the limit.":"Recording…",
@@ -539,7 +559,7 @@ export function VoiceExperienceDialog({
             </span>
             {remaining <= 30 && <small className="field-help">{t("The recording stops by itself at the limit.")}</small>}
             <div className="voice-actions">
-              <button className="button button-primary" onClick={stopRecording} type="button"><Square size={14} /> {t("Stop and transcribe")}</button>
+              <button className="button button-primary" onClick={stopRecording} type="button"><Square size={14} /> {t("Stop and transcribe")}<PointCost action="transcribe" /></button>
               <button className="button button-quiet" onClick={cancelRecording} type="button"><X size={15} /> {t("Cancel recording")}</button>
             </div>
           </div>
@@ -567,7 +587,7 @@ export function VoiceExperienceDialog({
             <div className="voice-actions">
               {!audio.transcribed && (
                 <button className="button button-primary small-button" disabled={busy} onClick={() => void transcribe(audio)} type="button">
-                  <RotateCcw size={14} /> {t("Retry transcription")}
+                  <RotateCcw size={14} /> {t("Retry transcription")}<PointCost action="transcribe" />
                 </button>
               )}
               <a className="button button-outline small-button" download={audio.fileName} href={audio.url}>
@@ -611,9 +631,10 @@ export function VoiceExperienceDialog({
             {phase === "structuring" && <button className="button button-quiet" onClick={cancelTranscription} type="button">{t("Cancel")}</button>}
             {phase === "contextualizing" && <div><p>{t("Correcting terms and organizing your words…")}</p><button className="button button-quiet" onClick={cancelTranscription} type="button">{t("Cancel")}</button></div>}
             <div className="voice-actions">
-              {textEntry ? <button className="button button-primary" disabled={!transcript.trim() || busy || transcript.trim().length > textEntry.maxLength} onClick={() => { textEntry.onApply(transcript.trim()); reset(); onClose(); }} type="button"><Check size={16}/>{t("Add to my vision")}</button> : <button className="button button-primary" disabled={!transcript.trim() || busy} onClick={() => void propose()} type="button">
+              {textEntry ? <button className="button button-primary" disabled={!transcript.trim() || busy || transcript.trim().length > textEntry.maxLength} onClick={() => { textEntry.onApply(transcript.trim()); reset(); onClose(); }} type="button"><Check size={16}/>{textEntry.applyLabel ?? t("Add to my vision")}</button> : <button className="button button-primary" disabled={!transcript.trim() || busy} onClick={() => void propose()} type="button">
                 {phase === "structuring" ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}
                 {phase === "structuring" ? t("Organizing with AI…") : t("Propose the experience")}
+                <PointCost action={previousProposal?.context === JSON.stringify({ transcript: transcript.trim(), profileSkills }) && previousProposal.language === locale ? "regenerate_experience" : "structure_experience"} />
               </button>}
               {sourceButtons}
             </div>

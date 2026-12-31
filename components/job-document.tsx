@@ -1,0 +1,4 @@
+"use client";
+import {usePreferences} from './preferences';
+export function JobDocument({job}:{job:{title:string;company:string;location:string;description:string;criteria:string}}){const {locale}=usePreferences();return <article className="job-document"><header><p>{job.company}</p><h1>{job.title}</h1><p>{job.location}</p></header><h2>{locale==='fr'?'Le poste':'The role'}</h2><p style={{whiteSpace:'pre-wrap'}}>{job.description}</p>{job.criteria&&<><h2>{locale==='fr'?'Profil recherché':'Requirements'}</h2><p style={{whiteSpace:'pre-wrap'}}>{job.criteria}</p></>}</article>;}
+export function PrintJobButton(){const {locale}=usePreferences();return <button className="button button-outline no-print" onClick={()=>window.print()}>{locale==='fr'?'Imprimer / Enregistrer en PDF':'Print / Save as PDF'}</button>;}

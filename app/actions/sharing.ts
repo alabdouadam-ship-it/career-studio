@@ -59,13 +59,21 @@ export async function publishCv(input: unknown): Promise<{ ok: true; share: CvSh
   } catch { return { ok: false, error: failure }; }
 }
 
-export async function deactivateCvShare(id: string): Promise<{ ok: true } | { ok: false; error: string }> {
+async function setCvShareActive(id: string, active: boolean): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!z.string().uuid().safeParse(id).success) return { ok: false, error: failure };
   try {
     const client = await createClient();
     const { data: auth } = await client.auth.getUser();
     if (!auth.user) return { ok: false, error: "Please sign in again." };
-    const { error } = await client.from("shared_cvs").update({ active: false, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", auth.user.id).select("id").single();
+    const { error } = await client.from("shared_cvs").update({ active, updated_at: new Date().toISOString() }).eq("id", id).eq("user_id", auth.user.id).select("id").single();
     return error ? { ok: false, error: failure } : { ok: true };
   } catch { return { ok: false, error: failure }; }
+}
+
+/** Changes access only: the token, published snapshot and publication date stay unchanged. */
+export async function deactivateCvShare(id: string) {
+  return setCvShareActive(id, false);
+}
+export async function reactivateCvShare(id: string) {
+  return setCvShareActive(id, true);
 }

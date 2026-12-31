@@ -1,0 +1,23 @@
+"use client";
+import {usePreferences} from "./preferences";
+import {ATS_CV_LAYOUT,DEFAULT_CV_LAYOUT,type CvLayout} from "@/lib/career/cv-layout";
+export function CvLayoutControls({value,onChange,showTemplate=true}:{value?:CvLayout;onChange:(value:CvLayout|undefined)=>void;showTemplate?:boolean}){
+ const {locale}=usePreferences();const fr=locale==="fr";const t=(a:string,b:string)=>fr?a:b;const v=value??DEFAULT_CV_LAYOUT;const ats=v.mode==="ats";
+ const set=<K extends keyof CvLayout>(key:K,next:CvLayout[K])=>onChange({...v,[key]:next});
+ return <fieldset className="cv-layout-controls"><legend>{t("Typographie et mise en page du CV","CV typography and layout")}</legend><p>{t("Réglages gratuits, sans régénération IA. Vérifiez le nombre de pages avant d’exporter.","Free settings, no AI regeneration. Check page count before export.")}</p>{showTemplate&&<CvTemplateSelect value={value} onChange={onChange}/>}
+ {ats&&<p role="status">{t("Une colonne, titres classiques, texte noir sur fond blanc, sans tableaux ni QR code. Facilite la lecture par les logiciels de recrutement, sans garantir la sélection. Les réglages de couleur et de colonnes sont ignorés dans ce modèle.","One column, standard headings, black text on white, no tables or QR code. Designed for recruitment software readability; selection is not guaranteed. Colour and column settings are ignored in this template.")}</p>}<div className="cv-layout-grid">
+ <label>{t("Police","Font")}<select disabled={ats} value={ats?"arial":v.font} onChange={e=>set("font",e.target.value as CvLayout["font"])}>{["Arial","Georgia","Verdana","Times"].map(f=><option key={f} value={f.toLowerCase()}>{f==="Times"?"Times New Roman":f}</option>)}</select></label>
+ <label>{t("Taille du texte (pt)","Text size (pt)")}<select value={v.size} onChange={e=>set("size",Number(e.target.value))}>{[9,10,11,12,13].map(n=><option key={n}>{n}</option>)}</select></label>
+ <label>{t("Taille du nom (pt)","Name size (pt)")}<select value={v.heading} onChange={e=>set("heading",Number(e.target.value))}>{[22,24,25,26,28,30,32].map(n=><option key={n}>{n}</option>)}</select></label>
+ <label>{t("Interligne","Line spacing")}<select value={v.lineHeight} onChange={e=>set("lineHeight",Number(e.target.value))}>{[1.2,1.4,1.5,1.6,1.8].map(n=><option key={n}>{n}</option>)}</select></label>
+ <label>{t("Espacement des rubriques","Section spacing")}<select value={v.spacing} onChange={e=>set("spacing",e.target.value as CvLayout["spacing"])}><option value="compact">{t("Compact","Compact")}</option><option value="normal">{t("Standard","Standard")}</option><option value="airy">{t("Aéré","Spacious")}</option></select></label>
+ <label>{t("Marges internes","Inner margins")}<select value={v.margin} onChange={e=>set("margin",e.target.value as CvLayout["margin"])}><option value="narrow">12 mm</option><option value="normal">18 mm</option><option value="wide">22 mm</option></select></label>
+ <label>{t("Fond du CV","CV background")}<select disabled={ats} value={ats?"white":v.background} onChange={e=>set("background",e.target.value as CvLayout["background"])}><option value="white">{t("Blanc","White")}</option><option value="ivory">{t("Ivoire clair","Light ivory")}</option><option value="slate">{t("Gris bleuté clair","Light blue grey")}</option></select></label>
+ <label>{t("Alignement du texte","Text alignment")}<select disabled={ats} value={ats?"left":v.alignment} onChange={e=>set("alignment",e.target.value as CvLayout["alignment"])}><option value="left">{t("À gauche","Left")}</option><option value="justify">{t("Justifié","Justified")}</option></select></label>
+ </div>{!ats&&<p><em>{t("Pour conserver un fond teinté dans le PDF, activez les graphiques d’arrière-plan dans la fenêtre d’impression.","To preserve a tinted PDF background, enable background graphics in the print dialog.")}</em></p>}<button type="button" className="button button-quiet small-button" onClick={()=>onChange(undefined)}>{t("Rétablir la présentation d’origine","Restore original appearance")}</button></fieldset>;
+}
+
+export function CvTemplateSelect({value,onChange}:{value?:CvLayout;onChange:(value:CvLayout|undefined)=>void}){
+ const {locale}=usePreferences();const t=(fr:string,en:string)=>locale==="fr"?fr:en;const v=value??DEFAULT_CV_LAYOUT;const ats=v.mode==="ats";
+ return <label className="form-field"><span>{t("Modèle de CV","CV template")}</span><select value={ats?"ats":"standard"} onChange={e=>onChange(e.target.value==="ats"?{...v,...ATS_CV_LAYOUT}:{...v,mode:"standard"})}><option value="standard">{t("Personnalisable","Customizable")}</option><option value="ats">{t("Simple — compatible ATS","Simple — ATS-friendly")}</option></select></label>;
+}

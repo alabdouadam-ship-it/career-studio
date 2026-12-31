@@ -7,7 +7,7 @@ import { z } from "zod";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
 import { applicationNameSchema } from "@/lib/ai/schemas";
-import { loadApplicationRow, upsertApplicationRow } from "@/lib/career/server";
+import { loadApplicationRowResult, upsertApplicationRow } from "@/lib/career/server";
 import {
   MAX_APPLICATION_NAME,
   applicationInputSchema,
@@ -97,8 +97,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 async function session() {
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
-  if (error || !data?.claims?.sub) return null;
-  return { supabase, userId: data.claims.sub };
+  if (!error && data?.claims?.sub) return { supabase, userId: data.claims.sub };
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (!userError && userData?.user?.id) return { supabase, userId: userData.user.id };
+  return null;
 }
 
 // Creates or updates one application. RLS ensures it belongs to the caller.
@@ -115,11 +117,25 @@ export async function saveApplication(input: unknown): Promise<SaveResult> {
   return { ok: true };
 }
 
-export async function loadApplication(id: string): Promise<Application | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+export type LoadApplicationOutcome =
+  | { ok: true; data: Application }
+  | { ok: false; reason: "session" | "not_found" | "network" };
+
+export async function loadApplicationResult(id: string): Promise<LoadApplicationOutcome> {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return { ok: false, reason: "not_found" };
   const auth = await session();
-  if (!auth) return null;
-  return loadApplicationRow(auth.supabase, id);
+  if (!auth) return { ok: false, reason: "session" };
+  const res = await loadApplicationRowResult(auth.supabase, id);
+  if (!res.ok) {
+    console.error("[loadApplicationResult] failed", { reason: res.reason, code: res.code });
+    return { ok: false, reason: res.reason };
+  }
+  return { ok: true, data: res.data };
+}
+
+export async function loadApplication(id: string): Promise<Application | null> {
+  const res = await loadApplicationResult(id);
+  return res.ok ? res.data : null;
 }
 
 export async function deleteApplication(id: string): Promise<SaveResult> {

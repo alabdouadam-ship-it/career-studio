@@ -31,5 +31,5 @@ export default async function Page({ params }: { params: Promise<{ token: string
   }
   const parsed = sharedCvSchema.safeParse(snapshot);
   if (!parsed.success) notFound();
-  return <SharedCvPage snapshot={parsed.data} publishedAt={publishedAt} />;
+  return <SharedCvPage snapshot={parsed.data} publishedAt={publishedAt} token={token} />;
 }
