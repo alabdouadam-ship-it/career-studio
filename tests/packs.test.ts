@@ -4,6 +4,7 @@ import {
   dollarsToCents,
   effectivePackPrice,
   effectivePackValidityDays,
+  formatUsdCents,
   isPackPromoActive,
   packDisplayName,
   slugifyPackId,
@@ -92,6 +93,8 @@ test("dollarsToCents, slugifyPackId, and packDisplayName handle user input clean
   assert.equal(packDisplayName({ id: "x", points: 500, usd_cents: 1000, active: true, name_fr: "Essentiel", name_en: "Essential" }, "fr"), "Essentiel");
   assert.equal(packDisplayName({ id: "x", points: 500, usd_cents: 1000, active: true, name_fr: "Essentiel", name_en: "Essential" }, "en"), "Essential");
   assert.equal(packDisplayName({ id: "x", points: 500, usd_cents: 1000, active: true }, "fr"), "500 points");
+  assert.match(formatUsdCents(500, "fr"), /5,00\s*€/);
+  assert.match(formatUsdCents(500, "en"), /€5\.00/);
 });
 
 test("toPublicLaunchPromo separates free validityDays from purchasedValidityDays with safe defaults", () => {

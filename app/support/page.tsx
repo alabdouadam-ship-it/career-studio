@@ -2,7 +2,6 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { accountKind } from "@/lib/account-kind";
 import { accountAccess } from "@/lib/account-access";
 import { privacyDefaults } from "@/lib/privacy-defaults";
 import { LanguageControls } from "@/components/preferences";
@@ -24,7 +23,7 @@ export default async function SupportPage({
     for (const key of ["request", "purpose", "exchange"] as const) {
       if (typeof params[key] === "string") query.set(key, params[key]);
     }
-    redirect(((await accountKind(db)) === "recruiter" ? "/recruiter" : "/") + "?" + query);
+    redirect("/?" + query);
   }
 
   const fr = (await cookies()).get("career-locale")?.value !== "en";

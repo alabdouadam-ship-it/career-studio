@@ -215,7 +215,7 @@ export function AdminPacks() {
       return;
     }
     if (!baseCents) {
-      setError(tr("Prix USD invalide (ex. 5.00).", "Invalid USD price (e.g. 5.00)."));
+      setError(tr("Prix EUR invalide (ex. 5.00).", "Invalid EUR price (e.g. 5.00)."));
       return;
     }
 
@@ -308,8 +308,8 @@ export function AdminPacks() {
           <h1>{tr("Packs de points et promotions", "Point packs & promotions")}</h1>
           <p>
             {tr(
-              "Créez de nouveaux packs, activez ou désactivez les offres existantes et appliquez une remise en pourcentage (%) ou un prix promotionnel fixe ($).",
-              "Create new point packs, activate or deactivate existing ones, and apply percentage (%) or fixed promotional price ($) discounts.",
+              "Créez de nouveaux packs, activez ou désactivez les offres existantes et appliquez une remise en pourcentage (%) ou un prix promotionnel fixe (€).",
+              "Create new point packs, activate or deactivate existing ones, and apply percentage (%) or fixed promotional price (€) discounts.",
             )}
           </p>
         </div>
@@ -503,7 +503,7 @@ export function AdminPacks() {
             />
           </label>
           <label className="form-field">
-            <span>{tr("Prix normal (USD $) *", "Regular price (USD $) *")}</span>
+            <span>{tr("Prix normal (EUR €) *", "Regular price (EUR €) *")}</span>
             <input
               type="text"
               inputMode="decimal"
@@ -569,7 +569,7 @@ export function AdminPacks() {
               >
                 <option value="none">{tr("Aucune promotion", "No promotion")}</option>
                 <option value="percent">{tr("Réduction en pourcentage (%)", "Percentage discount (%)")}</option>
-                <option value="fixed_price">{tr("Nouveau prix fixe ($)", "Fixed promotional price ($)")}</option>
+                <option value="fixed_price">{tr("Nouveau prix fixe (€)", "Fixed promotional price (€)")}</option>
               </select>
             </label>
 
@@ -590,7 +590,7 @@ export function AdminPacks() {
 
             {form.promoType === "fixed_price" && (
               <label className="form-field">
-                <span>{tr("Prix promotionnel (USD $)", "Promotional price (USD $)")}</span>
+                <span>{tr("Prix promotionnel (EUR €)", "Promotional price (EUR €)")}</span>
                 <input
                   type="text"
                   inputMode="decimal"

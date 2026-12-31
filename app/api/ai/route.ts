@@ -5,6 +5,7 @@ import { AIError, requestSchema } from "@/lib/ai/engine";
 import { paidOperation, hashInput, pointFailure, PointsError, pointsDb, pointsEnabled } from "@/lib/points/server";
 import type { PointAction } from "@/lib/points/catalog";
 import {accountKind} from "@/lib/account-kind";
+import { recordProductEvent } from "@/lib/telemetry";
 
 export const runtime = "nodejs";
 
@@ -17,10 +18,13 @@ export async function POST(request: Request) {
   if (!siteUrl || request.headers.get("origin") !== new URL(siteUrl).origin) {
     return json({ error: { code: "forbidden", message: "Request not allowed." } }, 403);
   }
+  let activeUserId: string | null = null;
+  let activeAction: string | undefined;
   try {
     const supabase = await createClient();
     const { data, error } = await supabase.auth.getUser();
     if (error || !data.user) return json({ error: { code: "unauthorized", message: "Please sign in again." } }, 401);
+    activeUserId = data.user.id;
     if(!await aiServiceAvailable(supabase))return json({error:{code:"maintenance",message:"AI is temporarily paused. Please try again later."}},503);
     if(await accountAccess(supabase)!=="active")return json({error:{code:"access_suspended",message:"AI access is suspended. Contact support."}},403);
     const reader = request.body?.getReader();
@@ -55,16 +59,28 @@ export async function POST(request: Request) {
     });
     const inputHash = hashInput(JSON.stringify(parsed.data));
     let action = parsed.data.task as PointAction;
+    activeAction = action;
     const parent = request.headers.get("x-points-regenerate");
     if (pointsEnabled() && parent) {
       const previous = await pointsDb().from("points_operations").select("action,state,request_hash").eq("id",parent).eq("user_id",data.user.id).maybeSingle();
       if (parsed.data.task !== "structure_experience" || !previous.data || previous.data.state !== "succeeded" || !["structure_experience","regenerate_experience"].includes(previous.data.action) || previous.data.request_hash !== inputHash) throw new PointsError("invalid_regeneration",400);
       action = "regenerate_experience";
+      activeAction = action;
     }
     const result = parsed.data.task === "name_application" ? await run() : await paidOperation({ userId: data.user.id, request, action, inputHash, run });
+    if (parsed.data.task === "analyze_job") {
+      void recordProductEvent(data.user.id, "offer_analyzed");
+    } else if (parsed.data.task === "rewrite_cv" || parsed.data.task === "generate_letter") {
+      void recordProductEvent(data.user.id, "documents_generated", { task: parsed.data.task });
+    }
     return json({ data: result, operationId: pointsEnabled() ? request.headers.get("x-points-operation") : undefined });
   } catch (error) {
-    if (error instanceof PointsError) return pointFailure(error);
+    if (error instanceof PointsError) {
+      if (error.code === "insufficient_points" && activeUserId) {
+        void recordProductEvent(activeUserId, "points_insufficient_seen", activeAction ? { action: activeAction } : undefined);
+      }
+      return pointFailure(error);
+    }
     if(request.signal.aborted)return json({error:{code:"cancelled",message:"Request cancelled."}},499);
     if (error instanceof AIError) {
       // The provider's own reason, for the site owner; the browser gets a short status only.

@@ -1,9 +1,0 @@
-import {createClient} from "@/lib/supabase/server";
-import {accountKind} from "@/lib/account-kind";
-import {accountAccess} from "@/lib/account-access";
-import {pointsDb,checkOrigin,PointsError,pointFailure} from "@/lib/points/server";
-import {recruiterProfileSchema,emptyRecruiterProfile} from "@/lib/recruiter-profile";
-import {z} from "zod";
-async function session(){const db=await createClient();const {data:{user}}=await db.auth.getUser();if(!user)throw new PointsError("unauthorized",401);if(await accountKind(db)!=="recruiter"||await accountAccess(db)==="account")throw new PointsError("forbidden",403);return {db,user};}
-export async function GET(){try{const {db,user}=await session();const {data,error}=await db.from("recruiter_profiles").select("data,revision").eq("user_id",user.id).maybeSingle();if(error)throw new PointsError("unavailable");return Response.json(data??{data:{...emptyRecruiterProfile,name:user.user_metadata?.full_name??"",email:user.email??""},revision:0},{headers:{"Cache-Control":"no-store"}});}catch(e){return pointFailure(e);}}
-export async function POST(request:Request){try{checkOrigin(request);const {user}=await session();const raw=await request.text();if(raw.length>15000)throw new PointsError("too_large",413);const input=z.object({data:recruiterProfileSchema,revision:z.number().int().nonnegative()}).parse(JSON.parse(raw));const db=pointsDb();const result=input.revision===0?await db.from("recruiter_profiles").insert({user_id:user.id,data:input.data}).select("revision").single():await db.from("recruiter_profiles").update({data:input.data,revision:input.revision+1,updated_at:new Date().toISOString()}).eq("user_id",user.id).eq("revision",input.revision).select("revision").single();if(result.error||!result.data)throw new PointsError("record_changed",409);return Response.json(result.data);}catch(e){return pointFailure(e instanceof z.ZodError||e instanceof SyntaxError?new PointsError("invalid_request",400):e);}}

@@ -14,7 +14,6 @@ import { loadApplications, loadCareerData, SessionRejectedError } from "@/lib/ca
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 import { accountAccess } from "@/lib/account-access";
-import {accountKind} from "@/lib/account-kind";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +23,6 @@ export default async function Home() {
   const { data, error } = await supabase.auth.getClaims();
   if (error || !data?.claims?.sub) redirect("/login");
   if (await accountAccess(supabase) === "account") redirect("/account-suspended");
-  if(await accountKind(supabase)==="recruiter")redirect("/recruiter");
   // Name, email, and picture come from the verified session token (Google via Supabase).
   const account = accountFromClaims(data.claims);
   // Career data lives in Supabase; a new account's profile starts with the Google name and email.

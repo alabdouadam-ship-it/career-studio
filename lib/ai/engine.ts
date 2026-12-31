@@ -236,6 +236,8 @@ export function buildPrompt(request: AIRequest): { system: string; user: string 
   return { system, user };
 }
 
+export type AITokenUsage = { inputTokens: number; outputTokens: number };
+
 const blockSchema = z.object({ type: z.string(), text: z.string().optional(), thought: z.boolean().optional() });
 const responseSchema = z.object({
   error: z.unknown().optional(), status: z.string().optional(), stop_reason: z.string().nullable().optional(),
@@ -243,7 +245,31 @@ const responseSchema = z.object({
   content: z.array(blockSchema).optional(),
   choices: z.array(z.object({ finish_reason: z.string().nullable().optional(), message: z.object({ content: z.string().nullable().optional(), refusal: z.string().nullable().optional() }) })).optional(),
   candidates: z.array(z.object({ finishReason: z.string().optional(), content: z.object({ parts: z.array(z.object({ text: z.string().optional(), thought: z.boolean().optional() })) }).optional() })).optional(),
+  usageMetadata: z.object({ promptTokenCount: z.number().optional(), candidatesTokenCount: z.number().optional() }).optional(),
+  usage: z.object({
+    input_tokens: z.number().optional(),
+    output_tokens: z.number().optional(),
+    prompt_tokens: z.number().optional(),
+    completion_tokens: z.number().optional(),
+  }).optional(),
 });
+
+export function extractTokenUsage(data: {
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  usage?: { input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
+}): AITokenUsage | undefined {
+  if (data.usageMetadata) {
+    const inputTokens = Math.max(0, Math.round(data.usageMetadata.promptTokenCount ?? 0));
+    const outputTokens = Math.max(0, Math.round(data.usageMetadata.candidatesTokenCount ?? 0));
+    if (inputTokens > 0 || outputTokens > 0) return { inputTokens, outputTokens };
+  }
+  if (data.usage) {
+    const inputTokens = Math.max(0, Math.round(data.usage.input_tokens ?? data.usage.prompt_tokens ?? 0));
+    const outputTokens = Math.max(0, Math.round(data.usage.output_tokens ?? data.usage.completion_tokens ?? 0));
+    if (inputTokens > 0 || outputTokens > 0) return { inputTokens, outputTokens };
+  }
+  return undefined;
+}
 
 // Overloads (5xx) and unreachable providers are often brief: the model is tried
 // again with growing waits. A used-up quota (429) is not lifted by waiting a few
@@ -261,6 +287,7 @@ export async function runAI(
   options: {
     signal?: AbortSignal;
     beforeAttempt?: (model: string) => Promise<void>;
+    onUsage?: (info: { provider: Provider; model: string; usage?: AITokenUsage }) => void;
     onKeyFailover?: (info: {
       provider: Provider;
       model: string;
@@ -299,7 +326,7 @@ export async function runAI(
     try {
       await options.beforeAttempt?.(step.model);
       options.signal?.throwIfAborted();
-      return await runOnce(request, { ...config, model: step.model }, transport, options.signal);
+      return await runOnce(request, { ...config, model: step.model }, transport, options.signal, options.onUsage);
     } catch (error) {
       if (!(error instanceof AIError)) throw error;
       last = error;
@@ -330,13 +357,19 @@ export async function runAI(
       { ...config, apiKey: config.fallbackApiKey, fallbackApiKey: undefined, keySlot: toSlot },
       transport,
       wait,
-      { signal: options.signal, beforeAttempt: options.beforeAttempt },
+      { signal: options.signal, beforeAttempt: options.beforeAttempt, onUsage: options.onUsage },
     );
   }
   throw last ?? new AIError("provider_error", "AI could not complete this request. Please try again.");
 }
 
-export async function runOnce(request: AIRequest, config: AIConfig, transport: typeof fetch, signal?: AbortSignal): Promise<{ text: string }> {
+export async function runOnce(
+  request: AIRequest,
+  config: AIConfig,
+  transport: typeof fetch,
+  signal?: AbortSignal,
+  onUsage?: (info: { provider: Provider; model: string; usage?: AITokenUsage }) => void,
+): Promise<{ text: string }> {
   const { system, user } = buildPrompt(request);
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   let url: string;
@@ -397,6 +430,8 @@ export async function runOnce(request: AIRequest, config: AIConfig, transport: t
       text = data.choices[0].message.content || "";
     }
     if (!text.trim() || text.length > 100000) throw new AIError("incomplete_response", "AI did not return a complete draft. Please try again.");
+    const usage = extractTokenUsage(data);
+    onUsage?.({ provider: config.provider, model: config.model, usage });
     const schema = structured[request.task];
     if (schema) {
       // Structured tasks must return a JSON document matching the shared schema.

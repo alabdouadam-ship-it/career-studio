@@ -1,4 +1,3 @@
-import {DIRECTORY_DISCOVERY_ENABLED} from "@/lib/discovery";
 import {z} from "zod";
 import {createClient} from "@/lib/supabase/server";
 import {pointsDb,checkOrigin,PointsError,pointFailure} from "@/lib/points/server";
@@ -16,7 +15,7 @@ export async function GET(request:Request){try{
  return Response.json({links:[...(cv.data??[]).filter(r=>r.snapshot.documentMode!=="letter").map(r=>({kind:"cv",token:r.token,label:r.label,jobId:null})),...(job.data??[]).filter(r=>!r.expires_at||Date.parse(r.expires_at)>Date.now()).map(r=>({kind:"job",token:r.token,label:r.snapshot.title,jobId:r.job_id}))],more:Math.max(cv.count??0,job.count??0)>offset+50},{headers});
  }
  const params=z.object({own:z.enum(["true","false"]).default("false"),search:z.string().max(200).default(""),location:z.string().max(200).default(""),offset:z.coerce.number().int().min(0).max(1000000).default(0),id:z.string().uuid().optional()}).parse(Object.fromEntries(q));
- if(!DIRECTORY_DISCOVERY_ENABLED&&params.own!=="true")throw new PointsError("not_found",404);
+ if(params.own!=="true")throw new PointsError("not_found",404);
  const {data,error}=await pointsDb().rpc("directory_read",{who,own:params.own==="true",search:params.search,location_filter:params.location,page_offset:params.offset,target:params.id??null});
  if(error)throw new PointsError("unavailable",503);return Response.json(data,{headers});
 }catch(e){return pointFailure(e instanceof z.ZodError?new PointsError("invalid_request",400):e);}}

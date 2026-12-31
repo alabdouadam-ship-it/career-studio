@@ -5,7 +5,7 @@ import { AccountActivity } from "./account-activity";
 import { AdminPresence } from "./admin-presence";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import { ShieldCheck, Users, UserPlus, LifeBuoy, Activity, Coins, SlidersHorizontal, Database, ArrowLeft, Megaphone, Package } from "lucide-react";
+import { ShieldCheck, Users, UserPlus, LifeBuoy, Activity, Coins, SlidersHorizontal, Database, ArrowLeft, Megaphone, Package, BarChart3 } from "lucide-react";
 import { LanguageControls, usePreferences } from "./preferences";
 
 export function AdminShell({ children, email }: { children: ReactNode; email?: string }) {
@@ -14,6 +14,7 @@ export function AdminShell({ children, email }: { children: ReactNode; email?: s
   const fr = locale === "fr";
   const links = [
     { href: "/admin/operations", fr: "État du service", en: "Service health", icon: Activity },
+    { href: "/admin/analytics", fr: "Mesures et marges", en: "Analytics & margins", icon: BarChart3 },
     { href: "/admin/registration", fr: "Inscriptions et invitations", en: "Registration & invites", icon: UserPlus },
     { href: "/admin", fr: "Comptes et points", en: "Accounts & points", icon: Users },
     { href: "/admin/packs", fr: "Packs et promotions", en: "Packs & promos", icon: Package },

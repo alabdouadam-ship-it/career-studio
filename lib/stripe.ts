@@ -12,6 +12,7 @@ import { packFreeVoiceMinutes } from "./points/catalog";
 import { pointsDb, PointsError } from "./points/server";
 import { buildSiteUrl, notifyAdminEmail, sendEmail } from "./email";
 import { renderEmailHtml } from "./email-shared";
+import { recordProductEvent } from "./telemetry";
 
 export type StripeStatus = {
   enabled: boolean;
@@ -64,7 +65,7 @@ export async function createStripeCheckoutSession(args: {
     mode: "payment",
     client_reference_id: args.userId,
     customer_email: args.userEmail?.trim() || undefined,
-    "line_items[0][price_data][currency]": "usd",
+    "line_items[0][price_data][currency]": "eur",
     "line_items[0][price_data][unit_amount]": String(pricing.finalCents),
     "line_items[0][price_data][product_data][name]": name.slice(0, 180),
     "line_items[0][price_data][product_data][description]": description.slice(0, 300),
@@ -174,8 +175,16 @@ export async function fulfillStripeCheckoutSession(
   }
 
   if (!alreadyFulfilled) {
+    void recordProductEvent(userId, "checkout_completed", {
+      packId,
+      points,
+      amountCents,
+      currency,
+    });
     const voiceMins = packFreeVoiceMinutes(points);
-    const amountUsd = (amountCents / 100).toFixed(2);
+    const amountFormatted = (amountCents / 100).toFixed(2);
+    const isEur = currency.toLowerCase() === "eur";
+    const formattedPrice = isEur ? `${amountFormatted} € EUR` : `$${amountFormatted} USD`;
     const expiryDate = expiresAt
       ? new Date(expiresAt).toLocaleDateString("fr-FR", {
           day: "numeric",
@@ -197,7 +206,7 @@ export async function fulfillStripeCheckoutSession(
         `• +${points} points IA`,
         `• +${voiceMins} minutes audio offertes`,
         ...(expiryDate ? [`• Validité du lot : jusqu’au ${expiryDate}`] : []),
-        `• Montant réglé : $${amountUsd} USD${session.livemode ? "" : " (Mode test)"}`,
+        `• Montant réglé : ${formattedPrice}${session.livemode ? "" : " (Mode test)"}`,
       ].join("\n");
       void sendEmail({
         to: customerEmail,
@@ -213,11 +222,11 @@ export async function fulfillStripeCheckoutSession(
     }
 
     void notifyAdminEmail({
-      subject: `[Vente Stripe${session.livemode ? "" : " TEST"}] +${points} pts — $${amountUsd}`,
+      subject: `[Vente Stripe${session.livemode ? "" : " TEST"}] +${points} pts — ${formattedPrice}`,
       body: [
         `Nouvel achat confirmé via Stripe (${session.livemode ? "LIVE" : "SANDBOX / TEST"}).`,
         `Pack : ${packId} (${points} points · +${voiceMins} min audio)`,
-        `Montant : $${amountUsd} USD`,
+        `Montant : ${formattedPrice}`,
         customerEmail ? `Client : ${customerEmail}` : `User ID : ${userId}`,
       ].join("\n"),
       ctaPath: "/admin",

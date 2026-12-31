@@ -125,7 +125,7 @@ export function parseStripeFulfillmentInput(
     packId,
     points,
     amountCents,
-    currency: session.currency || "usd",
+    currency: session.currency || "eur",
     livemode: Boolean(session.livemode),
   };
 }

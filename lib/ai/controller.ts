@@ -8,6 +8,7 @@ import {accountKind} from "@/lib/account-kind";
 import { createClient } from "@/lib/supabase/server";
 import { accountAccess, aiServiceAvailable } from "@/lib/account-access";
 import { routedText, routingEnabled } from "./routing-server";
+import { recordAiTelemetry } from "../telemetry";
 
 export type GenerateAIContext = {
   userId: string;
@@ -39,16 +40,67 @@ async function generateWithBudget(request: AIRequest, context: GenerateAIContext
     if(error)throw new AIError(error.code==="CS429"?"user_budget":"budget_unavailable",
       error.code==="CS429"?allowanceMessage(error.details,request.language):"AI usage protection is unavailable. Check the database migration.",error.code==="CS429"?429:503);
   };
-  if(routingEnabled())return routedText(request,beforeAttempt,context.signal);
+  const startedAt = Date.now();
+  if(routingEnabled()) {
+    try {
+      const result = await routedText(request,beforeAttempt,context.signal);
+      void recordAiTelemetry({
+        userId: context.userId,
+        task: request.task,
+        provider: "routed",
+        model: "routed",
+        latencyMs: Date.now() - startedAt,
+        status: "ok",
+      });
+      return result;
+    } catch (err) {
+      void recordAiTelemetry({
+        userId: context.userId,
+        task: request.task,
+        provider: "routed",
+        model: "routed",
+        latencyMs: Date.now() - startedAt,
+        status: "error",
+        errorCode: err instanceof AIError ? err.code : "unknown",
+      });
+      throw err;
+    }
+  }
   const runtimeEnv=await getRuntimeAiEnv();
   const config=await applyActiveGeminiKey(resolveConfig(runtimeEnv,request.task));
   const prompt=buildPrompt(request);
-  return runAI(request,config,fetch,undefined,{
-    signal:context.signal,
-    beforeAttempt:async(model)=>{
-      await beforeAttempt(config.maxTokens);
-      await reserveProviderEstimate({provider:config.provider==="compatible"?new URL(config.baseUrl!).origin:config.provider,model,kind:"text",inputTokens:Buffer.byteLength(prompt.system+prompt.user,"utf8"),outputTokens:config.maxTokens});
-    },
-    onKeyFailover:(info)=>handleGeminiKeyFailover({service:"text",...info}),
-  });
+  let usageInfo: { provider: string; model: string; usage?: { inputTokens: number; outputTokens: number } } | undefined;
+  try {
+    const result = await runAI(request,config,fetch,undefined,{
+      signal:context.signal,
+      beforeAttempt:async(model)=>{
+        await beforeAttempt(config.maxTokens);
+        await reserveProviderEstimate({provider:config.provider==="compatible"?new URL(config.baseUrl!).origin:config.provider,model,kind:"text",inputTokens:Buffer.byteLength(prompt.system+prompt.user,"utf8"),outputTokens:config.maxTokens});
+      },
+      onUsage:(info)=>{ usageInfo = info; },
+      onKeyFailover:(info)=>handleGeminiKeyFailover({service:"text",...info}),
+    });
+    void recordAiTelemetry({
+      userId: context.userId,
+      task: request.task,
+      provider: usageInfo?.provider ?? config.provider,
+      model: usageInfo?.model ?? config.model,
+      inputTokens: usageInfo?.usage?.inputTokens ?? 0,
+      outputTokens: usageInfo?.usage?.outputTokens ?? 0,
+      latencyMs: Date.now() - startedAt,
+      status: "ok",
+    });
+    return result;
+  } catch (err) {
+    void recordAiTelemetry({
+      userId: context.userId,
+      task: request.task,
+      provider: config.provider,
+      model: config.model,
+      latencyMs: Date.now() - startedAt,
+      status: "error",
+      errorCode: err instanceof AIError ? err.code : "unknown",
+    });
+    throw err;
+  }
 }

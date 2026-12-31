@@ -1,7 +1,6 @@
 import type {Metadata} from "next";
 import {cache} from "react";
 import {publicationPreviewMetadata} from "@/lib/publication-preview-metadata";
-import {ShowcaseAudienceRecorder} from "@/components/showcase-audience-recorder";
 import Link from "next/link";
 import {notFound} from "next/navigation";
 import {pointsDb} from "@/lib/points/server";
@@ -23,5 +22,5 @@ export async function generateMetadata({params}:{params:Promise<{token:string}>}
 }
 export default async function SharedPublication({params}:{params:Promise<{token:string}>}){
  const {token}=await params;const {data,body}=await readPublication(token);
- return <main className="public-publication panel">{data.kind==="profile"&&<ShowcaseAudienceRecorder token={token}/>}<header className="public-publication-bar"><Link href="/"><strong>Career Studio</strong></Link><LanguageControls compact/></header><DirectoryPreview body={body.data} kind={data.kind} contact={data.kind==="profile"?{token,enabled:!!data.contact?.enabled,booking:!!data.contact?.booking}:undefined} actions/><footer className="no-print"><Link href="/privacy#showcase-audience">Confidentialité / Privacy</Link></footer></main>;
+ return <main className="public-publication panel"><header className="public-publication-bar"><Link href="/"><strong>Career Studio</strong></Link><LanguageControls compact/></header><DirectoryPreview body={body.data} kind={data.kind} contact={data.kind==="profile"?{token,enabled:!!data.contact?.enabled,booking:!!data.contact?.booking}:undefined} actions/><footer className="no-print"><Link href="/privacy#showcase-audience">Confidentialité / Privacy</Link></footer></main>;
 }

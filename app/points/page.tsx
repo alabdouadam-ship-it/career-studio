@@ -2,7 +2,6 @@ import Link from "next/link";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
-import { accountKind } from "@/lib/account-kind";
 import { accountAccess } from "@/lib/account-access";
 import { LanguageControls } from "@/components/preferences";
 import { getPublicLaunchPromo } from "@/lib/points/launch-promo";
@@ -17,7 +16,7 @@ export default async function PointsPage() {
   const { data } = await db.auth.getUser();
   if (data.user) {
     if ((await accountAccess(db)) === "account") redirect("/account-suspended");
-    redirect(((await accountKind(db)) === "recruiter" ? "/recruiter" : "/") + "?view=points");
+    redirect("/?view=points");
   }
 
   const fr = (await cookies()).get("career-locale")?.value !== "en";

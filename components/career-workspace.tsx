@@ -5,7 +5,6 @@ import { loadSecondaryData } from "@/app/actions/workspace-secondary";
 import { DrivingLicenceControl } from "./driving-licence-control";
 import { WordDownload } from "./word-download";
 import { buildLetterWordBlocks } from "@/lib/word-export";
-import { DIRECTORY_DISCOVERY_ENABLED } from "@/lib/discovery";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
 import { useConfirmAction } from "@/components/confirm-action";
@@ -217,13 +216,26 @@ import {
 import { clearRecovery } from "@/lib/recovery";
 import { clearVoiceRecovery, deleteVoiceRecovery, listVoiceRecovery, suspendVoiceRecovery, resumeVoiceRecovery, type VoiceRecoveryRecord } from "@/lib/voice/recovery";
 
-import { MessagesSquare } from "lucide-react";
 import { CvLayoutControls, CvTemplateSelect } from "./cv-layout-controls";
 import type { CvLayout } from "@/lib/career/cv-layout";
-import { ExchangeNotifications } from "./exchange-notifications";
-import { RecruitmentExchanges } from "./recruitment-exchanges";
 
-import { MemberDirectory, DirectoryWelcome } from "./member-directory";
+import { MemberDirectory } from "./member-directory";
+
+function trackProductEvent(
+  event: "cv_import_succeeded" | "cv_import_failed" | "document_exported",
+  meta?: Record<string, string | number | boolean>,
+) {
+  try {
+    void fetch("/api/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event, meta }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // Non-blocking telemetry
+  }
+}
 
 const CV_THEME_OPTIONS: ReadonlyArray<{ value: (typeof CV_THEMES)[number]; label: string; color: string }> = [
   { value: "cobalt", label: "Cobalt & ink", color: "#3558d9" },
@@ -235,7 +247,6 @@ const CV_THEME_OPTIONS: ReadonlyArray<{ value: (typeof CV_THEMES)[number]; label
 
 type ViewKey =
   | "support"
-  | "directory"
   | "publication"
   | "calendar"
   | "overview"
@@ -248,7 +259,6 @@ type ViewKey =
   | "create"
   | "documents"
   | "points"
-  | "exchanges"
   | "sharing"
   | "history"
   | "cleanup"
@@ -307,9 +317,7 @@ type GeneratedDoc = "cv" | "letter";
 const AI_IMPORT_LIMIT = 55000;
 
 const NAV_ITEMS = [
-  { id: "directory", label: "Search job offers", icon: Search },
   { id: "publication", label: "My professional showcase", icon: UserRound },
-  { id: "exchanges", label: "My exchanges", icon: MessagesSquare },
   { id: "calendar", label: "Calendar", icon: CalendarDays },
   { id: "overview", label: "Overview", icon: House },
   { id: "profile", label: "Personal profile", icon: UserRound },
@@ -608,7 +616,6 @@ function humanDate(start: string, end: string, current?: boolean, locale: Locale
 
 function sectionLabel(view: ViewKey) {
   const labels: Record<ViewKey, string> = {
-    directory: "Search job offers",
     publication: "My professional showcase",
     calendar: "Calendar",
     overview: "Overview",
@@ -622,7 +629,6 @@ function sectionLabel(view: ViewKey) {
     documents: "My documents",
     support: "Support",
     points: "My points",
-    exchanges: "My exchanges",
     sharing: "My sharing links",
     history: "Applications",
     cleanup: "Profile cleanup",
@@ -1832,6 +1838,7 @@ export default function CareerWorkspace({
       unassignedText: importDraft.unassignedText,
     });
     setCvImports((list) => [{ id: importId, fileName: importDraft.fileName, method: importDraft.method, createdAt: new Date().toISOString() }, ...list]);
+    trackProductEvent("cv_import_succeeded", { method: importDraft.method });
     setImportDraft(null);
     setImportPlan(null);
     setView("overview");
@@ -2141,6 +2148,7 @@ export default function CareerWorkspace({
   function finishPrint() {
     const mode = exportCheck?.mode ?? printMode;
     setExportCheck(null);
+    trackProductEvent("document_exported", { format: "pdf", mode });
     // Let React remove the modal and its focus lock before opening print preview.
     window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
       document.getElementById("print-area")?.setAttribute("data-export-approved", "true");
@@ -2506,6 +2514,7 @@ export default function CareerWorkspace({
           await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
         }
         await executeDownload();
+        trackProductEvent("document_exported", { format: "word", mode });
         return;
       }
       setExportCheck({
@@ -2514,7 +2523,10 @@ export default function CareerWorkspace({
         checking: false,
         warnings,
         unsavedLocalExport: localSaveFailed ? t(saveError || "Your application could not be saved. Please try again.") : undefined,
-        onConfirmWord: executeDownload,
+        onConfirmWord: async () => {
+          await executeDownload();
+          trackProductEvent("document_exported", { format: "word", mode });
+        },
       });
     } finally { exportBusy.current = false; }
   }
@@ -2706,8 +2718,8 @@ export default function CareerWorkspace({
               {jobApplicationCount > 0 && <span className="nav-pill-count">{jobApplicationCount}</span>}
             </button>
             <button
-              aria-current={["sharing", "publication", "directory"].includes(view) ? "page" : undefined}
-              className={"nav-item" + (["sharing", "publication", "directory"].includes(view) ? " active" : "")}
+              aria-current={["sharing", "publication"].includes(view) ? "page" : undefined}
+              className={"nav-item" + (["sharing", "publication"].includes(view) ? " active" : "")}
               onClick={() => { if (setView("sharing")) setIsMobileMenuOpen(false); }}
               type="button"
             >
@@ -2715,8 +2727,8 @@ export default function CareerWorkspace({
               <span>{locale === "fr" ? "Partage & Vitrine" : "Share & Showcase"}</span>
             </button>
             <button
-              aria-current={["calendar", "exchanges"].includes(view) ? "page" : undefined}
-              className={"nav-item" + (["calendar", "exchanges"].includes(view) ? " active" : "")}
+              aria-current={view === "calendar" ? "page" : undefined}
+              className={"nav-item" + (view === "calendar" ? " active" : "")}
               onClick={() => { if (setView("calendar")) setIsMobileMenuOpen(false); }}
               type="button"
             >
@@ -2836,7 +2848,7 @@ export default function CareerWorkspace({
                 <kbd>Ctrl K</kbd>
               </button>
               <PointsBadge active={view === "points"} onOpen={() => setView("points")} />
-              <SupportNotifications /><ExchangeNotifications />
+              <SupportNotifications />
               <div className={"save-indicator" + (syncState === "error" ? " save-error" : "")} aria-live="polite">
                 {syncState === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
                 {rejectedChanges.length > 0 ? (
@@ -2934,7 +2946,7 @@ export default function CareerWorkspace({
                 </div>
               </nav>
             )}
-            {["sharing", "publication", "directory"].includes(view) && (
+            {["sharing", "publication"].includes(view) && (
               <nav className="hub-tabs" aria-label={locale === "fr" ? "Partage et vitrine" : "Share & showcase"}>
                 <div className="hub-tabs-list">
                   <button type="button" className={"hub-tab" + (view === "sharing" ? " active" : "")} aria-current={view === "sharing" ? "page" : undefined} onClick={() => setView("sharing")}>
@@ -2942,23 +2954,6 @@ export default function CareerWorkspace({
                   </button>
                   <button type="button" className={"hub-tab" + (view === "publication" ? " active" : "")} aria-current={view === "publication" ? "page" : undefined} onClick={() => setView("publication")}>
                     <span>{locale === "fr" ? "Ma vitrine publique" : "Public showcase"}</span>
-                  </button>
-                  {DIRECTORY_DISCOVERY_ENABLED && (
-                    <button type="button" className={"hub-tab" + (view === "directory" ? " active" : "")} aria-current={view === "directory" ? "page" : undefined} onClick={() => setView("directory")}>
-                      <span>{locale === "fr" ? "Annuaire" : "Directory"}</span>
-                    </button>
-                  )}
-                </div>
-              </nav>
-            )}
-            {["calendar", "exchanges"].includes(view) && (
-              <nav className="hub-tabs" aria-label={locale === "fr" ? "Entretiens et échanges" : "Interviews & messages"}>
-                <div className="hub-tabs-list">
-                  <button type="button" className={"hub-tab" + (view === "calendar" ? " active" : "")} aria-current={view === "calendar" ? "page" : undefined} onClick={() => setView("calendar")}>
-                    <span>{locale === "fr" ? "Calendrier & disponibilités" : "Calendar & slots"}</span>
-                  </button>
-                  <button type="button" className={"hub-tab" + (view === "exchanges" ? " active" : "")} aria-current={view === "exchanges" ? "page" : undefined} onClick={() => setView("exchanges")}>
-                    <span>{locale === "fr" ? "Échanges & invitations" : "Exchanges & invites"}</span>
                   </button>
                 </div>
               </nav>
@@ -3384,9 +3379,7 @@ export default function CareerWorkspace({
             {namingError && (view === "create" || view === "history") && <div className="inline-error" role="alert"><p>{t(namingError.message)}</p><button type="button" className="button button-outline" disabled={namingIds.includes(namingError.id)} onClick={() => void nameFromHistory(namingError.id)}>{locale === "fr" ? "Réessayer le nommage" : "Retry naming"}</button><button type="button" className="button button-quiet" onClick={() => setNamingError(null)}>{locale === "fr" ? "Fermer" : "Close"}</button></div>}
             {view === "support" && <WorkspaceSupport />}
             {view === "points" && <PointsWallet />}
-            {view === "directory" && <MemberDirectory key="browse" mode={DIRECTORY_DISCOVERY_ENABLED ? "browse" : "publish"} kind="candidate" data={workspace} />}
             {view === "publication" && <MemberDirectory key="publish" mode="publish" kind="candidate" data={workspace} />}
-            {view === "exchanges" && <RecruitmentExchanges kind="candidate" voice={voice} />}
             {view === "calendar" && (
               <CareerCalendar
                 feed={calendarFeed}
@@ -3436,7 +3429,6 @@ export default function CareerWorkspace({
                 account={account}
               />
             )}
-            {view === "overview" && <DirectoryWelcome recruiter={false} onOpen={() => setView("directory")} onPublish={() => setView("publication")} />}
 
             {view === "profile" && (
               <><section className="panel profile-tools" aria-label={t("Profile tools")}><button type="button" className="button button-outline" onClick={() => setView("cleanup")}><Sparkles size={16} />{t("Profile cleanup")}</button><button type="button" className="button button-outline" disabled={syncState !== "saved" || generating.length > 0 || analyzingMatch} onClick={() => setVersionsOpen(true)}><HistoryIcon size={16} />{t("Version history")}</button></section>

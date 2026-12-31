@@ -91,12 +91,14 @@ export function packPromoLabel(pack: PointPack, locale: string): string {
 }
 
 export function formatUsdCents(cents: number, locale: string): string {
-  return new Intl.NumberFormat(locale === "en" ? "en-US" : "fr-FR", {
+  return new Intl.NumberFormat(locale === "en" ? "en-IE" : "fr-FR", {
     style: "currency",
-    currency: "USD",
+    currency: "EUR",
     currencyDisplay: "narrowSymbol",
   }).format(cents / 100);
 }
+
+export const formatPackCents = formatUsdCents;
 
 export function dollarsToCents(raw: string | number): number | null {
   const cleaned = String(raw).trim().replace(",", ".");

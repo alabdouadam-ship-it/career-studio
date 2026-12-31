@@ -20,7 +20,7 @@ function paidSession(overrides: Partial<StripeWebhookSession> = {}): StripeWebho
     payment_intent: "pi_test_123",
     client_reference_id: VALID_USER_ID,
     amount_total: 500,
-    currency: "usd",
+    currency: "eur",
     livemode: false,
     metadata: {
       user_id: VALID_USER_ID,
