@@ -1,8 +1,21 @@
+import { stripInvisibleControlChars } from "./text-safe.ts";
+
 export type WordBlock = {
   text: string;
   kind?: "title" | "subtitle" | "heading" | "subheading" | "bullet";
   cells?: string[];
 };
+
+const HAS_RTL = /[\u0591-\u07FF\uFB1D-\uFDFD\uFE70-\uFEFC]/;
+const STRONG_LTR = /[A-Za-z\u00C0-\u024F\u0370-\u052F]/;
+
+function isRtlParagraph(text: string): boolean {
+  for (const ch of text) {
+    if (HAS_RTL.test(ch)) return true;
+    if (STRONG_LTR.test(ch)) return false;
+  }
+  return false;
+}
 
 /** Read only the rendered document, never the surrounding private workspace. */
 export function documentBlocks(element: HTMLElement): WordBlock[] {
@@ -168,6 +181,11 @@ export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
   const { Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, WidthType, BorderStyle, ShadingType } =
     await import("docx");
   const children = blocks
+    .map((block) => ({
+      ...block,
+      text: stripInvisibleControlChars(block.text),
+      cells: block.cells?.map((cell) => stripInvisibleControlChars(cell)),
+    }))
     .filter((block) => block.text.trim())
     .map((block) => {
       if (block.cells?.length) {
@@ -178,8 +196,10 @@ export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
               cantSplit: true,
               children: Array.from(
                 { length: 3 },
-                (_, column) =>
-                  new TableCell({
+                (_, column) => {
+                  const cellText = block.cells![i + column] ?? "";
+                  const cellRtl = isRtlParagraph(cellText);
+                  return new TableCell({
                     width: { size: 100 / 3, type: WidthType.PERCENTAGE },
                     shading: { type: ShadingType.CLEAR, fill: "F4F8F6" },
                     borders: {
@@ -191,11 +211,13 @@ export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
                     margins: { top: 70, bottom: 70, left: 100, right: 100 },
                     children: [
                       new Paragraph({
+                        bidirectional: cellRtl || undefined,
                         spacing: { after: 0, before: 0 },
-                        children: (block.cells![i + column] ?? "").split("\n").map(
+                        children: cellText.split("\n").map(
                           (text, index) =>
                             new TextRun({
                               text,
+                              rightToLeft: HAS_RTL.test(text) || undefined,
                               break: index ? 1 : 0,
                               bold: index === 0,
                               size: 20,
@@ -204,7 +226,8 @@ export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
                         ),
                       }),
                     ],
-                  }),
+                  });
+                },
               ),
             }),
           );
@@ -216,8 +239,10 @@ export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
       const isSubtitle = block.kind === "subtitle";
       const isHeading = block.kind === "heading";
       const isSubheading = block.kind === "subheading";
+      const paragraphRtl = isRtlParagraph(block.text);
 
       return new Paragraph({
+        bidirectional: paragraphRtl || undefined,
         heading: isTitle
           ? HeadingLevel.TITLE
           : isHeading
@@ -246,6 +271,7 @@ export async function makeWordDocument(blocks: WordBlock[], language = "fr") {
             const isPlaceholder = /^\[(?:à confirmer|a confirmer|to confirm)[^\]]*\]$/i.test(part);
             return new TextRun({
               text: part,
+              rightToLeft: HAS_RTL.test(part) || undefined,
               break: lineIndex && segIndex === 0 ? 1 : 0,
               bold: isPlaceholder ? true : baseBold,
               highlight: isPlaceholder ? "yellow" : undefined,

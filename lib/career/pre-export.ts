@@ -1,9 +1,36 @@
 import { confirmationMarkers } from "../ai/confirmations.ts";
+import { dateValue, isOngoing } from "./chronology.ts";
 import type { Profile } from "./types.ts";
 
 export type ExportMode = "cv" | "letter" | "both";
 /** `detail` shows raw values (names, placeholders) after a translated label. */
 export type ExportWarning = { id: string; message: string; action: "contact" | "cv" | "letter"; field?: string; pages?: number; detail?: { label: string; value: string } };
+
+const EMAIL_SYNTAX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function hasInvalidNumericMonth(raw: string): boolean {
+  const value = raw.trim();
+  if (!value) return false;
+  // YYYY-MM or YYYY/MM or YYYY-MM-DD
+  const ym = /^(?:19|20)\d{2}[-/](\d{1,2})(?:[-/]\d{1,2})?$/.exec(value);
+  if (ym) {
+    const m = Number(ym[1]);
+    if (m < 1 || m > 12) return true;
+  }
+  // MM/YYYY or MM-YYYY
+  const my = /^(\d{1,2})[-/](?:19|20)\d{2}$/.exec(value);
+  if (my) {
+    const m = Number(my[1]);
+    if (m < 1 || m > 12) return true;
+  }
+  // DD/MM/YYYY or DD-MM-YYYY
+  const dmy = /^\d{1,2}[-/](\d{1,2})[-/](?:19|20)\d{2}$/.exec(value);
+  if (dmy) {
+    const m = Number(dmy[1]);
+    if (m < 1 || m > 12) return true;
+  }
+  return false;
+}
 
 // Legal forms ignored when comparing company names ("Acme SAS" is "Acme").
 const LEGAL_FORMS = new Set(["sas", "sasu", "sa", "sarl", "eurl", "snc", "sca", "inc", "ltd", "llc", "llp", "plc", "gmbh", "ag", "bv", "nv", "srl", "spa", "corp", "co"]);
@@ -55,14 +82,62 @@ export function preExportWarnings(input: {
   company?: string; otherCompanies?: string[]; employers?: string[];
   hiddenContactFields?: string[];
   checkCvLength?: boolean;
+  experiences?: Array<{ role: string; company: string; startDate: string; endDate: string; current?: boolean; showOnCv?: boolean }>;
+  education?: Array<{ qualification: string; institution: string; startDate: string; endDate: string }>;
 }): ExportWarning[] {
   const warnings: ExportWarning[] = [];
   for (const [field, message] of [["name", "Add your name before exporting."], ["email", "Your email address is missing."], ["phone", "Your phone number is missing."], ["location", "Your city or location is missing."]] as const) {
     if (!input.hiddenContactFields?.includes(field) && !input.profile[field].trim()) warnings.push({ id: field, field, message, action: "contact" });
   }
+  const emailTrimmed = input.profile.email.trim();
+  if (!input.hiddenContactFields?.includes("email") && emailTrimmed && !EMAIL_SYNTAX.test(emailTrimmed)) {
+    warnings.push({ id: "email-invalid", field: "email", message: "Your email address does not look valid.", action: "contact" });
+  }
   if (input.mode !== "letter") {
     if (input.cvConfirmations?.length) warnings.push({ id: "cv-confirmations", message: "Review the information AI asked you to confirm before exporting this CV.", action: "cv", detail: { label: "Information to confirm: ", value: input.cvConfirmations.join(" · ") } });
     if (input.cvOutdated) warnings.push({ id: "cv-outdated", message: "Your profile, job details, or instructions changed after this CV was generated.", action: "cv" });
+    const badDates: string[] = [];
+    let hasIncompleteEntry = false;
+    for (const exp of input.experiences ?? []) {
+      if (exp.showOnCv === false) continue;
+      if (!exp.role.trim() && !exp.company.trim()) hasIncompleteEntry = true;
+      const startBad = hasInvalidNumericMonth(exp.startDate);
+      const endBad = !exp.current && hasInvalidNumericMonth(exp.endDate);
+      const startVal = dateValue(exp.startDate);
+      const endVal = exp.current || isOngoing(exp.endDate) ? null : dateValue(exp.endDate);
+      const inverted = startVal !== null && endVal !== null && endVal < startVal;
+      if (startBad || endBad || inverted) {
+        const label = [exp.startDate.trim(), exp.current ? "" : exp.endDate.trim()].filter(Boolean).join(" — ");
+        if (label) badDates.push(label);
+      }
+    }
+    for (const edu of input.education ?? []) {
+      if (!edu.qualification.trim() && !edu.institution.trim()) hasIncompleteEntry = true;
+      const startBad = hasInvalidNumericMonth(edu.startDate);
+      const endBad = hasInvalidNumericMonth(edu.endDate);
+      const startVal = dateValue(edu.startDate);
+      const endVal = isOngoing(edu.endDate) ? null : dateValue(edu.endDate);
+      const inverted = startVal !== null && endVal !== null && endVal < startVal;
+      if (startBad || endBad || inverted) {
+        const label = [edu.startDate.trim(), edu.endDate.trim()].filter(Boolean).join(" — ");
+        if (label) badDates.push(label);
+      }
+    }
+    if (badDates.length) {
+      warnings.push({
+        id: "cv-dates",
+        message: "Some experience or education dates look invalid or inverted. Check your timeline before exporting.",
+        action: "cv",
+        detail: { label: "Dates to check: ", value: badDates.slice(0, 3).join(" · ") },
+      });
+    }
+    if (hasIncompleteEntry) {
+      warnings.push({
+        id: "cv-incomplete-entries",
+        message: "Some CV entries are missing a title or degree. Complete or remove them before exporting.",
+        action: "cv",
+      });
+    }
     if (input.checkCvLength !== false && input.cvPages === null) warnings.push({ id: "length-unavailable", message: "CV length could not be measured. Check the print preview before saving.", action: "cv" });
     else if (input.checkCvLength !== false && input.cvPages !== null && input.cvPages > 2) warnings.push({ id: "cv-length", message: "Your CV exceeds the suggested two A4 pages.", action: "cv", pages: input.cvPages });
   }

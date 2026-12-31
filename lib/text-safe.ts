@@ -1,8 +1,11 @@
-// UTF-16 surrogate-safe string truncation and lone-surrogate sanitization.
+// UTF-16 surrogate-safe string truncation, lone-surrogate sanitization, and
+// invisible / BiDi-override control character removal.
 // Prevents cutting inside emoji/supplementary code points (which produces a lone
-// surrogate that Postgres jsonb rejects with an unrecoverable error).
+// surrogate that Postgres jsonb rejects with an unrecoverable error) and prevents
+// invisible control chars (U+202E, U+200B, C0) from corrupting PDF/Word/ATS text.
 
 const SURROGATE_RE = /[\uD800-\uDFFF]/;
+const INVISIBLE_CONTROL_RE = /[\u202A-\u202E\u2066-\u2069\u200B\uFEFF\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
 
 /** Removes unpaired UTF-16 high/low surrogates while preserving valid surrogate pairs. */
 export function stripLoneSurrogates(value: string): string {
@@ -25,6 +28,12 @@ export function stripLoneSurrogates(value: string): string {
   return out;
 }
 
+/** Removes BiDi overrides/isolates, zero-width spaces, BOM, C0 control chars, and lone surrogates while preserving ZWJ emoji. */
+export function stripInvisibleControlChars(value: string): string {
+  if (!value) return "";
+  return stripLoneSurrogates(value.replace(INVISIBLE_CONTROL_RE, ""));
+}
+
 /**
  * Slices `value` to at most `max` UTF-16 code units without ever splitting a
  * surrogate pair, and strips any pre-existing lone surrogates.
@@ -39,4 +48,10 @@ export function safeSlice(value: string, max: number): string {
     end -= 1;
   }
   return stripLoneSurrogates(value.slice(0, end));
+}
+
+/** Strips invisible control chars and optionally clamps length safely without splitting surrogate pairs. */
+export function cleanText(value: string, max?: number): string {
+  const cleaned = stripInvisibleControlChars(value);
+  return typeof max === "number" ? safeSlice(cleaned, max) : cleaned;
 }

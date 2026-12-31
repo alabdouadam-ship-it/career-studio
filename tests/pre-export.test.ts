@@ -89,3 +89,26 @@ test("parenthetical notes in offer company name do not trigger a false missing-c
     ["letter-company-missing"],
   );
 });
+
+test("preExportWarnings flags invalid email, invalid/inverted dates, and incomplete entries without false positives", () => {
+  assert.deepEqual(ids({ ...base, profile: { ...profile, email: "abc" } }), ["email-invalid"]);
+  assert.deepEqual(
+    ids({
+      ...base,
+      experiences: [
+        { role: "Dev", company: "Acme", startDate: "2024-13", endDate: "2023", current: false },
+        { role: "", company: "", startDate: "", endDate: "", current: false },
+      ],
+      education: [{ qualification: "Master", institution: "Univ", startDate: "2022", endDate: "2020" }],
+    }),
+    ["cv-dates", "cv-incomplete-entries"],
+  );
+  assert.deepEqual(
+    ids({
+      ...base,
+      experiences: [{ role: "Dev", company: "Acme", startDate: "2021-03", endDate: "2024-06", current: false }],
+      education: [{ qualification: "Master", institution: "Univ", startDate: "2018", endDate: "2020" }],
+    }),
+    [],
+  );
+});

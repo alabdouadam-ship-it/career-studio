@@ -1688,6 +1688,18 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
   background: #fff;
   box-shadow: 0 5px 18px rgba(29, 41, 70, 0.075);
   font-family: Arial, Helvetica, sans-serif;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.resume-identity {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.resume-ltr-isolate {
+  unicode-bidi: isolate;
 }
 
 .resume-header {
@@ -1736,6 +1748,14 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
   display: flex;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.resume-contact-list a,
+.resume-contact-list span {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .resume-contact-list svg {
@@ -1776,10 +1796,18 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
   font-size: 11px;
   line-height: 1.62;
   white-space: pre-line;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .resume-summary p {
   font-size: 11px;
+}
+
+.resume-entry {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .resume-entry + .resume-entry {
@@ -1791,6 +1819,15 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
   align-items: flex-start;
   justify-content: space-between;
   gap: 11px;
+}
+
+.resume-entry-heading > div {
+  min-width: 0;
+}
+
+.resume-description-list li {
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .resume-entry-heading strong,
@@ -2963,16 +3000,23 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
     padding: 14mm var(--cv-margin, 15mm) !important;
   }
 
-  .resume-section h2 {
+  .resume-section h2,
+  .resume-entry-heading {
     break-after: avoid;
     page-break-after: avoid;
   }
 
-  .resume-entry,
+  .resume-entry-heading,
   .resume-skill-group,
   .resume-small-entry {
     break-inside: avoid;
     page-break-inside: avoid;
+  }
+
+  .resume-section p,
+  .resume-description-list li {
+    orphans: 3;
+    widows: 3;
   }
 
   .resume-paper {

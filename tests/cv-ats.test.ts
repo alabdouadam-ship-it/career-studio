@@ -12,6 +12,7 @@ import {buildSharedCv,DEFAULT_SHARE_OPTIONS,sharedCvSchema} from "../lib/career/
 import {translate} from "../lib/i18n.ts";
 import {emptyApplication,applicationToRow,applicationFromRow} from "../lib/career/applications.ts";
 import {normalizeCvDate} from "../lib/career/date-format.ts";
+import {descriptionBlocks} from "../lib/career/description-blocks.ts";
 
 // Render the actual component with only the browser preferences/QR boundary replaced.
 const require=createRequire(import.meta.url);
@@ -82,7 +83,7 @@ test("CV omits CURRICULUM VITAE kicker so candidate name is first, and single-co
  assert.ok(expPos > 0 && eduPos > expPos && skillsPos > eduPos && hobbyPos > skillsPos);
 
  // Skill chips include hidden text separator between items (not after last).
- assert.match(singleHtml, /Python<span class="visually-hidden"> ; <\/span><\/li><li>SQL<\/li>/);
+ assert.match(singleHtml, /Python<span class="visually-hidden"> ; <\/span><\/li><li[^>]*>SQL<\/li>/);
 });
 
 test("normalizeCvDate standardizes numeric and textual dates in FR and EN", () => {
@@ -93,4 +94,42 @@ test("normalizeCvDate standardizes numeric and textual dates in FR and EN", () =
  assert.equal(normalizeCvDate("juillet 2025", "fr"), "Juil. 2025");
  assert.equal(normalizeCvDate("juillet 2025", "en"), "Jul 2025");
  assert.equal(normalizeCvDate("2019", "fr"), "2019");
+});
+
+test("RTL/LTR safety: Arabic-Indic phone, Arabic summary date range, unsafe links, invisible chars, and uncategorized skills", () => {
+ const edgeFixture = {
+  ...fixture,
+  profile: {
+   ...fixture.profile,
+   name: "أحمد\u202E علي\u200B",
+   phone: "٠٦ ١٢ ٣٤ ٥٦ ٧٨",
+   website: "javascript:alert(1)",
+   summary: "خبرة 8 سنوات في React و Node.js (2019–2024)\n\n\n\nفقرة ثانية",
+  },
+  skills: [
+   { id: "s1", name: "Jira", category: "Outils", notes: "" },
+   { id: "s2", name: "Gestion d'équipe", category: "", notes: "" },
+  ],
+ };
+ const html = renderToStaticMarkup(createElement(renderedModule.exports.ResumeDocument, { ...edgeFixture, includeImportedText: false, theme: "cobalt", structure: "single", linkedinQr: false, language: "fr" }));
+
+ // BiDi override U+202E and ZWSP U+200B stripped
+ assert.ok(!html.includes("\u202E") && !html.includes("\u200B"));
+ // Unsafe javascript: URL omitted from contacts
+ assert.doesNotMatch(html, /javascript:alert/);
+ // Arabic-Indic phone isolated in LTR with <bdi> per digit group
+ assert.match(html, /<span dir="ltr" class="resume-ltr-isolate"><bdi>٠٦<\/bdi> <bdi>١٢<\/bdi> <bdi>٣٤<\/bdi> <bdi>٥٦<\/bdi> <bdi>٧٨<\/bdi><\/span>/);
+ // Arabic summary has dir="auto", isolates (2019–2024) in <bdi dir="ltr">, and collapses 4 newlines into 2
+ assert.match(html, /<p dir="auto">خبرة 8 سنوات في React و Node\.js \(<bdi dir="ltr">2019–2024<\/bdi>\)\n\nفقرة ثانية<\/p>/);
+ // Uncategorized skill alongside a categorized skill gets its own "Autres compétences" heading
+ assert.match(html, /<strong dir="auto">Outils<\/strong>/);
+ assert.match(html, /<strong dir="auto">Autres compétences<\/strong>/);
+});
+
+test("descriptionBlocks recognizes dashes, bullets, and numbered lists", () => {
+ const blocks = descriptionBlocks("Intro\n– Point un\n— Point deux\n1. Numéro un\n2) Numéro deux\n▪ Carré");
+ assert.equal(blocks.length, 2);
+ assert.equal(blocks[0].kind, "paragraph");
+ assert.equal(blocks[1].kind, "list");
+ assert.deepEqual(blocks[1].lines, ["Point un", "Point deux", "Numéro un", "Numéro deux", "Carré"]);
 });

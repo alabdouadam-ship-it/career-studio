@@ -109,7 +109,19 @@ import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from 
 import { requestAI } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
 import { extractDocumentText } from "@/lib/document-text";
-import { safeSlice } from "@/lib/text-safe";
+import { safeSlice, stripInvisibleControlChars } from "@/lib/text-safe";
+
+const PROFILE_LIMITS: Record<keyof Profile, number> = {
+  name: 200,
+  title: 200,
+  email: 320,
+  phone: 80,
+  location: 200,
+  website: 500,
+  linkedin: 500,
+  summary: 6000,
+  drivingLicense: 80,
+};
 import { accountInitials, type AccountIdentity } from "@/lib/account";
 import Image from "next/image";
 import { savedCount, type Locale } from "@/lib/i18n";
@@ -1877,7 +1889,10 @@ export default function CareerWorkspace({
     if (!activeForm) return;
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
-    const text = (name: string, fallback = "") => String(form.get(name) ?? fallback).trim();
+    const text = (name: string, fallback = "", max?: number) => {
+      const cleaned = stripInvisibleControlChars(String(form.get(name) ?? fallback).trim());
+      return typeof max === "number" ? safeSlice(cleaned, max) : cleaned;
+    };
     // A tag being typed but not added is not saved silently: the user adds or discards it.
     const pending = [...form.entries()].find(([name, value]) => name.endsWith(":pending") && String(value).trim());
     if (pending) {
@@ -1888,9 +1903,10 @@ export default function CareerWorkspace({
     const id = String(activeForm.item?.id ?? newId());
     // Editing keeps the record's link to the CV it was imported from.
     // Saving the form marks the record as edited, which protects it from "Replace" on a later CV import.
+    const notesLimit = activeForm.section === "skill" || activeForm.section === "hobby" ? 4000 : 10000;
     const meta = {
       id,
-      notes: text("notes"),
+      notes: text("notes", "", notesLimit),
       sourceImportId: typeof activeForm.item?.sourceImportId === "string" ? activeForm.item.sourceImportId : null,
       edited: true,
     };
@@ -1902,14 +1918,14 @@ export default function CareerWorkspace({
     if (activeForm.section === "experience") {
       const item: Experience = {
         ...meta,
-        role: text("role"),
-        company: text("company"),
-        location: text("location"),
-        startDate: text("startDate"),
-        endDate: text("endDate"),
+        role: text("role", "", 200),
+        company: text("company", "", 200),
+        location: text("location", "", 200),
+        startDate: text("startDate", "", 60),
+        endDate: text("endDate", "", 60),
         showOnCv: activeForm.item?.showOnCv !== false,
         current: form.get("current") === "on",
-        description: text("description"),
+        description: text("description", "", 10000),
         skills: parseExperienceSkills(form.getAll("experienceSkills")),
       };
       const result = saveExperienceChanges(workspace, item, newId);
@@ -1921,12 +1937,12 @@ export default function CareerWorkspace({
     } else if (activeForm.section === "education") {
       const item: Education = {
         ...meta,
-        qualification: text("qualification"),
-        institution: text("institution"),
-        location: text("location"),
-        startDate: text("startDate"),
-        endDate: text("endDate"),
-        details: text("details"),
+        qualification: text("qualification", "", 300),
+        institution: text("institution", "", 200),
+        location: text("location", "", 200),
+        startDate: text("startDate", "", 60),
+        endDate: text("endDate", "", 60),
+        details: text("details", "", 6000),
       };
       key = "education";
       label = t("Education") + " · " + (item.qualification || t("Untitled qualification"));
@@ -1934,7 +1950,7 @@ export default function CareerWorkspace({
       apply = (current) => ({ ...current, education: upsertInList(current.education, item) });
       nextView = "education";
     } else if (activeForm.section === "skill") {
-      const item: Skill = { ...meta, name: text("name"), category: text("category") };
+      const item: Skill = { ...meta, name: text("name", "", 120), category: text("category", "", 80) };
       // One profile skill per name (case-insensitive), as enforced by the database.
       const duplicate = workspace.skills.some((entry) => entry.id !== id && entry.name.toLocaleLowerCase() === item.name.toLocaleLowerCase());
       if (duplicate) {
@@ -1950,8 +1966,8 @@ export default function CareerWorkspace({
       const kind = text("kind", "hobby");
       const item: Hobby = {
         ...meta,
-        name: text("name"),
-        details: text("details"),
+        name: text("name", "", 200),
+        details: text("details", "", 2000),
         showOnCv: form.get("showOnCv") === "on",
         kind: kind === "interest" || kind === "habit" ? kind : "hobby",
       };
@@ -1963,13 +1979,13 @@ export default function CareerWorkspace({
     } else {
       const item: Credential = {
         ...meta,
-        name: text("name"),
-        issuer: text("issuer"),
-        type: text("type", "Certificate"),
-        issueDate: text("issueDate"),
-        expiryDate: text("expiryDate"),
-        credentialId: text("credentialId"),
-        url: text("url"),
+        name: text("name", "", 300),
+        issuer: text("issuer", "", 200),
+        type: text("type", "Certificate", 80),
+        issueDate: text("issueDate", "", 60),
+        expiryDate: text("expiryDate", "", 60),
+        credentialId: text("credentialId", "", 120),
+        url: text("url", "", 500),
       };
       key = "credentials";
       label = t("Certificate") + " · " + (item.name || t("Untitled credential"));
@@ -2481,6 +2497,7 @@ export default function CareerWorkspace({
         mode, profile: workspace.profile, cvOutdated: freshCvOutdated, letterOutdated: freshLetterOutdated, cvPages: pages, cvConfirmations: freshApp.tailoredCv?.confirmations, letterText: freshApp.letterText,
         // The letter's recipient is checked against the selected offer and the other applications' companies.
         company: freshApp.company, otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company), employers: workspace.experiences.map((item) => item.company),
+        experiences: workspace.experiences, education: workspace.education,
       });
       setExportCheck({
         mode,
@@ -2516,6 +2533,8 @@ export default function CareerWorkspace({
         company: freshApp.company,
         otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company),
         employers: workspace.experiences.map((item) => item.company),
+        experiences: workspace.experiences,
+        education: workspace.education,
       });
       if (!shouldOpenExportDialog({ warningsCount: warnings.length, localSaveFailed: Boolean(localSaveFailed) })) {
         if (refreshed) {
@@ -3875,6 +3894,7 @@ export default function CareerWorkspace({
                       <input
                         autoFocus
                         defaultValue={fieldValue("role")}
+                        maxLength={200}
                         name="role"
                         placeholder={t("e.g. Project manager")}
                         required
@@ -3883,6 +3903,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Company")}>
                       <input
                         defaultValue={fieldValue("company")}
+                        maxLength={200}
                         name="company"
                         placeholder={t("Organization")}
                       />
@@ -3890,6 +3911,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Location")}>
                       <input
                         defaultValue={fieldValue("location")}
+                        maxLength={200}
                         name="location"
                         placeholder={t("City, country or Remote")}
                       />
@@ -3898,6 +3920,7 @@ export default function CareerWorkspace({
                       <FormField label={t("From")}>
                         <input
                           defaultValue={fieldValue("startDate")}
+                          maxLength={60}
                           name="startDate"
                           placeholder={t("e.g. Jan 2022")}
                         />
@@ -3906,6 +3929,7 @@ export default function CareerWorkspace({
                         <input
                           defaultValue={fieldValue("endDate")}
                           disabled={Boolean(activeForm.item?.current)}
+                          maxLength={60}
                           name="endDate"
                           placeholder={t("e.g. Mar 2025")}
                         />
@@ -3929,6 +3953,7 @@ export default function CareerWorkspace({
                   <FormField label={t("What you did")}>
                     <textarea
                       defaultValue={fieldValue("description")}
+                      maxLength={10000}
                       name="description"
                       placeholder={t("Responsibilities, achievements, or outcomes — one point per line.")}
                       rows={5}
@@ -3952,6 +3977,7 @@ export default function CareerWorkspace({
                     <input
                       autoFocus
                       defaultValue={fieldValue("qualification")}
+                      maxLength={300}
                       name="qualification"
                       placeholder={t("e.g. Diploma in business management")}
                       required
@@ -3961,6 +3987,7 @@ export default function CareerWorkspace({
                     <FormField label={t("School or institution")}>
                       <input
                         defaultValue={fieldValue("institution")}
+                        maxLength={200}
                         name="institution"
                         placeholder={t("Institution name")}
                       />
@@ -3968,6 +3995,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Location")}>
                       <input
                         defaultValue={fieldValue("location")}
+                        maxLength={200}
                         name="location"
                         placeholder={t("City, country")}
                       />
@@ -3975,6 +4003,7 @@ export default function CareerWorkspace({
                     <FormField label={t("From")}>
                       <input
                         defaultValue={fieldValue("startDate")}
+                        maxLength={60}
                         name="startDate"
                         placeholder={t("e.g. 2018")}
                       />
@@ -3982,6 +4011,7 @@ export default function CareerWorkspace({
                     <FormField label={t("To")}>
                       <input
                         defaultValue={fieldValue("endDate")}
+                        maxLength={60}
                         name="endDate"
                         placeholder={t("e.g. 2020")}
                       />
@@ -3990,6 +4020,7 @@ export default function CareerWorkspace({
                   <FormField label={t("Details")}>
                     <textarea
                       defaultValue={fieldValue("details")}
+                      maxLength={6000}
                       name="details"
                       placeholder={t("Relevant subjects, honours, or additional details.")}
                       rows={3}
@@ -3999,10 +4030,11 @@ export default function CareerWorkspace({
               )}
               {activeForm.section === "skill" && (
                 <div className="form-grid">
-                  <SuggestionInput key={String(activeForm.item?.id ?? "new-skill")} name="name" label={t("Skill")} initial={fieldValue("name")} catalog={skillSuggestions} existing={workspace.skills.map((skill) => skill.name)} required />
+                  <SuggestionInput key={String(activeForm.item?.id ?? "new-skill")} name="name" label={t("Skill")} initial={fieldValue("name")} catalog={skillSuggestions} existing={workspace.skills.map((skill) => skill.name)} maxLength={120} required />
                   <FormField label={t("Category (optional)")} help={t("Choose an existing category or type your own. This makes your skills easier to find.")}>
                     <input list="profile-skill-categories"
                       defaultValue={fieldValue("category")}
+                      maxLength={80}
                       name="category"
                       placeholder={t("e.g. Leadership, software, language")}
                     /><datalist id="profile-skill-categories">{[...new Set(workspace.skills.map(s => s.category.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, locale)).map(category => <option key={category} value={category} />)}</datalist>
@@ -4011,7 +4043,7 @@ export default function CareerWorkspace({
               )}
               {activeForm.section === "hobby" && (
                 <>
-                  <SuggestionInput key={String(activeForm.item?.id ?? "new-hobby")} name="name" label={t("Hobby or interest")} initial={fieldValue("name")} catalog={hobbySuggestions} required />
+                  <SuggestionInput key={String(activeForm.item?.id ?? "new-hobby")} name="name" label={t("Hobby or interest")} initial={fieldValue("name")} catalog={hobbySuggestions} maxLength={200} required />
                   <FormField label={t("Type")}>
                     <select name="kind" defaultValue={fieldValue("kind") || "hobby"}>
                       <option value="hobby">{t("Hobby")}</option>
@@ -4035,6 +4067,7 @@ export default function CareerWorkspace({
                       <input
                         autoFocus
                         defaultValue={fieldValue("name")}
+                        maxLength={300}
                         name="name"
                         placeholder={t("e.g. First aid certificate")}
                         required
@@ -4043,6 +4076,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Type")}>
                       <input
                         defaultValue={fieldValue("type") || t("Certificate")}
+                        maxLength={80}
                         name="type"
                         placeholder={t("Certificate, licence, membership…")}
                       />
@@ -4050,6 +4084,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Issued by")}>
                       <input
                         defaultValue={fieldValue("issuer")}
+                        maxLength={200}
                         name="issuer"
                         placeholder={t("Awarding organization")}
                       />
@@ -4057,6 +4092,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Credential ID (optional)")}>
                       <input
                         defaultValue={fieldValue("credentialId")}
+                        maxLength={120}
                         name="credentialId"
                         placeholder={t("Reference number")}
                       />
@@ -4064,6 +4100,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Issue date")}>
                       <input
                         defaultValue={fieldValue("issueDate")}
+                        maxLength={60}
                         name="issueDate"
                         placeholder={t("e.g. Jun 2024")}
                       />
@@ -4071,6 +4108,7 @@ export default function CareerWorkspace({
                     <FormField label={t("Expiry date")}>
                       <input
                         defaultValue={fieldValue("expiryDate")}
+                        maxLength={60}
                         name="expiryDate"
                         placeholder={t("e.g. Jun 2027")}
                       />
@@ -4079,6 +4117,7 @@ export default function CareerWorkspace({
                   <FormField label={t("Verification link (optional)")}>
                     <input
                       defaultValue={fieldValue("url")}
+                      maxLength={500}
                       name="url"
                       placeholder="https://"
                       type="url"
@@ -4861,8 +4900,12 @@ function ProfileView({
 }) {
   const { t } = usePreferences();
   function update(name: keyof Profile, value: string) {
-    onChange({ ...profile, [name]: value });
+    const limit = PROFILE_LIMITS[name];
+    const sanitized = safeSlice(stripInvisibleControlChars(value), limit);
+    onChange({ ...profile, [name]: sanitized });
   }
+  const nearLimitHelp = (value: string, max: number) =>
+    value.length >= Math.floor(max * 0.8) ? `${value.length} / ${max}` : undefined;
 
   return (
     <div className="view-stack">
@@ -4874,24 +4917,24 @@ function ProfileView({
             <div className="profile-avatar">{profile.name ? profile.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase() : <UserRound size={20} />}</div>
           </div>
           <div className="form-grid">
-            <FormField label={t("Full name")} required>
-              <input autoComplete="name" data-profile-field="name" onChange={(event) => update("name", event.target.value)} placeholder={t("Your full name")} value={profile.name} />
+            <FormField label={t("Full name")} help={nearLimitHelp(profile.name, PROFILE_LIMITS.name)} required>
+              <input autoComplete="name" data-profile-field="name" maxLength={PROFILE_LIMITS.name} onChange={(event) => update("name", event.target.value)} placeholder={t("Your full name")} value={profile.name} />
             </FormField>
-            <FormField label={t("Professional title")}>
-              <input data-profile-field="title" onChange={(event) => update("title", event.target.value)} placeholder={t("e.g. Operations manager")} value={profile.title} />
+            <FormField label={t("Professional title")} help={nearLimitHelp(profile.title, PROFILE_LIMITS.title)}>
+              <input data-profile-field="title" maxLength={PROFILE_LIMITS.title} onChange={(event) => update("title", event.target.value)} placeholder={t("e.g. Operations manager")} value={profile.title} />
             </FormField>
-            <FormField label={t("Email")}>
-              <input autoComplete="email" data-profile-field="email" onChange={(event) => update("email", event.target.value)} placeholder="you@example.com" type="email" value={profile.email} />
+            <FormField label={t("Email")} help={nearLimitHelp(profile.email, PROFILE_LIMITS.email)}>
+              <input autoComplete="email" data-profile-field="email" maxLength={PROFILE_LIMITS.email} onChange={(event) => update("email", event.target.value)} placeholder="you@example.com" type="email" value={profile.email} />
             </FormField>
-            <FormField label={t("Phone")}>
-              <input autoComplete="tel" data-profile-field="phone" onChange={(event) => update("phone", event.target.value)} placeholder="+1 555 010 2040" type="tel" value={profile.phone} />
+            <FormField label={t("Phone")} help={nearLimitHelp(profile.phone, PROFILE_LIMITS.phone)}>
+              <input autoComplete="tel" data-profile-field="phone" maxLength={PROFILE_LIMITS.phone} onChange={(event) => update("phone", event.target.value)} placeholder="+1 555 010 2040" type="tel" value={profile.phone} />
             </FormField>
-            <FormField label={t("Location")}>
-              <input autoComplete="address-level2" data-profile-field="location" onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
+            <FormField label={t("Location")} help={nearLimitHelp(profile.location, PROFILE_LIMITS.location)}>
+              <input autoComplete="address-level2" data-profile-field="location" maxLength={PROFILE_LIMITS.location} onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
             </FormField>
             <DrivingLicenceControl value={profile.drivingLicense ?? ""} onChange={value => update("drivingLicense", value)} />
-            <FormField label={t("Website")}>
-              <input onChange={(event) => update("website", event.target.value)} placeholder="yourwebsite.com" value={profile.website} />
+            <FormField label={t("Website")} help={nearLimitHelp(profile.website, PROFILE_LIMITS.website)}>
+              <input maxLength={PROFILE_LIMITS.website} onChange={(event) => update("website", event.target.value)} placeholder="yourwebsite.com" value={profile.website} />
             </FormField>
             <FormField
               label="LinkedIn"
@@ -4901,11 +4944,11 @@ function ProfileView({
                   : t("This is not a valid web address.")
                 : t("Your profile address or just your handle, e.g. adele-martin.")}
             >
-              <input onChange={(event) => update("linkedin", event.target.value)} placeholder="linkedin.com/in/you" value={profile.linkedin} />
+              <input maxLength={PROFILE_LIMITS.linkedin} onChange={(event) => update("linkedin", event.target.value)} placeholder="linkedin.com/in/you" value={profile.linkedin} />
             </FormField>
             <div className="field-spacer" />
-            <FormField label={t("Professional summary")} help={t("A short introduction in your own words.")}>
-              <textarea data-profile-field="summary" onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={6} value={profile.summary} />
+            <FormField label={t("Professional summary")} help={`${t("A short introduction in your own words.")} (${profile.summary.length} / ${PROFILE_LIMITS.summary})`}>
+              <textarea data-profile-field="summary" maxLength={PROFILE_LIMITS.summary} onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={6} value={profile.summary} />
             </FormField>
           </div>
           <div className="inline-save-state"><Check size={14} /> {t("Changes save automatically to your account.")}</div>

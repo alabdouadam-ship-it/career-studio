@@ -8,9 +8,9 @@ import { parseExperienceSkills } from "@/lib/experience-skills";
 const SUGGESTIONS_SHOWN = 4;
 const MATCHES_SHOWN = 6;
 
-export function SuggestionInput({ name, label, initial = "", catalog, existing = [], multiple = false, required = false, help }: {
+export function SuggestionInput({ name, label, initial = "", catalog, existing = [], multiple = false, required = false, help, maxLength = 120 }: {
   name: string; label: string; initial?: string | string[]; catalog: Suggestion[]; existing?: string[];
-  multiple?: boolean; required?: boolean; help?: string;
+  multiple?: boolean; required?: boolean; help?: string; maxLength?: number;
 }) {
   const { t, locale } = usePreferences();
   const id = useId();
@@ -35,7 +35,7 @@ export function SuggestionInput({ name, label, initial = "", catalog, existing =
         <span>{value}</span><button type="button" aria-label={`${t("Remove")}: ${value}`} onClick={() => setSelected(selected.filter((item) => item !== value))}>×</button>
       </li>)}
     </ul>}
-    <input id={id} name={multiple ? undefined : name} value={query} maxLength={120} required={required}
+    <input id={id} name={multiple ? undefined : name} value={query} maxLength={maxLength} required={required}
       data-pending-input={multiple && query.trim() ? "" : undefined}
       aria-describedby={`${id}-help${multiple && query.trim() ? ` ${id}-pending` : ""}`} autoComplete="off" placeholder={t("Search suggestions or write your own")}
       onChange={(event) => setQuery(event.target.value)}

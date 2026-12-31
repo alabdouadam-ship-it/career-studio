@@ -73,3 +73,14 @@ test("buildLetterWordBlocks prepends header when absent and segments wall-of-tex
  assert.equal(noHeader[0]?.text,"Adam Al abdou");
  assert.equal(noHeader[1]?.kind,"subtitle");
 });
+
+test("Word export emits w:bidi and w:rtl for Arabic paragraphs and strips invisible control characters",async()=>{
+ const blob=await makeWordDocument([
+  {text:"خبرة 8 سنوات في React و Node.js (2019–2024)\u202E\u200B"},
+  {text:"English paragraph without RTL"},
+ ],"fr");
+ const xml=entry(Buffer.from(await blob.arrayBuffer()),"word/document.xml");
+ assert.match(xml,/<w:bidi\b/,"Arabic paragraph emits w:bidi");
+ assert.match(xml,/<w:rtl\b/,"Arabic run emits w:rtl");
+ assert.ok(!xml.includes("\u202E") && !xml.includes("\u200B"),"invisible BiDi/ZWSP control chars are stripped");
+});
