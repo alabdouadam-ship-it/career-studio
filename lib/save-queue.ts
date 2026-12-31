@@ -35,6 +35,15 @@ export const INITIAL_SAVE_STATUS: SaveStatus = { state: "saved", error: "", retr
 export type SaveEntry<T> = { changes: T; meta: SaveMeta };
 type Entry<T> = SaveEntry<T>;
 
+export type SaveQueueOptions = {
+  /** Automatically retry temporary failures with exponential backoff. Default false to keep bare unit queues deterministic. */
+  autoRetry?: boolean;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+  maxAutoRetries?: number;
+  jitterRatio?: number;
+};
+
 export class SaveQueue<T> {
   private queue: Entry<T>[] = [];
   private rejectedChanges: RejectedChange[] = [];
@@ -44,6 +53,13 @@ export class SaveQueue<T> {
   private retryError = "";
   private readonly send: Sender<T>;
   private readonly onStatus: (status: SaveStatus) => void;
+  private readonly autoRetry: boolean;
+  private readonly retryBaseDelayMs: number;
+  private readonly retryMaxDelayMs: number;
+  private readonly maxAutoRetries: number;
+  private readonly jitterRatio: number;
+  private retryAttempt = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private anonymous = 0;
   private rejectedEntries = new Map<string, Entry<T>>();
   private journal: ((entries: Entry<T>[]) => void) | null = null;
@@ -52,9 +68,41 @@ export class SaveQueue<T> {
     return [...this.rejectedEntries.values(), ...this.queue, ...Array.from(this.timers.values(), value => value.entry)];
   }
 
-  constructor(send: Sender<T>, onStatus: (status: SaveStatus) => void = () => {}) {
+  constructor(send: Sender<T>, onStatus: (status: SaveStatus) => void = () => {}, options: SaveQueueOptions = {}) {
     this.send = send;
     this.onStatus = onStatus;
+    this.autoRetry = options.autoRetry ?? false;
+    this.retryBaseDelayMs = options.retryBaseDelayMs ?? 2000;
+    this.retryMaxDelayMs = options.retryMaxDelayMs ?? 30000;
+    this.maxAutoRetries = options.maxAutoRetries ?? 5;
+    this.jitterRatio = options.jitterRatio ?? 0.2;
+  }
+
+  private clearRetryTimer() {
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+  }
+
+  private scheduleAutoRetry() {
+    if (
+      !this.autoRetry ||
+      this.paused ||
+      this.retryTimer !== null ||
+      this.retryAttempt >= this.maxAutoRetries ||
+      this.queue.length === 0
+    ) {
+      return;
+    }
+    const raw = Math.min(this.retryMaxDelayMs, this.retryBaseDelayMs * Math.pow(2, this.retryAttempt));
+    const jitter = this.jitterRatio > 0 ? raw * this.jitterRatio * (Math.random() * 2 - 1) : 0;
+    const delay = Math.max(10, Math.round(raw + jitter));
+    this.retryAttempt += 1;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.paused && this.queue.length > 0) void this.flush();
+    }, delay);
   }
 
   get status(): SaveStatus {
@@ -128,7 +176,11 @@ export class SaveQueue<T> {
     if (this.current === null) {
       const droppedHead = this.queue[0]?.meta.key === key;
       this.queue = this.queue.filter((item) => item.meta.key !== key);
-      if (droppedHead || this.queue.length === 0) this.retryError = "";
+      if (droppedHead || this.queue.length === 0) {
+        this.retryError = "";
+        this.clearRetryTimer();
+        this.retryAttempt = 0;
+      }
     } else if (this.queue.length > 1) {
       this.queue = [this.queue[0], ...this.queue.slice(1).filter((item) => item.meta.key !== key)];
     }
@@ -139,18 +191,29 @@ export class SaveQueue<T> {
 
   /** Resends a change that failed for a temporary reason. */
   retry = () => {
+    this.clearRetryTimer();
+    this.retryAttempt = 0;
     void this.flush();
   };
 
   /** Stop dispatching, retain all pending work, and wait for the active request. */
   pause = (): Promise<void> => {
     this.paused = true;
+    this.clearRetryTimer();
     return this.current ?? Promise.resolve();
   };
 
   resume = () => {
     this.paused = false;
+    this.retryAttempt = 0;
     void this.flush();
+  };
+
+  /** Stops all pending timers without discarding state (for unmount cleanup). */
+  dispose = () => {
+    this.clearRetryTimer();
+    this.timers.forEach(({ timer }) => clearTimeout(timer));
+    this.timers.clear();
   };
 
   /** Forgets rejected changes, before reloading the saved data. */
@@ -162,6 +225,8 @@ export class SaveQueue<T> {
 
   /** Drops everything not yet saved, e.g. after the whole workspace was cleared. */
   reset = () => {
+    this.clearRetryTimer();
+    this.retryAttempt = 0;
     this.timers.forEach(({ timer }) => clearTimeout(timer));
     this.timers.clear();
     this.queue = [];
@@ -184,6 +249,7 @@ export class SaveQueue<T> {
   };
 
   private async run() {
+    this.clearRetryTimer();
     this.retryError = "";
     this.emit();
     while (this.queue.length && !this.paused) {
@@ -195,11 +261,13 @@ export class SaveQueue<T> {
       if (this.queue[0] !== entry) continue;
       if (result.ok) {
         this.queue.shift();
+        this.retryAttempt = 0;
         // A newer version of the same record is saved: its earlier rejection no longer applies.
         if (entry.meta.key) this.rejectedChanges = this.rejectedChanges.filter((item) => item.key !== entry.meta.key);
         if (entry.meta.key) this.rejectedEntries.delete(entry.meta.key);
       } else if (result.retryable) {
         this.retryError = result.error;
+        this.scheduleAutoRetry();
         return;
       } else {
         // Resending cannot succeed: keep it visible and continue with later changes.

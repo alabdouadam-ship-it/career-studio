@@ -21,7 +21,7 @@ export type SyncState = "saved" | "saving" | "error";
 // is not saved, including changes the server rejected.
 export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
   const [status, setStatus] = useState(INITIAL_SAVE_STATUS);
-  const [queue] = useState(() => new SaveQueue<T>(send, setStatus));
+  const [queue] = useState(() => new SaveQueue<T>(send, setStatus, { autoRetry: true }));
   const [recovery, setRecovery] = useState<Recovery<SaveEntry<T>[]>[]>([]);
   const [recoveryError, setRecoveryError] = useState(false);
   const journalHealthy = useRef(false);
@@ -115,8 +115,21 @@ export function useCareerSync<T>(send: Sender<T>, owner = "", kind = "") {
     const warn = (event: BeforeUnloadEvent) => {
       if (queue.hasUnsaved) event.preventDefault();
     };
+    const retryIfNeeded = () => {
+      if (queue.status.retryable) queue.retry();
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") retryIfNeeded();
+    };
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    window.addEventListener("online", retryIfNeeded);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      window.removeEventListener("online", retryIfNeeded);
+      document.removeEventListener("visibilitychange", onVisible);
+      queue.dispose();
+    };
   }, [queue]);
 
   return {

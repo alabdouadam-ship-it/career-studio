@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { safeSlice } from "../text-safe.ts";
 
 // Structured AI results. The server validates model output with these schemas
 // before returning it, and the browser parses it again for typing. Models often
@@ -7,7 +8,7 @@ import { z } from "zod";
 const text = (max: number) =>
   z.preprocess(
     (value) =>
-      value == null ? "" : typeof value === "number" ? String(value) : typeof value === "string" ? value.trim().slice(0, max) : value,
+      value == null ? "" : typeof value === "number" ? String(value) : typeof value === "string" ? safeSlice(value.trim(), max) : value,
     z.string(),
   );
 const flag = z.preprocess((value) => value === true || value === "true", z.boolean());

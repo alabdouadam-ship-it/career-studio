@@ -7,7 +7,7 @@ Projet : **mycareer-studio**. Service : **career-studio**. Région proposée : *
 - Image Node 24 / pnpm 11.25.0, compilation Next.js standalone, exécution sans root sur le port 8080.
 - Cloud Build construit et publie une image avec un tag unique (BUILD_ID), sans déployer.
 - Envoi limité au code et aux ressources publiques : aucun `.env`, historique Git, pièce jointe, migration ou dossier de vérification.
-- Déploiement séparé, en simulation par défaut : 1 CPU, 1 Gio RAM, minimum 0 / maximum 3 instances, concurrence 8, délai 300 secondes. Ce sont des valeurs initiales à mesurer, pas une garantie de capacité ni un plafond de facturation.
+- Déploiement séparé, en simulation par défaut : 1 CPU, 1 Gio RAM, minimum 0 / maximum 5 instances, concurrence 40, délai 300 secondes. Ce sont des valeurs initiales à mesurer, pas une garantie de capacité ni un plafond de facturation.
 - Les clés privées sont injectées via Secret Manager uniquement à l’exécution. Les deux variables NEXT_PUBLIC_SUPABASE sont publiques et figées pendant la compilation : leur modification exige une nouvelle image.
 
 a&é²

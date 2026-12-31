@@ -110,6 +110,7 @@ import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from 
 import { requestAI } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
 import { extractDocumentText } from "@/lib/document-text";
+import { safeSlice } from "@/lib/text-safe";
 import { accountInitials, type AccountIdentity } from "@/lib/account";
 import Image from "next/image";
 import { savedCount, type Locale } from "@/lib/i18n";
@@ -223,6 +224,14 @@ import {ExchangeNotifications} from "./exchange-notifications";
 import {RecruitmentExchanges} from "./recruitment-exchanges";
 
 import {MemberDirectory,DirectoryWelcome} from "./member-directory";
+
+const CV_THEME_OPTIONS: ReadonlyArray<{ value: (typeof CV_THEMES)[number]; label: string; color: string }> = [
+  { value: "cobalt", label: "Cobalt & ink", color: "#3558d9" },
+  { value: "ocean", label: "Deep ocean", color: "#087f8c" },
+  { value: "plum", label: "Plum & slate", color: "#814993" },
+  { value: "forest", label: "Forest", color: "#377a64" },
+  { value: "mono", label: "Monochrome", color: "#313a49" },
+];
 
 type ViewKey =
   | "support"
@@ -536,7 +545,7 @@ function parseResumeText(fileName: string, text: string): ImportedDraft {
 // sorts each fact into the profile structure. The result is still a draft the
 // user reviews before anything enters the profile.
 async function extractProfileWithAI(fileName: string, text: string, locale: Locale): Promise<ImportedDraft> {
-  const result = await requestAI({ task: "extract_profile", context: text.slice(0, AI_IMPORT_LIMIT), language: locale });
+  const result = await requestAI({ task: "extract_profile", context: safeSlice(text, AI_IMPORT_LIMIT), language: locale });
   const data = extractedProfileSchema.parse(JSON.parse(result.text));
   const seenSkills = new Set<string>();
   const draft: ImportedDraft = {
@@ -1045,6 +1054,7 @@ export default function CareerWorkspace({
 
   const [historyAnalyzedOnly,setHistoryAnalyzedOnly]=useState(false);
   const [printMode, setPrintMode] = useState<PrintMode>("both");
+  const [printMounted, setPrintMounted] = useState(false);
   const [exportCheck, setExportCheck] = useState<{ mode: PrintMode; format: "pdf" | "word"; checking: boolean; warnings: ExportWarning[]; unsavedLocalExport?: string; onConfirmWord?: () => Promise<void> } | null>(null);
   const exportBusy = useRef(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
@@ -1547,9 +1557,9 @@ export default function CareerWorkspace({
         if (!importedOffer) return;
         const fresh = {
           ...emptyApplication(newId(), locale),
-          jobTitle: typeof parsed.title === "string" ? parsed.title.trim().slice(0, 200) : "",
-          company: typeof parsed.company === "string" ? parsed.company.trim().slice(0, 200) : "",
-          jobOffer: importedOffer.slice(0, 24000),
+          jobTitle: typeof parsed.title === "string" ? safeSlice(parsed.title.trim(), 200) : "",
+          company: typeof parsed.company === "string" ? safeSlice(parsed.company.trim(), 200) : "",
+          jobOffer: safeSlice(importedOffer, 24000),
         };
         showApplication(fresh);
         setView("create");
@@ -1794,10 +1804,10 @@ export default function CareerWorkspace({
       ...changes,
       cvImport: {
         id: importId,
-        fileName: importDraft.fileName.slice(0, 300),
+        fileName: safeSlice(importDraft.fileName, 300),
         method: importDraft.method,
-        extractedText: importDraft.text.slice(0, 500000),
-        unassignedText: importDraft.unassignedText.slice(0, 100000),
+        extractedText: safeSlice(importDraft.text, 500000),
+        unassignedText: safeSlice(importDraft.unassignedText, 100000),
       },
       profile,
     };
@@ -2105,8 +2115,8 @@ export default function CareerWorkspace({
       const method="ai" as const;
       setLetterDraft(text);
       setLetterSnapshot(startLetterKey);
-      application = { ...application, letterText: text.slice(0, 30000), letterGenerated: true, letterKey: startLetterKey };
-      recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: text.slice(0, 30000) });
+      application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey };
+      recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000) });
       setGenerated(true);
       }else if(letterResult.status === "rejected")notices.push("letter:" + reason(letterResult));
     }
@@ -2435,6 +2445,7 @@ export default function CareerWorkspace({
     if (exportBusy.current) return;
     exportBusy.current = true;
     flushSync(() => {
+      setPrintMounted(true);
       setPrintMode(mode);
       setExportCheck({ mode, format: "pdf", checking: true, warnings: [] });
     });
@@ -2442,6 +2453,7 @@ export default function CareerWorkspace({
       const refreshRes = await refreshBeforeExport();
       if (refreshRes.blocked) {
         setExportCheck(null);
+        setPrintMounted(false);
         return;
       }
       const { app: freshApp, localSaveFailed, saveError } = refreshRes;
@@ -2522,6 +2534,7 @@ export default function CareerWorkspace({
         document.title = originalTitleRef.current;
         originalTitleRef.current = null;
       }
+      setPrintMounted(false);
     };
     window.addEventListener("keydown",keyboard);window.addEventListener("afterprint",after);
     return ()=>{window.removeEventListener("keydown",keyboard);window.removeEventListener("afterprint",after);};
@@ -2529,6 +2542,7 @@ export default function CareerWorkspace({
 
   function fixExportWarning(warning: ExportWarning) {
     setExportCheck(null);
+    setPrintMounted(false);
     if (warning.action === "contact") {
       setView("profile");
       setFocusRequest((prev) => ({ selector: `[data-profile-field="${warning.field}"]`, seq: (prev?.seq ?? 0) + 1 }));
@@ -3620,7 +3634,7 @@ export default function CareerWorkspace({
                 name={applicationName}
                 fallbackName={applicationLabel({ name: "", jobTitle, company })}
                 naming={namingIds.includes(applicationId)}
-                onNameChange={(value) => setApplicationName(value.slice(0, MAX_APPLICATION_NAME))}
+                onNameChange={(value) => setApplicationName(safeSlice(value, MAX_APPLICATION_NAME))}
                 onSuggestName={() => void nameOpenApplication(currentApplication, true)}
                 onOpen={openApplication}
                 onNew={hasJobTarget(currentApplication) ? startNewApplication : createGeneralCv}
@@ -4169,7 +4183,7 @@ export default function CareerWorkspace({
                     </small>
                     {importDraft.profile.summary && (
                       <small className="summary-snippet">
-                        {importDraft.profile.summary.slice(0, 260)}
+                        {safeSlice(importDraft.profile.summary, 260)}
                       </small>
                     )}
                   </span>
@@ -4226,7 +4240,7 @@ export default function CareerWorkspace({
         </div>
       )}
 
-      <Dialog open={exportCheck !== null} onOpenChange={(open) => { if (!open && !exportCheck?.checking) setExportCheck(null); }}>
+      <Dialog open={exportCheck !== null} onOpenChange={(open) => { if (!open && !exportCheck?.checking) { setExportCheck(null); setPrintMounted(false); } }}>
         <DialogContent className="record-dialog export-check-dialog" closeLabel={t("Close")} showCloseButton={!exportCheck?.checking}>
           <DialogHeader>
             <DialogTitle>{t("Before you export")}</DialogTitle>
@@ -4262,7 +4276,7 @@ export default function CareerWorkspace({
               </>
             )}
             <DialogFooter className="form-actions">
-              <button className="button button-quiet" onClick={() => setExportCheck(null)}>{t("Cancel")}</button>
+              <button className="button button-quiet" onClick={() => { setExportCheck(null); setPrintMounted(false); }}>{t("Cancel")}</button>
               {exportCheck?.format === "word" ? (
                 <button
                   className="button button-primary"
@@ -4295,7 +4309,7 @@ export default function CareerWorkspace({
       >
         <p className="print-check-required">{t("Close this print preview and use Export or Ctrl+P in the application to check and choose your documents.")}</p>
         {/* The export menu chooses what is printed, independent of the Documents step toggles. */}
-        {printMode !== "letter" && (
+        {printMounted && printMode !== "letter" && (
           <div className="print-page print-cv">
             <ResumeDocument
               cvLayout={cvLayout}
@@ -4315,7 +4329,7 @@ export default function CareerWorkspace({
             />
           </div>
         )}
-        {printMode !== "cv" && letterDraft.trim() !== "" && (
+        {printMounted && printMode !== "cv" && letterDraft.trim() !== "" && (
           <div className="print-page print-letter-page">
             <LetterDocument
               profile={workspace.profile}
@@ -5460,13 +5474,7 @@ function CreateDocumentsView({
               <div className="form-field">
                 <span>{t("Theme")}</span>
                 <div className="theme-swatch-group" role="radiogroup" aria-label={t("Theme")}>
-                  {([
-                    ["cobalt", "Cobalt & ink", "#3558d9"],
-                    ["ocean", "Deep ocean", "#087f8c"],
-                    ["plum", "Plum & slate", "#814993"],
-                    ["forest", "Forest", "#377a64"],
-                    ["mono", "Monochrome", "#313a49"],
-                  ] as const).map(([value, label, color]) => {
+                  {CV_THEME_OPTIONS.map(({ value, label, color }) => {
                     const activeTheme = cvLayout?.mode === "ats" ? "mono" : theme;
                     const checked = activeTheme === value;
                     return (
@@ -5594,13 +5602,7 @@ function CreateDocumentsView({
                       <Select disabled={outputTab === "cv" && cvLayout?.mode === "ats"} value={outputTab === "cv" && cvLayout?.mode === "ats" ? "mono" : theme} onValueChange={onThemeChange}>
                         <SelectTrigger><SelectValue /></SelectTrigger>
                         <SelectContent>
-                          {([
-                            ["cobalt", "Cobalt & ink", "#3558d9"],
-                            ["ocean", "Deep ocean", "#087f8c"],
-                            ["plum", "Plum & slate", "#814993"],
-                            ["forest", "Forest", "#377a64"],
-                            ["mono", "Monochrome", "#313a49"],
-                          ] as const).map(([value, label, color]) => (
+                          {CV_THEME_OPTIONS.map(({ value, label, color }) => (
                             <SelectItem key={value} value={value}>
                               <span className="theme-swatch-label">
                                 <span className="theme-swatch-dot" style={{ backgroundColor: color }} aria-hidden="true" />

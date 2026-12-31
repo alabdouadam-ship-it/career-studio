@@ -1,6 +1,7 @@
 import {cvLayoutSchema,type CvLayout} from "./cv-layout.ts";
 import { z } from "zod";
 import { jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "../ai/schemas.ts";
+import { safeSlice } from "../text-safe.ts";
 
 // A job application: the target job, the owner's instructions, the generated
 // CV and letter, and the AI match report. *Key fields fingerprint the inputs
@@ -77,7 +78,7 @@ export function applicationLabel(app: { name: string; jobTitle: string; company:
 
 /** Cleans a name typed by the user or returned by AI: one line, limited length. */
 export function cleanApplicationName(value: string) {
-  return value.replace(/\s+/g, " ").trim().slice(0, MAX_APPLICATION_NAME);
+  return safeSlice(value.replace(/\s+/g, " ").trim(), MAX_APPLICATION_NAME);
 }
 
 /** A blank application; its documents start in the given language (usually the interface language). */

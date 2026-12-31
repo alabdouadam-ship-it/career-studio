@@ -221,3 +221,76 @@ test("debounced saves count as unsaved and carry their record key", async () => 
   assert.equal(queue.status.state, "saved");
   assert.equal(states.at(-1), "saved");
 });
+
+test("autoRetry retries temporary failures with backoff and recovers automatically", async () => {
+  let attempts = 0;
+  const queue = new SaveQueue<string>(
+    async () => {
+      attempts += 1;
+      return attempts < 3 ? offline : ok;
+    },
+    () => {},
+    { autoRetry: true, retryBaseDelayMs: 15, retryMaxDelayMs: 60, maxAutoRetries: 4, jitterRatio: 0 },
+  );
+  queue.save("draft", { key: "app:1" });
+  await queue.flush();
+  assert.equal(attempts, 1);
+  assert.equal(queue.status.state, "error");
+  assert.equal(queue.status.retryable, true);
+
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  await queue.flush();
+  assert.equal(attempts, 3);
+  assert.equal(queue.status.state, "saved");
+  assert.equal(queue.hasUnsaved, false);
+  queue.dispose();
+});
+
+test("autoRetry stops at maxAutoRetries until manual retry resets the counter", async () => {
+  let attempts = 0;
+  let succeed = false;
+  const queue = new SaveQueue<string>(
+    async () => {
+      attempts += 1;
+      return succeed ? ok : offline;
+    },
+    () => {},
+    { autoRetry: true, retryBaseDelayMs: 12, retryMaxDelayMs: 25, maxAutoRetries: 2, jitterRatio: 0 },
+  );
+  queue.save("draft", { key: "app:2" });
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.equal(attempts, 3, "1 initial attempt + 2 automatic retries");
+  assert.equal(queue.status.state, "error");
+  assert.equal(queue.status.retryable, true);
+
+  // Manual retry resets the counter and succeeds once server is healthy.
+  succeed = true;
+  queue.retry();
+  await queue.flush();
+  assert.equal(attempts, 4);
+  assert.equal(queue.status.state, "saved");
+  queue.dispose();
+});
+
+test("pause and reset cancel scheduled auto-retry timers", async () => {
+  let attempts = 0;
+  const queue = new SaveQueue<string>(
+    async () => {
+      attempts += 1;
+      return offline;
+    },
+    () => {},
+    { autoRetry: true, retryBaseDelayMs: 25, retryMaxDelayMs: 50, maxAutoRetries: 3, jitterRatio: 0 },
+  );
+  queue.save("draft", { key: "app:3" });
+  await queue.flush();
+  assert.equal(attempts, 1);
+  await queue.pause();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(attempts, 1, "no retry fires while paused");
+  queue.reset();
+  queue.resume();
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(attempts, 1, "no retry fires after reset");
+  queue.dispose();
+});
