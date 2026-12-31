@@ -17,7 +17,11 @@ import {
   summarizeApplicationConflictDiff,
 } from "../lib/career/sync-policy.ts";
 import { SaveQueue } from "../lib/save-queue.ts";
-import { usableApplicationEntries } from "../lib/career/recovered-work.ts";
+import {
+  isRedundantApplicationRecovery,
+  summarizeApplicationRecoveryPreview,
+  usableApplicationEntries,
+} from "../lib/career/recovered-work.ts";
 import { readRecovery, removeRecovery, writeRecovery } from "../lib/recovery.ts";
 
 const ID = "11111111-1111-4111-8111-111111111111";
@@ -521,4 +525,102 @@ test("removing one recovery entry leaves sibling recovery entries intact for oth
   removeRecovery(storageProxy, "rec-1");
   const remaining = readRecovery(storageProxy, "u1", "applications");
   assert.deepEqual(remaining.map((item) => item.id), ["rec-2"]);
+});
+
+test("isRedundantApplicationRecovery only prunes entries canonically identical to the saved app", () => {
+  const saved = sampleApp();
+  const reorderedSame = {
+    ...saved,
+    cvLayout: {
+      alignment: "left" as const,
+      background: "white" as const,
+      margin: "normal" as const,
+      spacing: "compact" as const,
+      lineHeight: 1.5,
+      heading: 24,
+      size: 11,
+      mode: "ats" as const,
+      font: "arial" as const,
+    },
+  };
+  assert.equal(
+    isRedundantApplicationRecovery([{ changes: { kind: "save", app: reorderedSame }, meta: {} }], saved),
+    true,
+  );
+
+  // Even 1 char difference or a different app ID or a delete op must NOT be pruned.
+  assert.equal(
+    isRedundantApplicationRecovery(
+      [{ changes: { kind: "save", app: sampleApp({ letterText: saved.letterText + "!" }) }, meta: {} }],
+      saved,
+    ),
+    false,
+  );
+  assert.equal(
+    isRedundantApplicationRecovery(
+      [{ changes: { kind: "save", app: sampleApp({ id: "22222222-2222-4222-8222-222222222222" }) }, meta: {} }],
+      saved,
+    ),
+    false,
+  );
+  assert.equal(
+    isRedundantApplicationRecovery([{ changes: { kind: "delete", id: ID }, meta: {} }], saved),
+    false,
+  );
+  assert.equal(
+    isRedundantApplicationRecovery(
+      [
+        { changes: { kind: "save", app: saved }, meta: {} },
+        { changes: { kind: "unknown" }, meta: {} },
+      ],
+      saved,
+    ),
+    false,
+  );
+});
+
+test("summarizeApplicationRecoveryPreview highlights over-length drafts, skill deltas, and letter snippets", () => {
+  const current = sampleApp({
+    tailoredCv: {
+      title: "Lead Engineer",
+      summary: "Expérience confirmée.",
+      experiences: [{ id: "exp-1", description: "Pilotage RAG." }],
+      skills: ["C#", ".NET", "Recherche d'information"],
+      experienceOrder: "recent",
+    },
+  });
+
+  const overLengthDraft = sampleApp({ letterText: "x".repeat(35000) });
+  const overLengthPreview = summarizeApplicationRecoveryPreview(
+    [{ changes: { kind: "save", app: overLengthDraft }, meta: {} }],
+    "fr",
+    current,
+  );
+  assert.match(overLengthPreview, /35[\s\u00a0\u202f]000 car\./);
+  assert.match(overLengthPreview, /30 000 car\./);
+
+  const skillDiffDraft = sampleApp({
+    tailoredCv: {
+      title: "Lead Engineer",
+      summary: "Expérience confirmée.",
+      experiences: [{ id: "exp-1", description: "Pilotage RAG." }],
+      skills: ["C#", ".NET", "clustering"],
+      experienceOrder: "recent",
+    },
+  });
+  const skillDiffPreview = summarizeApplicationRecoveryPreview(
+    [{ changes: { kind: "save", app: skillDiffDraft }, meta: {} }],
+    "fr",
+    current,
+  );
+  assert.match(skillDiffPreview, /\+ clustering/);
+  assert.match(skillDiffPreview, /- Recherche d'information/);
+
+  const otherDossierPreview = summarizeApplicationRecoveryPreview(
+    [{ changes: { kind: "save", app: sampleApp({ id: "22222222-2222-4222-8222-222222222222" }) }, meta: {} }],
+    "en",
+    current,
+  );
+  assert.match(otherDossierPreview, /Letter:/);
+  assert.match(otherDossierPreview, /Madame, Monsieur/);
 });

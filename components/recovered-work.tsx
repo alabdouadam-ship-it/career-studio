@@ -8,6 +8,8 @@ export type RecoveredItem = {
   title: string;
   /** Short content summary (already translated). */
   detail: string;
+  /** Optional short content preview (char count, differing skills, or snippet). */
+  preview?: string;
   updatedAt: number;
 };
 
@@ -32,6 +34,7 @@ export function RecoveredWork({ items, busy, onResume, onDiscard }: {
             <span>
               <strong>{item.title}</strong>
               <small>{[item.detail, t("Interrupted on ") + when(item.updatedAt)].filter(Boolean).join(" · ")}</small>
+              {item.preview && <small className="recovered-work-preview">{item.preview}</small>}
             </span>
             <span className="recovered-work-actions">
               <button className="button button-primary small-button" disabled={busy} onClick={() => onResume(item.id)} type="button"><RotateCcw size={14} /> {t("Resume")}</button>

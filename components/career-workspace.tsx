@@ -201,7 +201,16 @@ import { clearAfterPendingSaves } from "@/lib/career/clear-workspace";
 import { savePayloadFits, SAVE_SIZE_MESSAGE } from "@/lib/career/payload-size";
 import { useCareerSync } from "@/hooks/use-career-sync";
 import { RecoveredWork, type RecoveredItem } from "@/components/recovered-work";
-import { applyCareerEntries, recoveredLabels, usableApplicationEntries, usableCareerEntries, type ApplicationOperation } from "@/lib/career/recovered-work";
+import {
+  applyCareerEntries,
+  isRedundantApplicationRecovery,
+  recoveredLabels,
+  summarizeApplicationRecoveryPreview,
+  summarizeCareerRecoveryPreview,
+  usableApplicationEntries,
+  usableCareerEntries,
+  type ApplicationOperation,
+} from "@/lib/career/recovered-work";
 import { clearRecovery } from "@/lib/recovery";
 import { clearVoiceRecovery, deleteVoiceRecovery, listVoiceRecovery, suspendVoiceRecovery, resumeVoiceRecovery, type VoiceRecoveryRecord } from "@/lib/voice/recovery";
 
@@ -1060,6 +1069,7 @@ export default function CareerWorkspace({
         id: "career:" + item.id, updatedAt: item.updatedAt,
         title: t("Profile changes not saved: ") + item.data.length.toLocaleString(locale),
         detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
+        preview: summarizeCareerRecoveryPreview(item.data, locale),
       };
     }),
     ...applicationSync.recovery.map((item) => {
@@ -1068,6 +1078,7 @@ export default function CareerWorkspace({
         id: "applications:" + item.id, updatedAt: item.updatedAt,
         title: t("Application changes not saved: ") + item.data.length.toLocaleString(locale),
         detail: labels.join(", ") + (more ? " " + t("and ") + more.toLocaleString(locale) + " " + t("more") : ""),
+        preview: summarizeApplicationRecoveryPreview(item.data, locale, currentApplication),
       };
     }),
     ...voiceRecoveries.map((item) => {
@@ -2244,6 +2255,29 @@ export default function CareerWorkspace({
     }
     return { app: currentApplication, refreshed: false };
   }
+
+  // Safely prune redundant local recovery entries whose canonical content is
+  // already saved on the server (never removes entries with any unique edits).
+  const dismissApplicationRecovery = applicationSync.dismissRecovery;
+  useEffect(() => {
+    if (
+      applicationSync.recovery.length === 0 ||
+      applicationSync.state !== "saved" ||
+      remoteConflict !== null ||
+      applicationJson !== lastSavedJsonRef.current
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const savedApp = JSON.parse(applicationJson) as Application;
+      for (const item of applicationSync.recovery) {
+        if (isRedundantApplicationRecovery(item.data, savedApp)) {
+          dismissApplicationRecovery(item.id);
+        }
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [applicationSync.recovery, applicationSync.state, dismissApplicationRecovery, applicationId, applicationJson, remoteConflict]);
 
   useEffect(() => {
     applicationSenderRef.current = async (operation: ApplicationOperation): Promise<SaveResult> => {
