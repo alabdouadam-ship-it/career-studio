@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Career Studio</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="top-bar">
+    <div class="brand">
+      <span class="brand-dot">✦</span>
+      <div>
+        <strong>Career Studio</strong>
+        <small id="brandSub">Analyse d’adéquation IA</small>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="langBtn" class="chip-btn" type="button" title="FR / EN">FR</button>
+      <button id="settingsBtn" class="chip-btn" type="button" title="Settings">⚙</button>
+    </div>
+  </header>
+
+  <!-- Account & Points Bar -->
+  <div id="accountBar" class="account-bar">
+    <span id="accountText">Vérification du compte…</span>
+    <span id="pointsPill" class="points-pill" hidden></span>
+    <button id="loginBtn" class="btn-mini" type="button" hidden>Se connecter</button>
+  </div>
+
+  <section id="settingsPanel" class="settings-panel" hidden>
+    <label class="field">
+      <span id="urlLabel">URL de Career Studio</span>
+      <input id="appUrlInput" type="url" placeholder="https://careerstudio.botsify.app" />
+    </label>
+    <div class="preset-row">
+      <button type="button" class="preset-btn" data-url="https://careerstudio.botsify.app">careerstudio.botsify.app</button>
+      <button type="button" class="preset-btn" data-url="https://career-studio-364332242158.europe-west1.run.app">Cloud Run (backup)</button>
+    </div>
+  </section>
+
+  <main class="body">
+    <div id="statusBanner" class="status-banner">Lecture de la page en cours…</div>
+
+    <!-- Capture Form -->
+    <div id="captureView" class="view-stack">
+      <div id="savedReportBar" class="saved-report-bar" hidden>
+        <button id="openSavedBtn" class="saved-report-open" type="button"></button>
+        <button id="clearSavedBtn" class="saved-report-clear" type="button" title="Clear">✕</button>
+      </div>
+
+      <label class="field">
+        <span id="titleLabel">Intitulé du poste</span>
+        <input id="jobTitleInput" type="text" placeholder="Ex. Engineering Manager / AI Tech Lead" />
+      </label>
+
+      <label class="field">
+        <span id="companyLabel">Entreprise</span>
+        <input id="companyInput" type="text" placeholder="Ex. Mozn, Dentsu, Thales…" />
+      </label>
+
+      <label class="field">
+        <div class="field-row">
+          <span id="offerLabel">Texte de l’offre détecté</span>
+          <small id="charCount">0 car.</small>
+        </div>
+        <textarea id="jobOfferInput" rows="5" placeholder="Le texte de l’offre apparaîtra ici…"></textarea>
+      </label>
+
+      <div class="actions">
+        <button id="refreshBtn" class="btn-outline" type="button" title="Re-scan">↻</button>
+        <button id="analyzeBtn" class="btn-primary" type="button">
+          <span id="analyzeText">Analyser ici</span>
+          <span id="costTag" class="cost-tag" hidden></span>
+        </button>
+      </div>
+
+      <button id="pointsLinkBtn" class="btn-link-full points-link-warn" type="button" hidden>
+        <span id="pointsLinkText">Voir mes points et tarifs</span> →
+      </button>
+
+      <button id="openStudioBtn" class="btn-link-full" type="button">
+        <span id="openStudioText">Ouvrir dans Career Studio (CV &amp; Lettre)</span> →
+      </button>
+    </div>
+
+    <!-- Instant Result View (Inside Popup!) -->
+    <div id="resultView" class="view-stack" hidden>
+      <div id="scoreCard" class="score-card">
+        <div class="score-top">
+          <div class="score-num"><strong id="scoreVal">0</strong><span>/100</span></div>
+          <div>
+            <span id="verdictBadge" class="verdict-badge"></span>
+            <p id="summaryText" class="summary-text"></p>
+          </div>
+        </div>
+      </div>
+
+      <div id="whyBlock" class="why-block" hidden>
+        <strong id="whyHeading">Pourquoi ce score ?</strong>
+        <p id="whyText"></p>
+      </div>
+
+      <div class="result-block">
+        <h3 id="strengthsHeading">✓ Ce qui correspond</h3>
+        <ul id="strengthsList" class="result-list"></ul>
+      </div>
+
+      <div class="result-block">
+        <h3 id="gapsHeading">! Écarts à examiner</h3>
+        <ul id="gapsList" class="result-list"></ul>
+      </div>
+
+      <div id="checksBlock" class="checks-block" hidden>
+        <h3 id="checksHeading">? Informations à confirmer</h3>
+        <ul id="checksList" class="result-list"></ul>
+        <p id="checksNote" class="checks-note"></p>
+      </div>
+
+      <div id="recBlock" class="rec-block" hidden>
+        <strong id="recHeading">Conseil</strong>
+        <p id="recText"></p>
+      </div>
+
+      <div class="actions">
+        <button id="backBtn" class="btn-outline" type="button">← <span id="backText">Retour</span></button>
+        <button id="tailorBtn" class="btn-primary" type="button">
+          <span id="tailorText">Adapter mon CV</span> →
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>
