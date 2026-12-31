@@ -1,17 +1,38 @@
 import "server-only";
-import { resolveConfig, runAI, AIError, type AIRequest } from "./engine";
+import {allowanceMessage} from "./allowance-message";
+import { resolveConfig, runAI, buildPrompt, AIError, type AIRequest } from "./engine";
+import { applyActiveGeminiKey, getRuntimeAiEnv, handleGeminiKeyFailover } from "./key-failover";
+import { budgetContext } from "./budget-context";
+import { reserveProviderEstimate } from "./budget-server";
+import {accountKind} from "@/lib/account-kind";
 import { createClient } from "@/lib/supabase/server";
+import { accountAccess, aiServiceAvailable } from "@/lib/account-access";
+import { routedText, routingEnabled } from "./routing-server";
 
 export async function generateAI(request: AIRequest, context: { userId: string; signal?: AbortSignal }) {
+  return budgetContext.run(budgetContext.getStore()??{userId:context.userId},()=>generateWithBudget(request,context));
+}
+async function generateWithBudget(request: AIRequest, context: { userId: string; signal?: AbortSignal }) {
   if (!context.userId) throw new Error("Authentication required");
-  const config=resolveConfig(process.env,request.task);
   const client=await createClient();
+  if(request.task!=="interview_report"&&request.task!=="contextualize_transcript"&&request.task.startsWith("recruiter_")!==((await accountKind(client))==="recruiter"))throw new AIError("forbidden","This action is not available for this account type.",403);
+  const beforeAttempt=async(tokens:number)=>{
+    if(!await aiServiceAvailable(client))throw new AIError("maintenance","AI is temporarily paused. Please try again later.",503);
+    if(await accountAccess(client)!=="active")throw new AIError("access_suspended","AI access is suspended. Contact support.",403);
+    const {error}=await client.rpc("reserve_ai_attempt",{output_tokens:tokens});
+    if(error)throw new AIError(error.code==="CS429"?"user_budget":"budget_unavailable",
+      error.code==="CS429"?allowanceMessage(error.details,request.language):"AI usage protection is unavailable. Check the database migration.",error.code==="CS429"?429:503);
+  };
+  if(routingEnabled())return routedText(request,beforeAttempt,context.signal);
+  const runtimeEnv=await getRuntimeAiEnv();
+  const config=await applyActiveGeminiKey(resolveConfig(runtimeEnv,request.task));
+  const prompt=buildPrompt(request);
   return runAI(request,config,fetch,undefined,{
     signal:context.signal,
-    beforeAttempt:async()=>{
-      const {error}=await client.rpc("reserve_ai_attempt",{output_tokens:config.maxTokens});
-      if(error)throw new AIError(error.code==="CS429"?"user_budget":"budget_unavailable",
-        error.code==="CS429"?"Your AI allowance for the last 24 hours is used up. Please try again later.":"AI usage protection is unavailable. Check the database migration.",error.code==="CS429"?429:503);
+    beforeAttempt:async(model)=>{
+      await beforeAttempt(config.maxTokens);
+      await reserveProviderEstimate({provider:config.provider==="compatible"?new URL(config.baseUrl!).origin:config.provider,model,kind:"text",inputTokens:Buffer.byteLength(prompt.system+prompt.user,"utf8"),outputTokens:config.maxTokens});
     },
+    onKeyFailover:(info)=>handleGeminiKeyFailover({service:"text",...info}),
   });
 }

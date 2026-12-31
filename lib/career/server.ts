@@ -16,7 +16,7 @@ import {
 import { HISTORY_SUMMARY_COLUMNS, historySummaryFromRow, type HistorySummary } from "./history";
 
 // Every CV import (newest first): date, file name, and method. Texts load on demand.
-export async function loadCvImports(supabase: SupabaseClient, userId: string): Promise<CvImportSummary[]> {
+export async function loadCvImports(supabase: SupabaseClient, userId: string, strict = false): Promise<CvImportSummary[]> {
   const { data, error } = await supabase
     .from("cv_imports")
     .select("id, file_name, method, created_at")
@@ -25,6 +25,7 @@ export async function loadCvImports(supabase: SupabaseClient, userId: string): P
     .limit(200);
   if (error) {
     console.error(`CV imports could not be loaded (${error.code ?? "unknown"}).`);
+    if (strict) throw new Error("IMPORTS_UNAVAILABLE");
     return [];
   }
   return (data ?? []).flatMap((row) => cvImportSummaryFromRow(row) ?? []);
@@ -33,7 +34,7 @@ export async function loadCvImports(supabase: SupabaseClient, userId: string): P
 // The most recent history entries (newest first); details load on demand.
 // History is secondary: if it cannot load (e.g. its migration is not applied
 // yet), the workspace still opens with an empty history instead of failing.
-export async function loadHistory(supabase: SupabaseClient, userId: string): Promise<HistorySummary[]> {
+export async function loadHistory(supabase: SupabaseClient, userId: string, strict = false): Promise<HistorySummary[]> {
   const { data, error } = await supabase
     .from("application_events")
     .select(HISTORY_SUMMARY_COLUMNS)
@@ -42,6 +43,7 @@ export async function loadHistory(supabase: SupabaseClient, userId: string): Pro
     .limit(500);
   if (error) {
     console.error(`History could not be loaded (${error.code ?? "unknown"}).`);
+    if (strict) throw new Error("HISTORY_UNAVAILABLE");
     return [];
   }
   return (data ?? []).flatMap((row) => historySummaryFromRow(row) ?? []);
@@ -72,14 +74,38 @@ export async function loadApplications(
   return { summaries, latest: await loadApplicationRow(supabase, summaries[0].id) };
 }
 
-/** One full application; falls back to the older columns until the latest migrations are applied. */
-export async function loadApplicationRow(supabase: SupabaseClient, id: string): Promise<Application | null> {
+export type LoadRowOutcome<T> =
+  | { ok: true; data: T }
+  | { ok: false; reason: "session" | "not_found" | "network"; code?: string };
+
+/** One full application with typed failure reason; falls back to older columns until latest migrations are applied. */
+export async function loadApplicationRowResult(
+  supabase: SupabaseClient,
+  id: string,
+): Promise<LoadRowOutcome<Application>> {
   const select = (columns: string) => supabase.from("applications").select(columns).eq("id", id).maybeSingle();
   let result = await select(APPLICATION_COLUMNS);
+  if (result.error?.code === "42703") result = await select(withoutColumn(APPLICATION_COLUMNS, "cv_layout"));
   // Only the newest column missing: keep the name and QR setting.
-  if (result.error?.code === "42703") result = await select(withoutColumn(APPLICATION_COLUMNS, "document_language"));
+  if (result.error?.code === "42703") result = await select(withoutColumn(withoutColumn(APPLICATION_COLUMNS, "cv_layout"), "document_language"));
   if (result.error?.code === "42703") result = await select(legacyApplicationColumns(APPLICATION_COLUMNS));
-  return applicationFromRow(result.data);
+  if (result.error) {
+    const code = result.error.code;
+    return {
+      ok: false,
+      reason: SESSION_CODES.has(code ?? "") ? "session" : "network",
+      code,
+    };
+  }
+  const app = applicationFromRow(result.data);
+  if (!app) return { ok: false, reason: "not_found" };
+  return { ok: true, data: app };
+}
+
+/** One full application; falls back to the older columns until the latest migrations are applied. */
+export async function loadApplicationRow(supabase: SupabaseClient, id: string): Promise<Application | null> {
+  const res = await loadApplicationRowResult(supabase, id);
+  return res.ok ? res.data : null;
 }
 
 /**
@@ -123,8 +149,8 @@ export async function loadCareerData(supabase: SupabaseClient, userId: string, s
   const byUser = <T extends string>(table: T, columns: string) =>
     supabase.from(table).select(columns).eq("user_id", userId);
   const load = (meta: string) => Promise.all([
-    byUser("career_profiles", "name, title, email, phone, location, website, linkedin, summary").maybeSingle(),
-    byUser("experiences", `id, role, company, location, start_date, end_date, is_current, description, ${meta}`).order("position"),
+    byUser("career_profiles", "name, title, email, phone, location, website, linkedin, summary, driving_license").maybeSingle(),
+    byUser("experiences", `id, role, company, location, start_date, end_date, is_current, show_on_cv, description, ${meta}`).order("position"),
     byUser("education", `id, qualification, institution, location, start_date, end_date, details, ${meta}`).order("position"),
     byUser("skills", `id, name, category, ${meta}`).order("position"),
     byUser("credentials", `id, name, issuer, type, issue_date, expiry_date, credential_id, url, ${meta}`).order("position"),
@@ -148,7 +174,7 @@ export async function loadCareerData(supabase: SupabaseClient, userId: string, s
     const created = await supabase
       .from("career_profiles")
       .upsert({ user_id: userId, name: seed.name.slice(0, 200), email: seed.email.slice(0, 320) }, { onConflict: "user_id", ignoreDuplicates: true })
-      .select("name, title, email, phone, location, website, linkedin, summary")
+      .select("name, title, email, phone, location, website, linkedin, summary, driving_license")
       .maybeSingle();
     profileRow = created.data ?? { name: seed.name, email: seed.email };
   }

@@ -14,7 +14,7 @@ export function calendarItems(data: CalendarData, includeClosed = false): Calend
   ].map(record => [Date.parse(record.starts_at), Date.parse(record.ends_at)]);
 
   for (const entry of data.entries) {
-    const base = { title: entry.title, category: entry.category, entry, booking: null };
+    const base = { title: entry.availability_group ? `${entry.title} · ${entry.availability_group}` : entry.title, category: entry.category, entry, booking: null };
     if (entry.category !== "availability") {
       items.push({ ...base, id: entry.id, start: entry.starts_at, end: entry.ends_at, status: "activity" });
       continue;

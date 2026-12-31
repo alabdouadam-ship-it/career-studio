@@ -1,0 +1,52 @@
+import { effectiveActionPrice, type PointAction, type Wallet } from "./catalog.ts";
+
+export function pointsMessage(code: string, locale: string) {
+  const messages: Record<string, [string,string]> = {
+    points_unavailable: ["Le service de points est indisponible. Aucun nouvel appel IA n’a été lancé.", "Points are unavailable. No new AI request was started."],
+    points_insufficient: ["Votre solde de points est insuffisant. Consultez Mes points.", "Insufficient points. Open My points."],
+    points_running: ["Cette opération est encore en cours. Réessayez plus tard avec la même demande.", "This operation is still running. Retry the same request later."],
+    points_price_changed: ["Le tarif a changé. Relancez la demande pour confirmer le nouveau prix.", "The price changed. Start again to confirm the new price."],
+    points_recovery_pending: ["Le résultat est en cours de sauvegarde. Réessayez la même demande ou consultez Mes points.", "The result is being saved. Retry the same request or open My points."],
+    points_cancelled: ["Opération annulée. Aucun point consommé.", "Cancelled. No points consumed."],
+    points_result_deleted: ["Ce résultat a été supprimé avec les données du profil. Une nouvelle demande sera une nouvelle opération.", "This result was deleted with your profile data. A new request will be a new operation."],
+    points_voice_limit: ["La limite quotidienne de transcription est atteinte. Vos points n’ont pas été débités.", "The daily transcription limit was reached. Your points were not charged."],
+  };
+  return messages[code]?.[locale === "en" ? 1 : 0] ?? code;
+}
+const pending = new Map<string, { id: string; price: number }>();
+export function pointsFailure(code: string, locale: string, amounts?: { balance: number; price: number }) {
+  if (code === "points_insufficient" && typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("points-insufficient", { detail: amounts }));
+  }
+  return new Error(pointsMessage(code, locale));
+}
+export async function authorizePoints(action: PointAction, fingerprint: string, locale: string, signal?: AbortSignal) {
+  const status = await fetch("/api/points/status", { signal, cache: "no-store" });
+  if (!status.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  if (!(await status.json()).enabled) return { headers: {} as Record<string,string>, complete: () => {} };
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(action + fingerprint));
+  const response = await fetch("/api/points", { signal, cache: "no-store" });
+  if (!response.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  const wallet = await response.json() as Wallet;
+  const key = "career-points:" + wallet.userId + ":" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
+  let previous = pending.get(key);
+  // Keep an operation identifier across reloads, but never store input text here.
+  try { previous ??= JSON.parse(sessionStorage.getItem(key) || "null") ?? undefined; } catch { /* storage unavailable */ }
+  const price = previous?.price ?? effectiveActionPrice(action, wallet);
+  if (!Number.isSafeInteger(price) || price < 0) throw new Error(pointsMessage("points_unavailable", locale));
+  if (!previous && price > 0) {
+    if (wallet.balance < price) throw pointsFailure("points_insufficient", locale, { balance: wallet.balance, price });
+  }
+  signal?.throwIfAborted();
+  const operation = previous ?? { id: crypto.randomUUID(), price };
+  pending.set(key, operation);
+  try { sessionStorage.setItem(key, JSON.stringify(operation)); } catch { /* memory still prevents double debit */ }
+  return {
+    headers: { "X-Points-Operation": operation.id, "X-Points-Price": String(operation.price) },
+    complete: () => {
+      pending.delete(key);
+      try { sessionStorage.removeItem(key); } catch { /* storage unavailable */ }
+      window.dispatchEvent(new Event("points-updated"));
+    },
+  };
+}

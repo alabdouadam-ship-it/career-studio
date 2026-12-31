@@ -6,7 +6,14 @@ import { authSaveFailure, SESSION_SAVE_ERROR } from "./save-errors";
 export async function saveSession() {
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
+  if (!error && data?.claims?.sub) {
+    return { ok: true as const, supabase, userId: data.claims.sub };
+  }
+  const { data: userData, error: userError } = await supabase.auth.getUser();
+  if (!userError && userData?.user?.id) {
+    return { ok: true as const, supabase, userId: userData.user.id };
+  }
+  if (userError) return authSaveFailure(userError);
   if (error) return authSaveFailure(error);
-  if (!data?.claims?.sub) return SESSION_SAVE_ERROR;
-  return { ok: true as const, supabase, userId: data.claims.sub };
+  return SESSION_SAVE_ERROR;
 }

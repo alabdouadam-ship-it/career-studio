@@ -2,6 +2,7 @@
 // supabase/migrations) and mapped to rows in lib/career/rows.ts.
 
 export type Profile = {
+  drivingLicense?: string;
   name: string;
   title: string;
   email: string;
@@ -33,6 +34,8 @@ export type CvImportSummary = {
 };
 
 export type Experience = RecordMeta & {
+  /** Included by default; false keeps this record private in the profile. */
+  showOnCv?: boolean;
   role: string;
   company: string;
   location: string;
@@ -93,6 +96,7 @@ export type CareerData = {
 };
 
 export const EMPTY_PROFILE: Profile = {
+  drivingLicense: "",
   name: "",
   title: "",
   email: "",

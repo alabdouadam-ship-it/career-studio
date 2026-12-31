@@ -14,7 +14,7 @@ export function careerFacts(data: CareerData) {
   const skillNames = new Map(data.skills.map((skill) => [skill.name.toLocaleLowerCase(), skill.name]));
   return {
     profile: { name: p.name, title: p.title, email: p.email, phone: p.phone, location: p.location, website: p.website, linkedin: p.linkedin, summary: p.summary },
-    experiences: data.experiences.map((item) => ({
+    experiences: data.experiences.filter(item=>item.showOnCv!==false).map((item) => ({
       id: item.id, role: item.role, company: item.company, location: item.location, startDate: item.startDate,
       // A current role has no end date (the database stores none).
       endDate: item.current ? "" : item.endDate, current: item.current, description: item.description,
@@ -41,5 +41,5 @@ export function careerFacts(data: CareerData) {
  * recognized as current until they are regenerated.
  */
 export function legacyCareerFacts(data: CareerData) {
-  return { profile: data.profile, experiences: data.experiences, education: data.education, skills: data.skills, credentials: data.credentials, hobbies: data.hobbies };
+  return { profile: data.profile, experiences: data.experiences.filter(item=>item.showOnCv!==false), education: data.education, skills: data.skills, credentials: data.credentials, hobbies: data.hobbies };
 }

@@ -12,13 +12,15 @@ const nullableId = z.preprocess((value) => (typeof value === "string" ? value : 
 const rows = <T extends z.ZodTypeAny>(row: T) => z.preprocess((value) => (Array.isArray(value) ? value : []), z.array(row));
 
 const profileRow = z.object({
+  driving_license: str,
   name: str, title: str, email: str, phone: str, location: str, website: str, linkedin: str, summary: str,
-});
+}).transform(({driving_license,...rest})=>({...rest,drivingLicense:driving_license}));
 const meta = {
   id: z.string(), notes: str, position: int, source_import_id: nullableId,
   edited_at: z.preprocess((value) => (typeof value === "string" ? value : null), z.string().nullable()),
 };
 const experienceRow = z.object({
+  show_on_cv: z.boolean().optional(),
   ...meta, role: str, company: str, location: str, start_date: str, end_date: str, is_current: bool, description: str,
 });
 const educationRow = z.object({
@@ -67,6 +69,7 @@ export function careerDataFromRows(input: CareerRows): CareerData {
   return {
     profile: profile.success ? { ...EMPTY_PROFILE, ...profile.data } : EMPTY_PROFILE,
     experiences: byPosition(rows(experienceRow).parse(input.experiences)).map((row) => ({
+      ...(row.show_on_cv === false ? {showOnCv:false} : {}),
       id: row.id, role: row.role, company: row.company, location: row.location, startDate: row.start_date,
       endDate: row.end_date, current: row.is_current, description: row.description, notes: row.notes,
       sourceImportId: row.source_import_id, edited: row.edited_at !== null,
@@ -109,6 +112,7 @@ const edited = z.boolean().default(false);
 const MAX_ITEMS = 500;
 
 const profileInput = z.object({
+  drivingLicense: z.string().trim().max(80).optional(),
   name: field(200), title: field(200), email: field(320), phone: field(80),
   location: field(200), website: field(500), linkedin: field(500), summary: field(6000),
 });
@@ -121,6 +125,7 @@ export const careerChangesSchema = z.object({
   profile: profileInput.optional(),
   experiences: z.array(z.object({
     id: uuid, role: field(200), company: field(200), location: field(200), startDate: field(60), endDate: field(60),
+    showOnCv: z.boolean().optional(),
     current: z.boolean().default(false), description: field(10000), notes: field(10000), position, sourceImportId, edited,
   })).max(MAX_ITEMS).optional(),
   education: z.array(z.object({
@@ -159,9 +164,10 @@ export function toRpcPayload(changes: ValidCareerChanges): Record<string, unknow
       extracted_text: changes.cvImport.extractedText, unassigned_text: changes.cvImport.unassignedText,
     };
   }
-  if (changes.profile) payload.profile = changes.profile;
+  if (changes.profile) { const {drivingLicense,...profile}=changes.profile; payload.profile = {...profile,...(drivingLicense!==undefined?{driving_license:drivingLicense}:{})}; }
   if (changes.experiences) {
     payload.experiences = changes.experiences.map((item) => ({
+      ...(item.showOnCv !== undefined ? {show_on_cv:item.showOnCv} : {}),
       id: item.id, role: item.role, company: item.company, location: item.location, start_date: item.startDate,
       end_date: item.current ? "" : item.endDate, is_current: item.current, description: item.description,
       notes: item.notes, position: item.position, source_import_id: source(item.sourceImportId), edited: item.edited,

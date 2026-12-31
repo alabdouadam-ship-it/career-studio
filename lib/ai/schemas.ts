@@ -53,7 +53,7 @@ export const tailoredCvSchema = z.object({
   confirmations: optionalList(z.string().trim().min(1).max(500),10).optional(),
   title: text(200),
   summary: text(3000),
-  experiences: list(z.object({ id: text(100), description: text(6000) }), 80),
+  experiences: list(z.object({ id: text(100), role: text(200).optional(), description: text(6000) }), 80),
   skills: list(text(120), 300),
   // Chosen by the user, not the AI: "relevance" keeps the order above (the AI's,
   // then manual moves); "recent" lists experiences by date, most recent first.
@@ -121,6 +121,8 @@ export const jobMatchSchema = z.object({
     advice: text(600),
   }), 20),
   recommendation: text(2000),
+  scoreExplanation: text(1500).optional().default(""),
+  checks: z.array(z.object({ point: text(300), question: text(600) })).max(12).optional().default([]),
 });
 export type JobMatch = z.infer<typeof jobMatchSchema>;
 
@@ -133,3 +135,11 @@ export function parseJSONObject(raw: string): unknown {
   if (start < 0 || end <= start) return undefined;
   try { return JSON.parse(unfenced.slice(start, end + 1)); } catch { return undefined; }
 }
+
+export const interviewPreparationSchema = z.object({
+  introduction: z.string().trim().min(1).max(2000),
+  questions: z.array(z.object({ question: z.string().min(1).max(500), evidence: z.string().max(1500), guidance: z.string().min(1).max(1500) })).min(1).max(8),
+  askRecruiter: z.array(z.string().min(1).max(500)).max(6),
+  confirmations: z.array(z.string().min(1).max(500)).max(8),
+});
+export type InterviewPreparation = z.infer<typeof interviewPreparationSchema>;

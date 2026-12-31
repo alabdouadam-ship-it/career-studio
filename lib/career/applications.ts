@@ -1,3 +1,4 @@
+import {cvLayoutSchema,type CvLayout} from "./cv-layout.ts";
 import { z } from "zod";
 import { jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "../ai/schemas.ts";
 
@@ -26,6 +27,7 @@ export type Application = {
   includeCv: boolean;
   includeLetter: boolean;
   includeImportedText: boolean;
+  cvLayout?: CvLayout;
   cvTheme: (typeof CV_THEMES)[number];
   cvStructure: (typeof CV_STRUCTURES)[number];
   /** Adds a QR code for the LinkedIn profile to the CV. */
@@ -89,7 +91,7 @@ export function emptyApplication(id: string, documentLanguage: DocumentLanguage 
 
 /** An application is only stored once the user has entered or generated something. */
 export function hasApplicationContent(app: Application) {
-  return Boolean(app.name.trim() || app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim() || app.cvInstructions.trim() || app.letterInstructions.trim() || app.letterText.trim() || app.tailoredCv || app.matchReport);
+  return Boolean(app.cvLayout || app.name.trim() || app.jobTitle.trim() || app.company.trim() || app.jobOffer.trim() || app.cvInstructions.trim() || app.letterInstructions.trim() || app.letterText.trim() || app.tailoredCv || app.matchReport);
 }
 
 const str = z.preprocess((value) => (typeof value === "string" ? value : ""), z.string());
@@ -110,6 +112,7 @@ const applicationRow = z.object({
   include_cv: z.preprocess((value) => value !== false, z.boolean()),
   include_letter: z.preprocess((value) => value !== false, z.boolean()),
   include_imported_text: z.preprocess((value) => value === true, z.boolean()),
+  cv_layout: cvLayoutSchema.nullish().catch(undefined),
   cv_theme: oneOf(CV_THEMES, "cobalt"),
   cv_structure: oneOf(CV_STRUCTURES, "single"),
   show_linkedin_qr: z.preprocess((value) => value === true, z.boolean()),
@@ -125,14 +128,14 @@ const applicationRow = z.object({
 });
 
 export const APPLICATION_COLUMNS =
-  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key, show_linkedin_qr, document_language";
+  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key, show_linkedin_qr, document_language, cv_layout";
 
 /**
  * Columns added by later migrations (name, show_linkedin_qr, document_language)
  * removed, so the workspace still loads when those migrations are not applied yet.
  */
 export function legacyApplicationColumns(columns: string) {
-  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "").replace(/, document_language\b/, "");
+  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "").replace(/, document_language\b/, "").replace(/, cv_layout\b/, "");
 }
 
 /** Removes one column from a select list, for a migration that is not applied yet. */
@@ -153,7 +156,7 @@ export function applicationFromRow(row: unknown): Application | null {
     id: r.id, name: r.name, jobTitle: r.job_title, company: r.company, jobOffer: r.job_offer,
     cvInstructions: r.cv_instructions, letterInstructions: r.letter_instructions,
     includeCv: r.include_cv, includeLetter: r.include_letter, includeImportedText: r.include_imported_text,
-    cvTheme: r.cv_theme, cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr, documentLanguage: r.document_language,
+    ...(r.cv_layout ? {cvLayout:r.cv_layout} : {}), cvTheme: r.cv_theme, cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr, documentLanguage: r.document_language,
     tailoredCv: r.tailored_cv, tailoredCvKey: r.tailored_cv_key,
     letterText: r.letter_text, letterGenerated: r.letter_generated, letterKey: r.letter_key,
     matchReport: r.match_report, matchKey: r.match_key,
@@ -177,6 +180,7 @@ export const applicationInputSchema = z.object({
   jobTitle: z.string().max(300), company: z.string().max(300), jobOffer: z.string().max(60000),
   cvInstructions: z.string().max(3000), letterInstructions: z.string().max(3000),
   includeCv: z.boolean(), includeLetter: z.boolean(), includeImportedText: z.boolean(),
+  cvLayout: cvLayoutSchema.optional(),
   cvTheme: z.enum(CV_THEMES), cvStructure: z.enum(CV_STRUCTURES), showLinkedinQr: z.boolean().default(false),
   // Saves queued or recovered before this field existed still parse.
   documentLanguage: z.enum(DOCUMENT_LANGUAGES).default("fr"),
@@ -190,7 +194,7 @@ export function applicationToRow(app: z.infer<typeof applicationInputSchema>) {
     id: app.id, name: app.name, job_title: app.jobTitle, company: app.company, job_offer: app.jobOffer,
     cv_instructions: app.cvInstructions, letter_instructions: app.letterInstructions,
     include_cv: app.includeCv, include_letter: app.includeLetter, include_imported_text: app.includeImportedText,
-    cv_theme: app.cvTheme, cv_structure: app.cvStructure, show_linkedin_qr: app.showLinkedinQr, document_language: app.documentLanguage,
+    cv_layout: app.cvLayout ?? null, cv_theme: app.cvTheme, cv_structure: app.cvStructure, show_linkedin_qr: app.showLinkedinQr, document_language: app.documentLanguage,
     tailored_cv: app.tailoredCv, tailored_cv_key: app.tailoredCvKey,
     letter_text: app.letterText, letter_generated: app.letterGenerated, letter_key: app.letterKey,
     match_report: app.matchReport, match_key: app.matchKey,

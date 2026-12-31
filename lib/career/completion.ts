@@ -30,7 +30,7 @@ const PROFILE_FIELDS: Array<{ field: keyof Profile; message: string }> = [
 export function profilePrompts(data: CareerData): ProfilePrompt[] {
   const prompts: ProfilePrompt[] = [];
   for (const { field, message } of PROFILE_FIELDS) {
-    if (!data.profile[field].trim()) prompts.push({ id: "profile:" + field, section: "profile", message, field });
+    if (!data.profile[field]?.trim()) prompts.push({ id: "profile:" + field, section: "profile", message, field });
   }
 
   if (!data.experiences.length) {

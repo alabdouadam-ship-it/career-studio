@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_TRANSCRIPT_LENGTH, VOICE_DISABLED, type VoiceSettings } from "./settings.ts";
 import { backoff, modelList, readProviderFailure } from "../ai/provider-errors.ts";
+import { otherKeySlot, shouldFailoverAudioError, type GeminiKeySlot } from "../ai/key-failover-shared.ts";
 
 // Speech-to-text for voice entry. This is deliberately separate from the AI
 // controller (lib/ai): it only turns audio into text. The text is then
@@ -17,6 +18,9 @@ export type TranscriptionConfig = {
   /** Tried in order when the main model stays overloaded or rate-limited (same provider and key). */
   fallbackModels?: string[];
   apiKey: string;
+  /** Optional backup API key for Gemini bidirectional failover. */
+  fallbackApiKey?: string;
+  keySlot?: GeminiKeySlot;
   /** Shown to the user before recording: who receives the audio. */
   label: string;
   baseUrl?: string;
@@ -88,11 +92,17 @@ export function resolveTranscriptionConfig(env: Record<string, string | undefine
   } else {
     label = LABELS[provider.data];
   }
+  const fallbackApiKey =
+    provider.data === "gemini" && env.GEMINI_API_KEY_FALLBACK?.trim() && env.GEMINI_API_KEY_FALLBACK.trim() !== apiKey
+      ? env.GEMINI_API_KEY_FALLBACK.trim()
+      : undefined;
   return {
     provider: provider.data,
     model,
     fallbackModels: modelList(env.TRANSCRIPTION_FALLBACK_MODEL),
     apiKey,
+    fallbackApiKey,
+    keySlot: provider.data === "gemini" ? "primary" : undefined,
     label,
     baseUrl,
     maxSeconds: integer(env.TRANSCRIPTION_MAX_SECONDS, 300, 10, 1800),
@@ -174,6 +184,15 @@ export async function transcribeAudio(
   config: TranscriptionConfig,
   transport: typeof fetch = fetch,
   wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  beforeAttempt?: (model:string)=>Promise<void>,
+  onKeyFailover?: (info: {
+    provider: TranscriptionProvider;
+    model: string;
+    fromSlot: GeminiKeySlot;
+    toSlot: GeminiKeySlot;
+    code: string;
+    detail: string;
+  }) => void | Promise<void>,
 ): Promise<{ text: string; model: string }> {
   // Exponential backoff with jitter, as Google recommends for 429/503: the main
   // model three times (about 1 s then 3 s apart), then each fallback model twice.
@@ -193,6 +212,7 @@ export async function transcribeAudio(
     if (last?.code === "busy" && step.model === lastModel) continue;
     if (step.delay && last) await wait(step.delay);
     try {
+      await beforeAttempt?.(step.model);
       return { ...(await transcribeOnce(input, config, step.model, transport)), model: step.model };
     } catch (error) {
       if (!(error instanceof TranscriptionError)) throw error;
@@ -200,14 +220,41 @@ export async function transcribeAudio(
       lastModel = step.model;
     }
   }
+  if (
+    last &&
+    shouldFailoverAudioError(last.code) &&
+    config.fallbackApiKey &&
+    config.fallbackApiKey !== config.apiKey
+  ) {
+    const fromSlot: GeminiKeySlot = config.keySlot ?? "primary";
+    const toSlot: GeminiKeySlot = otherKeySlot(fromSlot);
+    void Promise.resolve(
+      onKeyFailover?.({
+        provider: config.provider,
+        model: lastModel || config.model,
+        fromSlot,
+        toSlot,
+        code: last.code,
+        detail: last.detail,
+      }),
+    ).catch(() => {});
+    return transcribeAudio(
+      input,
+      { ...config, apiKey: config.fallbackApiKey, fallbackApiKey: undefined, keySlot: toSlot },
+      transport,
+      wait,
+      beforeAttempt,
+    );
+  }
   throw last ?? new TranscriptionError("provider_error", "The recording could not be transcribed. Please try again.");
 }
 
-async function transcribeOnce(
+export async function transcribeOnce(
   input: { audio: Uint8Array; type: string },
   config: TranscriptionConfig,
   model: string,
   transport: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<{ text: string }> {
   const format = AUDIO_TYPES[input.type];
   if (!format) throw new TranscriptionError("unsupported_audio", "This recording format is not supported.", 415);
@@ -222,7 +269,8 @@ async function transcribeOnce(
           { text: GEMINI_PROMPT },
           { inlineData: { mimeType: format.gemini, data: Buffer.from(input.audio).toString("base64") } },
         ] }],
-        generationConfig: { temperature: 0 },
+        // Omit sampling parameters: newer Gemini models reject them.
+        // The transcription instructions are supplied by GEMINI_PROMPT.
       }),
     };
   } else {
@@ -236,7 +284,7 @@ async function transcribeOnce(
   }
   let response: Response;
   try {
-    response = await transport(url, { ...init, method: "POST", signal: AbortSignal.timeout(config.timeoutMs), cache: "no-store", redirect: "error" });
+    response = await transport(url, { ...init, method: "POST", signal: AbortSignal.any([AbortSignal.timeout(config.timeoutMs),...(signal?[signal]:[])]), cache: "no-store", redirect: "error" });
   } catch (error) {
     if (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) {
       throw new TranscriptionError("timeout", "Transcription took too long. Please try again.", 504, "timeout", `${config.provider} ${model}: no answer within ${config.timeoutMs} ms`);

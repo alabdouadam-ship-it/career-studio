@@ -1,0 +1,508 @@
+import { EDGE_STORE_URL, extensionInstallGuide, extensionKnowledgeLine } from "./extensions.ts";
+
+export type SupportFaqCategory =
+  | "all"
+  | "getting_started"
+  | "points"
+  | "ai_cv"
+  | "extensions"
+  | "privacy";
+
+export type SupportFaqItem = {
+  id: string;
+  category: Exclude<SupportFaqCategory, "all">;
+  q: { fr: string; en: string };
+  a: { fr: string; en: string };
+  keywords: string[];
+  action?: { href: string; label: { fr: string; en: string } };
+};
+
+export const SUPPORT_FAQ_CATEGORIES: Array<{
+  id: SupportFaqCategory;
+  label: { fr: string; en: string };
+}> = [
+  { id: "all", label: { fr: "Tout", en: "All" } },
+  { id: "getting_started", label: { fr: "Démarrage", en: "Getting started" } },
+  { id: "points", label: { fr: "Points & paiement", en: "Points & billing" } },
+  { id: "ai_cv", label: { fr: "CV, IA & voix", en: "CV, AI & voice" } },
+  { id: "extensions", label: { fr: "Extensions", en: "Extensions" } },
+  { id: "privacy", label: { fr: "Confidentialité", en: "Privacy & GDPR" } },
+];
+
+export const SUPPORT_QUICK_PROMPTS: Array<{ fr: string; en: string }> = [
+  {
+    fr: "Comment fonctionnent les points et les packs ?",
+    en: "How do points and packs work?",
+  },
+  {
+    fr: "Quelles fonctionnalités sont toujours gratuites ?",
+    en: "Which features are always free?",
+  },
+  {
+    fr: "Comment fonctionnent les minutes audio offertes ?",
+    en: "How do free voice minutes work?",
+  },
+  {
+    fr: "Comment installer l’extension navigateur ?",
+    en: "How do I install the browser extension?",
+  },
+];
+
+export const SUPPORT_FAQ_ITEMS: SupportFaqItem[] = [
+  {
+    id: "always-free",
+    category: "getting_started",
+    q: {
+      fr: "Que puis-je faire gratuitement sans dépenser de points ?",
+      en: "What can I do for free without spending points?",
+    },
+    a: {
+      fr: "Vous pouvez créer et modifier votre profil complet, éditer vos CV et lettres manuellement, exporter vos documents en PDF ou Word (format ATS), gérer votre suivi de candidatures et partager votre vitrine publique gratuitement, même si votre solde de points est à 0.",
+      en: "You can build and edit your full career profile, manually edit CVs and cover letters, export unlimited ATS-friendly PDF or Word files, track applications, and share your public showcase for free—even with a 0-point balance.",
+    },
+    keywords: [
+      "gratuit",
+      "free",
+      "sans ia",
+      "manuel",
+      "export",
+      "pdf",
+      "word",
+      "solde",
+      "zero",
+      "0",
+    ],
+  },
+  {
+    id: "welcome-points",
+    category: "points",
+    q: {
+      fr: "Comment fonctionnent les points de bienvenue ?",
+      en: "How do welcome points work?",
+    },
+    a: {
+      fr: "Chaque nouveau compte reçoit automatiquement des points de bienvenue (valables 90 jours) ainsi que 30 minutes d’enregistrement vocal offertes pour bâtir son profil, analyser des offres et générer des CV/lettres. Le coût en points de chaque action IA est toujours affiché avant confirmation.",
+      en: "Every new account automatically receives welcome points (valid for 90 days) plus 30 free voice recording minutes to build your profile, analyze job offers, and generate CVs/letters. The exact point cost of every AI action is always shown before you confirm.",
+    },
+    keywords: [
+      "bienvenue",
+      "welcome",
+      "inscription",
+      "signup",
+      "offert",
+      "promo",
+      "lancement",
+      "90 jours",
+      "90 days",
+    ],
+    action: { href: "/points", label: { fr: "Voir mes points et tarifs", en: "View points & pricing" } },
+  },
+  {
+    id: "packs-stripe",
+    category: "points",
+    q: {
+      fr: "Comment acheter un pack de points (paiement Stripe, validité) ?",
+      en: "How do I buy a point pack (Stripe payment, validity)?",
+    },
+    a: {
+      fr: "Il n’y a aucun abonnement. Les packs de points s’achètent en paiement unique sécurisé via Stripe depuis la page « Mes points ». Les crédits sont ajoutés instantanément après validation du paiement. Chaque pack acheté est valable 365 jours par défaut (ou selon la durée spécifique indiquée sur la carte en cas de promotion) et inclut +1 minute audio offerte par tranche de 10 points achetés.",
+      en: "There is no subscription. Point packs are one-time secure payments processed via Stripe from the « My points » page. Credits are added instantly once payment is confirmed. Purchased packs are valid for 365 days by default (or the custom promo duration displayed on the pack card) and include +1 free voice minute per 10 purchased points.",
+    },
+    keywords: [
+      "acheter",
+      "buy",
+      "pack",
+      "stripe",
+      "paiement",
+      "payment",
+      "carte",
+      "card",
+      "abonnement",
+      "subscription",
+      "validite",
+      "validity",
+      "365",
+      "expire",
+    ],
+    action: { href: "/points", label: { fr: "Voir les packs disponibles", en: "View available packs" } },
+  },
+  {
+    id: "zero-balance",
+    category: "points",
+    q: {
+      fr: "Que se passe-t-il si mon solde de points atteint 0 ?",
+      en: "What happens if my point balance reaches 0?",
+    },
+    a: {
+      fr: "Vos données, CV, lettres, candidatures et liens partagés restent intégralement accessibles. Seules les nouvelles générations IA demandent des points. Vous pouvez recharger un pack à tout moment sans perdre votre historique.",
+      en: "All your data, CVs, letters, applications, and shared links stay completely accessible. Only new AI generations require points. You can top up with a point pack anytime without losing your history.",
+    },
+    keywords: ["solde", "epuise", "zero", "0", "empty", "recharger", "top up", "bloque"],
+  },
+  {
+    id: "voice-minutes",
+    category: "ai_cv",
+    q: {
+      fr: "Comment fonctionnent la dictée vocale et les minutes audio offertes ?",
+      en: "How do voice recording and free voice minutes work?",
+    },
+    a: {
+      fr: "À l’inscription, vous disposez de 30 minutes audio offertes (0 point pour transcrire et contextualiser votre audio, jusqu’à 5 min par enregistrement). Chaque achat de pack ajoute automatiquement +1 minute offerte par tranche de 10 points achetés (ex. +50 min pour 500 points). Une fois les minutes offertes épuisées, la transcription coûte 5 points par audio.",
+      en: "On sign-up, you receive 30 free voice minutes (0 points to transcribe and contextualize your audio, up to 5 min per recording). Every purchased pack adds +1 free minute per 10 purchased points (e.g., +50 min for a 500-point pack). After free minutes are used, transcription costs 5 points per audio.",
+    },
+    keywords: [
+      "audio",
+      "voix",
+      "voice",
+      "micro",
+      "transcription",
+      "dictee",
+      "minutes",
+      "offertes",
+      "transcribe",
+    ],
+  },
+  {
+    id: "ai-truthfulness",
+    category: "ai_cv",
+    q: {
+      fr: "L’IA risque-t-elle d’inventer des expériences sur mon CV ?",
+      en: "Could the AI invent fake experience on my CV?",
+    },
+    a: {
+      fr: "Non. Career Studio est conçu pour rester strictement fidèle à votre profil : l’IA ne fabrique ni diplômes, ni entreprises, ni chiffres. Lorsqu’une information demandée par une offre manque dans votre profil, elle vous le signale comme point à confirmer plutôt que d’inventer.",
+      en: "No. Career Studio is built to stay strictly truthful to your profile: the AI never invents degrees, employers, or metrics. When an offer asks for a detail missing from your profile, it flags it as a confirmation question rather than making it up.",
+    },
+    keywords: [
+      "inventer",
+      "hallucination",
+      "fake",
+      "verite",
+      "fiable",
+      "truthful",
+      "cv",
+      "ia",
+      "ai",
+      "experiences",
+    ],
+  },
+  {
+    id: "job-fit-tailoring",
+    category: "ai_cv",
+    q: {
+      fr: "Comment analyser une offre et générer un CV ou une lettre ciblés ?",
+      en: "How do I analyze a job offer and generate a tailored CV or cover letter?",
+    },
+    a: {
+      fr: "Complétez d’abord votre profil (en important un CV existant, en dictant ou en saisissant vos expériences). Ensuite, collez une offre d’emploi ou capturez-la en 1 clic via l’extension navigateur pour obtenir un score d’adéquation détaillé, un CV ciblé, une lettre de motivation personnalisée et une fiche de préparation d’entretien.",
+      en: "First build your profile (by importing an existing CV, recording audio, or typing experiences). Then paste a job offer or capture it in 1 click via the browser extension to get a detailed fit analysis, a tailored CV, a custom cover letter, and an interview prep sheet.",
+    },
+    keywords: [
+      "offre",
+      "job",
+      "analyser",
+      "analyze",
+      "score",
+      "fit",
+      "lettre",
+      "cover letter",
+      "entretien",
+      "interview",
+      "adapter",
+      "tailor",
+    ],
+  },
+  {
+    id: "export-ats",
+    category: "ai_cv",
+    q: {
+      fr: "Puis-je exporter mes CV et lettres en PDF ou Word (ATS) ?",
+      en: "Can I export my CVs and cover letters to PDF or Word (ATS)?",
+    },
+    a: {
+      fr: "Oui ! Tous les exports PDF et Word (.docx) sont illimités et 100 % gratuits. Les modèles sont conçus pour être lisibles par les systèmes de tri automatique (ATS) utilisés par les recruteurs.",
+      en: "Yes! All PDF and Word (.docx) exports are unlimited and 100% free. Layouts are engineered to stay clean and readable by recruiter Applicant Tracking Systems (ATS).",
+    },
+    keywords: ["export", "pdf", "word", "docx", "ats", "telecharger", "download", "imprimer"],
+  },
+  {
+    id: "browser-extensions",
+    category: "extensions",
+    q: {
+      fr: "Comment installer et utiliser l’extension navigateur ?",
+      en: "How do I install and use the browser extension?",
+    },
+    a: {
+      fr: extensionInstallGuide("fr"),
+      en: extensionInstallGuide("en"),
+    },
+    keywords: [
+      "extension",
+      "chrome",
+      "edge",
+      "firefox",
+      "navigateur",
+      "browser",
+      "capture",
+      "installer",
+      "addon",
+    ],
+    action: {
+      href: EDGE_STORE_URL,
+      label: {
+        fr: "Installer sur Microsoft Edge",
+        en: "Install on Microsoft Edge",
+      },
+    },
+  },
+  {
+    id: "public-showcase",
+    category: "getting_started",
+    q: {
+      fr: "Comment fonctionnent la vitrine publique et la prise de rendez-vous ?",
+      en: "How do the public showcase and calendar booking link work?",
+    },
+    a: {
+      fr: "Votre espace est privé par défaut. Si vous souhaitez partager votre profil ou un CV avec un recruteur, vous créez explicitement un lien partagé que vous pouvez révoquer à tout moment. Vous pouvez également activer des créneaux de disponibilité pour permettre aux recruteurs de réserver un échange.",
+      en: "Your workspace is private by default. When you want to share your profile or a CV with a recruiter, you explicitly generate a share link that you can revoke anytime. You can also enable availability slots so recruiters can book a call with you.",
+    },
+    keywords: [
+      "vitrine",
+      "showcase",
+      "partage",
+      "share",
+      "lien",
+      "link",
+      "calendrier",
+      "calendar",
+      "rendez-vous",
+      "booking",
+      "recruteur",
+    ],
+  },
+  {
+    id: "receipts-refunds",
+    category: "points",
+    q: {
+      fr: "Comment obtenir un reçu ou demander de l’aide sur un paiement ?",
+      en: "How do I get a receipt or report a payment issue?",
+    },
+    a: {
+      fr: "Après chaque achat Stripe, un e-mail de confirmation avec le détail des crédits et la date de validité est envoyé automatiquement (ainsi que le reçu/facture Stripe). En cas d’erreur technique ou de double facturation, ouvrez une demande d’assistance ci-dessous en précisant la date et l’e-mail du compte.",
+      en: "After every Stripe purchase, a confirmation email with your credited points and expiry date is sent automatically (along with the Stripe receipt/invoice). In case of a technical error or duplicate charge, open a support request below with the date and your account email.",
+    },
+    keywords: [
+      "recu",
+      "receipt",
+      "facture",
+      "invoice",
+      "remboursement",
+      "refund",
+      "double",
+      "erreur",
+      "stripe",
+      "paiement",
+      "billing",
+    ],
+    action: { href: "/terms", label: { fr: "Consulter les conditions", en: "Read Terms of Use" } },
+  },
+  {
+    id: "emails-notifications",
+    category: "getting_started",
+    q: {
+      fr: "Comment recevoir les réponses du support et les notifications e-mail ?",
+      en: "How do support replies and email notifications work?",
+    },
+    a: {
+      fr: "Les confirmations d’achat Stripe, les rendez-vous calendrier et les alertes importantes sont envoyés depuis noreply@careerstudio.botsify.app (pensez à vérifier vos spams si besoin). Les réponses à vos tickets d’assistance s’affichent directement ici dans l’onglet Assistance.",
+      en: "Stripe purchase confirmations, calendar booking alerts, and important notices are sent from noreply@careerstudio.botsify.app (check spam if needed). Replies to your support tickets appear directly here inside the Support tab.",
+    },
+    keywords: [
+      "email",
+      "e-mail",
+      "mail",
+      "notification",
+      "spam",
+      "reponse",
+      "reply",
+      "resend",
+      "alerte",
+    ],
+  },
+  {
+    id: "privacy-gdpr",
+    category: "privacy",
+    q: {
+      fr: "Comment exporter mes données ou supprimer mon compte (RGPD) ?",
+      en: "How do I export my data or delete my account (GDPR)?",
+    },
+    a: {
+      fr: "Vous gardez le contrôle total sur vos données : depuis la page « Mes données et mes droits », vous pouvez télécharger une archive JSON complète de votre espace ou demander la suppression définitive de votre compte à tout moment. Vos données ne sont jamais vendues ni partagées à des tiers publicitaires.",
+      en: "You stay in full control of your data: from the « My data and rights » page, you can download a complete JSON archive of your workspace or permanently delete your account at any time. Your data is never sold or shared with advertisers.",
+    },
+    keywords: [
+      "rgpd",
+      "gdpr",
+      "supprimer",
+      "delete",
+      "effacer",
+      "compte",
+      "account",
+      "donnees",
+      "data",
+      "confidentialite",
+      "privacy",
+      "exporter",
+    ],
+    action: { href: "/privacy/rights", label: { fr: "Mes données et mes droits", en: "My data & rights" } },
+  },
+  {
+    id: "security-login",
+    category: "privacy",
+    q: {
+      fr: "Comment fonctionne la connexion sécurisée à Career Studio ?",
+      en: "How does secure sign-in work on Career Studio?",
+    },
+    a: {
+      fr: "La connexion s’effectue de façon sécurisée via Google (OAuth via Supabase), sans que Career Studio ne stocke jamais votre mot de passe. Si vous rencontrez un blocage d’accès ou une session expirée, déconnectez-vous puis reconnectez-vous ou ouvrez un ticket ci-dessous.",
+      en: "Sign-in is handled securely via Google (OAuth through Supabase), so Career Studio never stores your password. If you run into an access issue or expired session, sign out and back in, or open a support ticket below.",
+    },
+    keywords: [
+      "connexion",
+      "login",
+      "google",
+      "oauth",
+      "mot de passe",
+      "password",
+      "securite",
+      "security",
+      "session",
+      "acces",
+    ],
+  },
+];
+
+export function normalizeSupportText(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
+    .trim();
+}
+
+const STOP_WORDS = new Set([
+  "le", "la", "les", "un", "une", "des", "du", "de", "d", "et", "ou", "a", "au", "aux", "en",
+  "dans", "sur", "pour", "par", "avec", "sans", "est", "sont", "je", "mon", "ma", "mes", "comment",
+  "quoi", "que", "qui", "peux", "puis", "the", "a", "an", "and", "or", "to", "of", "in", "on",
+  "for", "with", "is", "are", "how", "what", "can", "my", "do", "does", "i", "it",
+]);
+
+function tokenize(value: string): string[] {
+  return normalizeSupportText(value)
+    .split(/\s+/)
+    .filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+}
+
+function scoreItem(item: SupportFaqItem, tokens: string[], normalizedQuery: string, locale: "fr" | "en"): number {
+  if (!tokens.length) return 0;
+  const qText = normalizeSupportText(item.q[locale] + " " + item.q[locale === "fr" ? "en" : "fr"]);
+  const aText = normalizeSupportText(item.a[locale] + " " + item.a[locale === "fr" ? "en" : "fr"]);
+  const kwText = normalizeSupportText(item.keywords.join(" "));
+
+  let score = 0;
+  if (normalizedQuery.length >= 4 && qText.includes(normalizedQuery)) {
+    score += 8;
+  }
+  for (const token of tokens) {
+    if (qText.includes(token)) score += 4;
+    if (kwText.includes(token)) score += 3;
+    if (aText.includes(token)) score += 1;
+  }
+  return score;
+}
+
+export function searchFaq(
+  query: string,
+  category: SupportFaqCategory,
+  locale: "fr" | "en",
+): SupportFaqItem[] {
+  const pool =
+    category === "all"
+      ? SUPPORT_FAQ_ITEMS
+      : SUPPORT_FAQ_ITEMS.filter((item) => item.category === category);
+
+  const normalized = normalizeSupportText(query);
+  if (!normalized) return pool;
+
+  const tokens = tokenize(query);
+  if (!tokens.length) return pool;
+
+  return pool
+    .map((item) => ({ item, score: scoreItem(item, tokens, normalized, locale) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map((entry) => entry.item);
+}
+
+const TICKET_INTENT_RE =
+  /\b(bug|erreur|error|crash|bloque|blocked|remboursement|refund|double|factur|charge|dispute|suspendu|suspended|impossible|marche pas|not working|broken|humain|human|agent|equipe|team|contact)\b/i;
+
+export function matchSupportFaq(
+  question: string,
+  locale: "fr" | "en",
+): {
+  best: SupportFaqItem | null;
+  related: SupportFaqItem[];
+  confident: boolean;
+  suggestTicket: boolean;
+} {
+  const normalized = normalizeSupportText(question);
+  const tokens = tokenize(question);
+  const ranked = SUPPORT_FAQ_ITEMS.map((item) => ({
+    item,
+    score: scoreItem(item, tokens, normalized, locale),
+  }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score);
+
+  const best = ranked[0]?.item ?? null;
+  const topScore = ranked[0]?.score ?? 0;
+  const confident = topScore >= 5;
+  const related = ranked.slice(0, 3).map((entry) => entry.item);
+  const hasTicketIntent = TICKET_INTENT_RE.test(normalized);
+
+  return {
+    best,
+    related,
+    confident,
+    suggestTicket: !confident || hasTicketIntent,
+  };
+}
+
+export function buildSupportKnowledgePrompt(
+  locale: "fr" | "en",
+  related: SupportFaqItem[],
+): string {
+  const faqSnippets = (related.length ? related : SUPPORT_FAQ_ITEMS.slice(0, 6))
+    .map((item) => `- Q: ${item.q[locale]}\n  A: ${item.a[locale]}`)
+    .join("\n");
+
+  return [
+    "You are the friendly, concise Career Studio Help Center assistant.",
+    "Reply in the exact same language the user writes in (French, English, Arabic, etc.).",
+    "Answer ONLY using verified Career Studio facts below. Never invent prices, discounts, features, or promises.",
+    "Core verified facts:",
+    "- Always free (even with 0 points): career profile editing, manual CV/letter editing, unlimited ATS PDF/Word exports, application tracking, public showcase sharing.",
+    "- Welcome points: granted on sign-up, valid 90 days, plus 30 free voice recording minutes.",
+    "- Purchased point packs: one-time secure payment via Stripe (no subscription), valid 365 days by default (or custom promo validity shown on the pack card), plus +1 free voice minute per 10 purchased points.",
+    "- AI truthfulness: Career Studio never invents degrees, employers, or metrics; missing items are flagged as confirmation questions.",
+    extensionKnowledgeLine(),
+    "- Privacy & GDPR: private by default; self-service JSON export and account deletion at /privacy/rights; Google OAuth sign-in.",
+    "- Purchase receipts are emailed automatically from noreply@careerstudio.botsify.app.",
+    "- Self-service first: your goal is to resolve the user's question directly and completely. Do NOT suggest opening a support ticket, contacting support, or emailing the team unless the user explicitly asks how to reach a human or reports a concrete billing/account error that cannot be solved by self-service.",
+    "Relevant FAQ entries:",
+    faqSnippets,
+    "Keep answers crisp (2-5 short sentences or clean bullet points). Do not use markdown code blocks.",
+  ].join("\n");
+}

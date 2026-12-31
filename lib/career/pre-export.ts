@@ -11,9 +11,10 @@ const LEGAL_FORMS = new Set(["sas", "sasu", "sa", "sarl", "eurl", "snc", "sca", 
 function words(value: string) {
   return value.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
-/** A company name reduced to what a letter would write; the full name when it is only a legal form. */
+/** A company name reduced to what a letter would write; ignores parenthetical notes and legal forms. */
 export function companyCore(name: string) {
-  const all = words(name);
+  const stripped = words(name.replace(/\([^)]*\)/gu, " "));
+  const all = stripped || words(name);
   const core = all.split(" ").filter((word) => !LEGAL_FORMS.has(word)).join(" ");
   return core || all;
 }
@@ -52,19 +53,21 @@ export function preExportWarnings(input: {
   mode: ExportMode; profile: Profile; cvOutdated: boolean; letterOutdated: boolean; cvPages: number | null; letterText: string; cvConfirmations?: string[];
   /** Company of the selected offer, companies of the owner's other applications, and past employers from the profile. */
   company?: string; otherCompanies?: string[]; employers?: string[];
+  hiddenContactFields?: string[];
+  checkCvLength?: boolean;
 }): ExportWarning[] {
   const warnings: ExportWarning[] = [];
   for (const [field, message] of [["name", "Add your name before exporting."], ["email", "Your email address is missing."], ["phone", "Your phone number is missing."], ["location", "Your city or location is missing."]] as const) {
-    if (!input.profile[field].trim()) warnings.push({ id: field, field, message, action: "contact" });
+    if (!input.hiddenContactFields?.includes(field) && !input.profile[field].trim()) warnings.push({ id: field, field, message, action: "contact" });
   }
   if (input.mode !== "letter") {
-    if (input.cvConfirmations?.length) warnings.push({ id: "cv-confirmations", message: "Review the information AI asked you to confirm before exporting this CV.", action: "cv" });
+    if (input.cvConfirmations?.length) warnings.push({ id: "cv-confirmations", message: "Review the information AI asked you to confirm before exporting this CV.", action: "cv", detail: { label: "Information to confirm: ", value: input.cvConfirmations.join(" · ") } });
     if (input.cvOutdated) warnings.push({ id: "cv-outdated", message: "Your profile, job details, or instructions changed after this CV was generated.", action: "cv" });
-    if (input.cvPages === null) warnings.push({ id: "length-unavailable", message: "CV length could not be measured. Check the print preview before saving.", action: "cv" });
-    else if (input.cvPages > 2) warnings.push({ id: "cv-length", message: "Your CV exceeds the suggested two A4 pages.", action: "cv", pages: input.cvPages });
+    if (input.checkCvLength !== false && input.cvPages === null) warnings.push({ id: "length-unavailable", message: "CV length could not be measured. Check the print preview before saving.", action: "cv" });
+    else if (input.checkCvLength !== false && input.cvPages !== null && input.cvPages > 2) warnings.push({ id: "cv-length", message: "Your CV exceeds the suggested two A4 pages.", action: "cv", pages: input.cvPages });
   }
   if (input.mode !== "cv") {
-    if (confirmationMarkers(input.letterText).length) warnings.push({ id: "letter-confirmations", message: "Your letter still contains information to confirm. Resolve the marked questions before sending it.", action: "letter" });
+    if (confirmationMarkers(input.letterText).length) warnings.push({ id: "letter-confirmations", message: "Your letter still contains information to confirm. Resolve the marked questions before sending it.", action: "letter", detail: { label: "Information to confirm: ", value: confirmationMarkers(input.letterText).join(" · ") } });
     if (input.letterOutdated) warnings.push({ id: "letter-outdated", message: "Your profile, job details, or instructions changed after this letter was generated.", action: "letter" });
     warnings.push(...letterRecipientWarnings({ letterText: input.letterText, company: input.company ?? "", otherCompanies: input.otherCompanies ?? [], employers: input.employers ?? [] }));
     if (input.letterText.trim().split(/\s+/u).filter(Boolean).length > 450) warnings.push({ id: "letter-length", message: "Your letter exceeds the suggested 450 words.", action: "letter" });

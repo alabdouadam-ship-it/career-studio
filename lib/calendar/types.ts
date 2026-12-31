@@ -4,7 +4,7 @@ const uuid = z.string().uuid();
 const instant = z.string().datetime({ offset: true });
 const revision = z.number().int().nonnegative();
 const optionalIdentity = { id: uuid.optional(), revision: revision.optional() };
-export const entryInput = z.object({ ...optionalIdentity, category: z.enum(["availability", "learning", "other"]), title: z.string().trim().min(1).max(200), starts_at: instant, ends_at: instant, mode: z.enum(["range", "fixed"]), duration: z.number().int().min(15).max(240), notes: z.string().max(4000) }).refine((v) => {
+export const entryInput = z.object({ ...optionalIdentity, category: z.enum(["availability", "learning", "other"]), availability_group: z.string().trim().max(80).optional(), title: z.string().trim().min(1).max(200), starts_at: instant, ends_at: instant, mode: z.enum(["range", "fixed"]), duration: z.number().int().min(15).max(240), notes: z.string().max(4000) }).refine((v) => {
   const minutes = (Date.parse(v.ends_at) - Date.parse(v.starts_at)) / 60000;
   return minutes > 0 && minutes <= 1440 && (v.category !== "availability" || (v.duration % 5 === 0 && minutes >= v.duration && (v.mode !== "fixed" || minutes === v.duration)));
 }, "INVALID_TIME");
@@ -30,7 +30,7 @@ export const bookingSchema = z.object({
 });
 export const calendarSchema = z.object({ entries: z.array(entrySchema), invitations: z.array(invitationSchema), bookings: z.array(bookingSchema) });
 export const slotSchema = z.object({ slot_id: uuid, starts_at: z.string(), ends_at: z.string(), mode: z.enum(["range", "fixed"]), duration: z.number() });
-export const guestSchema = z.object({ reservation_limit_reached: z.boolean(), invitation: invitationSchema.pick({ label: true, company: true, host_name: true, host_email: true, active: true, expires_at: true, approval: true, cutoff_hours: true }), slots: z.array(slotSchema), bookings: z.array(bookingSchema.omit({ invitation_id: true, application_id: true })) });
+export const guestSchema = z.object({ reservation_limit_reached: z.boolean(), invitation: invitationSchema.pick({ label: true, company: true, host_name: true, host_email: true, active: true, expires_at: true, approval: true, cutoff_hours: true }).extend({owner_kind:z.enum(["candidate","recruiter"]).optional()}), slots: z.array(slotSchema), bookings: z.array(bookingSchema.omit({ invitation_id: true, application_id: true })) });
 export type CalendarData = z.infer<typeof calendarSchema>;
 export type CalendarEntry = z.infer<typeof entrySchema>;
 export type CalendarInvitation = z.infer<typeof invitationSchema>;
@@ -39,6 +39,7 @@ export type GuestData = z.infer<typeof guestSchema>;
 export type CalendarSlot = z.infer<typeof slotSchema>;
 
 export const calendarError = (code: string, operation: "read" | "write" = "write") => ({
+  SERIES_CONFLICT: "The series overlaps an existing event. No new slots were created. Adjust the dates or exclusions.",
   INVALID: "Check the required fields and the values entered, then try again.",
   INVALID_INPUT: "Check the required fields and the values entered, then try again.",
   AUTH_REQUIRED: "Please sign in again.", STALE: "This calendar changed. Refresh before trying again.",
@@ -54,9 +55,9 @@ export const calendarError = (code: string, operation: "read" | "write" = "write
   BOOKING_UNAVAILABLE: "This appointment no longer exists. Refresh the calendar.",
 }[code] ?? (operation === "read" ? "The calendar could not be loaded. Try refreshing it." : "The change could not be saved. Please try again."));
 
-export function quotaUsage(bookings: Pick<CalendarBooking, "status" | "ends_at">[], now = Date.now()) {
-  return { total: bookings.filter((b) => ["pending", "confirmed", "completed"].includes(b.status)).length,
-    active: bookings.filter((b) => b.status === "pending" || (b.status === "confirmed" && Date.parse(b.ends_at) > now)).length };
+export function quotaUsage(bookings: Pick<CalendarBooking, "status" | "starts_at" | "ends_at">[], now = Date.now()) {
+  return { total: bookings.filter((b) => ["confirmed", "completed"].includes(b.status) || (b.status === "pending" && Date.parse(b.starts_at) > now)).length,
+    active: bookings.filter((b) => (b.status === "pending" && Date.parse(b.starts_at) > now) || (b.status === "confirmed" && Date.parse(b.ends_at) > now)).length };
 }
 export function toLocalInput(iso: string) {
   const d = new Date(iso); if (!Number.isFinite(d.getTime())) return "";
@@ -69,3 +70,7 @@ export function fromLocalInput(value: string) {
 }
 export const calendarCategories = { availability: "Interview availability", learning: "Learning", other: "Other activity", interviews: "Interviews" };
 export const bookingStatuses = { pending: "Awaiting approval", confirmed: "Confirmed", completed: "Completed", cancelled: "Cancelled", declined: "Declined" };
+
+export function invitationState(inv: Pick<CalendarInvitation, "active" | "expires_at">, now = Date.now()) {
+  return !inv.active ? "inactive" : inv.expires_at && Date.parse(inv.expires_at) <= now ? "expired" : "active";
+}

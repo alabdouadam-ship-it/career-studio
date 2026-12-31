@@ -32,3 +32,22 @@ export function localToday() { const now = new Date(); return `${now.getFullYear
 export function formatTrackerDate(value: string, locale: string) {
   return new Date(value + "T12:00:00Z").toLocaleDateString(locale, { timeZone: "UTC" });
 }
+
+/** A saved reminder always wins over a suggested workflow step. */
+export function nextApplicationAction(
+  tracker: Tracker | undefined,
+  hasDocuments: boolean,
+  verdict?: "apply" | "prepare_then_apply" | "not_recommended",
+): { label: string; target: "tracker" | "documents" | "interview"; date?: string; custom?: boolean } {
+  if (tracker?.reminder && !tracker.reminder.done) return { label: tracker.reminder.action, date: tracker.reminder.date, custom: true, target: "tracker" };
+  switch (tracker?.status ?? "preparing") {
+    case "preparing":
+      if (hasDocuments) return { label: "Review documents and record your application", target: "tracker" };
+      if (verdict === "not_recommended") return { label: "Review blocking requirements or archive this offer", target: "tracker" };
+      return { label: "Prepare application documents", target: "documents" };
+    case "applied": return { label: "Plan a follow-up", target: "tracker" };
+    case "interview": return { label: "Prepare for the interview", target: "interview" };
+    case "offer": return { label: "Review the offer and note your decision", target: "tracker" };
+    default: return { label: "Record feedback and lessons learned", target: "tracker" };
+  }
+}
