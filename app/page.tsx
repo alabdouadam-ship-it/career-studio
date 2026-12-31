@@ -9,19 +9,43 @@ import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { emptyApplication } from "@/lib/career/applications";
 import CareerWorkspace from "@/components/career-workspace";
+import { LoginContent } from "@/components/login-content";
 import { accountFromClaims } from "@/lib/account";
 import { loadApplications, loadCareerData, SessionRejectedError } from "@/lib/career/server";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import { createClient } from "@/lib/supabase/server";
 import { accountAccess } from "@/lib/account-access";
+import { registrationIsOpen } from "@/lib/registration";
+import { getPublicLaunchPromo } from "@/lib/points/launch-promo";
+import { getPublicFullCycleCost, listPublicActivePacks } from "@/lib/points/packs";
+import "./landing.css";
 
 export const dynamic = "force-dynamic";
 
+async function renderPublicLanding() {
+  const configured = Boolean(getSupabaseConfig() && process.env.SITE_URL);
+  const [registration, launchPromo, packs, fullCycleCost] = await Promise.all([
+    registrationIsOpen().catch(() => false),
+    getPublicLaunchPromo().catch(() => undefined),
+    listPublicActivePacks().catch(() => []),
+    getPublicFullCycleCost().catch(() => 40),
+  ]);
+  return (
+    <LoginContent
+      registrationOpen={registration}
+      launchPromo={launchPromo}
+      packs={packs}
+      fullCycleCost={fullCycleCost}
+      configured={configured}
+    />
+  );
+}
+
 export default async function Home() {
-  if (!getSupabaseConfig()) redirect("/login");
+  if (!getSupabaseConfig()) return renderPublicLanding();
   const supabase = await createClient();
   const { data, error } = await supabase.auth.getClaims();
-  if (error || !data?.claims?.sub) redirect("/login");
+  if (error || !data?.claims?.sub) return renderPublicLanding();
   if (await accountAccess(supabase) === "account") redirect("/account-suspended");
   // Name, email, and picture come from the verified session token (Google via Supabase).
   const account = accountFromClaims(data.claims);

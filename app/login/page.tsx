@@ -12,7 +12,7 @@ export default async function Login({
 }: {
   searchParams: Promise<{ error?: string; next?: string }>;
 }) {
-  const { error, next } = await searchParams;
+  const { error } = await searchParams;
   const configured = Boolean(getSupabaseConfig() && process.env.SITE_URL);
   const [registration, launchPromo, packs, fullCycleCost] = await Promise.all([
     registrationIsOpen(),
@@ -20,6 +20,5 @@ export default async function Login({
     listPublicActivePacks(),
     getPublicFullCycleCost(),
   ]);
-  const safeNext = typeof next === "string" && next.startsWith("/exchanges") && !next.startsWith("//") && !next.includes("\\") ? next.slice(0, 500) : undefined;
-  return <LoginContent registrationOpen={registration} launchPromo={launchPromo} packs={packs} fullCycleCost={fullCycleCost} error={error} configured={configured} next={safeNext} />;
+  return <LoginContent registrationOpen={registration} launchPromo={launchPromo} packs={packs} fullCycleCost={fullCycleCost} error={error} configured={configured} />;
 }

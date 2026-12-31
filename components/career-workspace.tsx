@@ -235,7 +235,7 @@ import type { CvLayout } from "@/lib/career/cv-layout";
 import { MemberDirectory } from "./member-directory";
 
 function trackProductEvent(
-  event: "cv_import_succeeded" | "cv_import_failed" | "document_exported",
+  event: "session_started" | "cv_import_succeeded" | "cv_import_failed" | "document_exported",
   meta?: Record<string, string | number | boolean>,
 ) {
   try {
@@ -906,6 +906,17 @@ export default function CareerWorkspace({
   const [libraryQuery, setLibraryQuery] = useState({ search: "", filter: "all", sort: "recent" });
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceRetry, setWorkspaceRetry] = useState<{ label: string; run: () => void } | null>(null);
+
+  useEffect(() => {
+    const key = "cs_session_started:" + ownerId;
+    try {
+      if (sessionStorage.getItem(key)) return;
+      sessionStorage.setItem(key, "1");
+    } catch {
+      // Proceed without sessionStorage when unavailable.
+    }
+    trackProductEvent("session_started");
+  }, [ownerId]);
 
   function reportOpenFailure(reason: "session" | "not_found" | "network", onRetry: () => void) {
     if (reason === "session") {

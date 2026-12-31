@@ -53,8 +53,31 @@ test("summarizeTelemetry computes funnel unique users, North Star exporters, p95
 });
 
 test("clientProductEventSchema allows client funnel events and rejects server-only or unknown events", () => {
+  assert.equal(clientProductEventSchema.safeParse({ event: "landing_viewed" }).success, true);
+  assert.equal(clientProductEventSchema.safeParse({ event: "signup_started" }).success, true);
+  assert.equal(clientProductEventSchema.safeParse({ event: "session_started" }).success, true);
   assert.equal(clientProductEventSchema.safeParse({ event: "document_exported", meta: { format: "pdf" } }).success, true);
   assert.equal(clientProductEventSchema.safeParse({ event: "cv_import_succeeded", meta: { method: "ai" } }).success, true);
   assert.equal(clientProductEventSchema.safeParse({ event: "checkout_completed" }).success, false);
   assert.equal(clientProductEventSchema.safeParse({ event: "unknown_event" }).success, false);
+});
+
+test("summarizeTelemetry tracks anonymous landing_viewed events alongside authenticated funnel steps", () => {
+  const summary = summarizeTelemetry(
+    [],
+    [
+      { event_name: "landing_viewed", user_id: null },
+      { event_name: "landing_viewed", user_id: null },
+      { event_name: "signup_started", user_id: null },
+      { event_name: "session_started", user_id: "u1" },
+    ],
+  );
+  assert.deepEqual(
+    summary.funnel.find((f) => f.eventName === "landing_viewed"),
+    { eventName: "landing_viewed", totalEvents: 2, uniqueUsers: 0 },
+  );
+  assert.deepEqual(
+    summary.funnel.find((f) => f.eventName === "session_started"),
+    { eventName: "session_started", totalEvents: 1, uniqueUsers: 1 },
+  );
 });

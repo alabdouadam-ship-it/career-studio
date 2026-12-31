@@ -7300,3 +7300,27 @@ html[data-ui-theme="dark"] .record-saved-banner {
     font-size: 9.5pt;
   }
 }
+
+.public-cv-footer {
+  max-width: 794px;
+  margin: 22px auto 32px;
+  padding-top: 14px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #64748b;
+  font-size: 13px;
+}
+
+.public-cv-footer a {
+  color: #176553;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.public-cv-footer a:hover {
+  text-decoration: underline;
+}

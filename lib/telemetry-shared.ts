@@ -1,7 +1,10 @@
 import { z } from "zod";
 
 export const PRODUCT_EVENT_NAMES = [
+  "landing_viewed",
+  "signup_started",
   "signup_completed",
+  "session_started",
   "cv_import_succeeded",
   "cv_import_failed",
   "offer_analyzed",
@@ -14,8 +17,16 @@ export const PRODUCT_EVENT_NAMES = [
 
 export type ProductEventName = (typeof PRODUCT_EVENT_NAMES)[number];
 
+export const PUBLIC_PRODUCT_EVENTS = [
+  "landing_viewed",
+  "signup_started",
+] as const;
+
 export const CLIENT_PRODUCT_EVENTS = [
+  "landing_viewed",
+  "signup_started",
   "signup_completed",
+  "session_started",
   "cv_import_succeeded",
   "cv_import_failed",
   "document_exported",

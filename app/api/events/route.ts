@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { clientProductEventSchema } from "@/lib/telemetry-shared";
+import { clientProductEventSchema, PUBLIC_PRODUCT_EVENTS } from "@/lib/telemetry-shared";
 import { recordProductEvent } from "@/lib/telemetry";
 
 export const runtime = "nodejs";
@@ -11,11 +11,6 @@ export async function POST(request: Request) {
     return Response.json({ ok: false }, { status: 403, headers });
   }
   try {
-    const supabase = await createClient();
-    const { data, error } = await supabase.auth.getUser();
-    if (error || !data.user) {
-      return Response.json({ ok: false }, { status: 401, headers });
-    }
     const raw = await request.text();
     if (!raw || raw.length > 1024) {
       return Response.json({ ok: false }, { status: 400, headers });
@@ -24,7 +19,13 @@ export async function POST(request: Request) {
     if (!parsed.success) {
       return Response.json({ ok: false }, { status: 400, headers });
     }
-    await recordProductEvent(data.user.id, parsed.data.event, parsed.data.meta);
+    const isPublicEvent = (PUBLIC_PRODUCT_EVENTS as readonly string[]).includes(parsed.data.event);
+    const supabase = await createClient();
+    const { data, error } = await supabase.auth.getUser();
+    if (!isPublicEvent && (error || !data.user)) {
+      return Response.json({ ok: false }, { status: 401, headers });
+    }
+    await recordProductEvent(data.user?.id ?? null, parsed.data.event, parsed.data.meta);
     return Response.json({ ok: true }, { headers });
   } catch {
     return Response.json({ ok: false }, { status: 400, headers });

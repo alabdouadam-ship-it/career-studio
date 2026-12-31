@@ -1,4 +1,5 @@
 "use client";
+import { useEffect } from "react";
 import Link from "next/link";
 import { PrivateSignupNotice } from "./private-signup-notice";
 import { LandingPresentation } from "./landing-presentation";
@@ -39,6 +40,30 @@ export function LoginContent({
 }) {
   const { t, locale } = usePreferences();
   const fr = locale === "fr";
+
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem("cs_landing_viewed")) return;
+      sessionStorage.setItem("cs_landing_viewed", "1");
+    } catch {
+      // Proceed without sessionStorage when unavailable.
+    }
+    void fetch("/api/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: "landing_viewed" }),
+      keepalive: true,
+    }).catch(() => {});
+  }, []);
+
+  function trackSignupStarted() {
+    void fetch("/api/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: "signup_started" }),
+      keepalive: true,
+    }).catch(() => {});
+  }
 
   const spaces = [
     {
@@ -105,8 +130,8 @@ export function LoginContent({
             <a href={registrationOpen ? "#connexion" : "#invitation"} className="button button-primary">
               {registrationOpen
                 ? fr
-                  ? "Accéder à mon espace"
-                  : "Sign in"
+                  ? "Créer mon CV gratuitement"
+                  : "Create my CV for free"
                 : fr
                   ? "Demander une invitation"
                   : "Request an invitation"}
@@ -160,7 +185,7 @@ export function LoginContent({
                       </li>
                     ))}
                   </ul>
-                  <form action={signInWithGoogle}>
+                  <form action={signInWithGoogle} onSubmit={trackSignupStarted}>
                     <input type="hidden" name="accountKind" value={kind} />
                     {next && <input type="hidden" name="next" value={next} />}
                     {!configured && (
@@ -180,6 +205,14 @@ export function LoginContent({
                       <GoogleIcon />
                       {t("Continue with Google")}
                     </button>
+                    <p className="auth-privacy-reassurance">
+                      <ShieldCheck size={14} aria-hidden="true" />
+                      <span>
+                        {fr
+                          ? "Nous ne lisons ni vos e-mails ni vos contacts. Connexion uniquement."
+                          : "We never read your emails or contacts. Sign-in only."}
+                      </span>
+                    </p>
                     <p className="auth-legal-note">
                       {fr ? (
                         <>

@@ -50,10 +50,11 @@ export function LandingPresentation({
   const { locale } = usePreferences();
   const fr = locale === "fr";
   const [active, setActive] = useState(0);
-  const [demoCase, setDemoCase] = useState<"match" | "mismatch">("match");
+  const [demoCase, setDemoCase] = useState<"match" | "business" | "mismatch">("match");
   const [lightboxShot, setLightboxShot] = useState<{ src: string; badge: string; title: string; caption: string } | null>(null);
   const [lightboxZoomed, setLightboxZoomed] = useState(false);
   const matchTabRef = useRef<HTMLButtonElement | null>(null);
+  const businessTabRef = useRef<HTMLButtonElement | null>(null);
   const mismatchTabRef = useRef<HTMLButtonElement | null>(null);
   const lightboxTriggerRef = useRef<HTMLButtonElement | null>(null);
   const tr = (a: string, b: string) => (fr ? a : b);
@@ -81,11 +82,19 @@ export function LandingPresentation({
   }, [lightboxShot]);
 
   function handleDemoTabKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    const order: Array<"match" | "business" | "mismatch"> = ["match", "business", "mismatch"];
+    const refs = { match: matchTabRef, business: businessTabRef, mismatch: mismatchTabRef };
+    const idx = order.indexOf(demoCase);
+    if (event.key === "ArrowRight") {
       event.preventDefault();
-      const next = demoCase === "match" ? "mismatch" : "match";
+      const next = order[(idx + 1) % order.length];
       setDemoCase(next);
-      (next === "match" ? matchTabRef : mismatchTabRef).current?.focus();
+      refs[next].current?.focus();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      const next = order[(idx - 1 + order.length) % order.length];
+      setDemoCase(next);
+      refs[next].current?.focus();
     } else if (event.key === "Home") {
       event.preventDefault();
       setDemoCase("match");
@@ -275,9 +284,11 @@ export function LandingPresentation({
     },
   ];
 
-  const isMatch = demoCase === "match";
+  const isGoodFit = demoCase !== "mismatch";
   const defaultPurchasedDays = launchPromo?.purchasedValidityDays ?? 365;
   const welcomeDays = launchPromo?.validityDays ?? 90;
+  const welcomePts = launchPromo?.active ? launchPromo.promoWelcome : (launchPromo?.standardWelcome ?? 30);
+  const approxWelcomeApps = Math.max(1, Math.floor(welcomePts / Math.max(1, fullCycleCost)));
 
   return (
     <>
@@ -288,13 +299,13 @@ export function LandingPresentation({
             {tr("IA honnête · Zéro compétence inventée", "Honest AI · Zero fabricated skills")}
           </span>
           <h1>
-            {tr("Ne postulez pas plus.", "Don’t apply more.")}{" "}
-            <em>{tr("Postulez mieux.", "Apply better.")}</em>
+            {tr("Un CV et une lettre adaptés à chaque offre.", "A CV and cover letter tailored to every offer.")}{" "}
+            <em>{tr("Sans rien inventer.", "Nothing invented.")}</em>
           </h1>
           <p>
             {tr(
-              "Importez votre CV ou votre PDF LinkedIn (ou dictez votre parcours à la voix), évaluez objectivement chaque offre avant de postuler, générez des CV/lettres ATS fidèles à vos faits et préparez vos entretiens dans un seul espace.",
-              "Import your CV or LinkedIn PDF (or dictate by voice), objectively score every job before applying, generate truthful ATS CVs and cover letters, and prepare interviews in one workspace.",
+              "Collez une offre, obtenez votre score d’adéquation honnête et un CV ATS prêt à envoyer en quelques minutes. Export PDF et Word illimité et gratuit.",
+              "Paste a job ad, get an honest fit score, and generate an ATS-ready CV in minutes. Unlimited free PDF & Word export.",
             )}
           </p>
           <div className="landing-promo-banner" role="note">
@@ -302,18 +313,18 @@ export function LandingPresentation({
             <span>
               {launchPromo?.active
                 ? tr(
-                    `Offre de lancement : ${launchPromo.promoWelcome} points gratuits pour les ${launchPromo.promoLimit} premiers inscrits (+ 30 min d’audio).`,
-                    `Launch offer: ${launchPromo.promoWelcome} free points for the first ${launchPromo.promoLimit} members (+ 30 free voice min).`,
+                    `≈ ${approxWelcomeApps} candidature${approxWelcomeApps > 1 ? "s" : ""} complète${approxWelcomeApps > 1 ? "s" : ""} offerte${approxWelcomeApps > 1 ? "s" : ""} (${welcomePts} pts + 30 min d’audio) · Offre de lancement (${launchPromo.promoLimit} premiers inscrits).`,
+                    `≈ ${approxWelcomeApps} complete application${approxWelcomeApps > 1 ? "s" : ""} free (${welcomePts} pts + 30 voice min) · Launch offer (first ${launchPromo.promoLimit} members).`,
                   )
                 : tr(
-                    `${launchPromo?.standardWelcome ?? 30} points offerts pour tester l’IA (+ 30 min d’audio) · Profil, vitrine publique et export toujours gratuits.`,
-                    `${launchPromo?.standardWelcome ?? 30} free points to try AI (+ 30 free voice min) · Profile, public showcase & export always free.`,
+                    `${welcomePts} points offerts pour tester l’IA (+ 30 min d’audio) · Création de CV et export PDF/Word toujours gratuits.`,
+                    `${welcomePts} free points to try AI (+ 30 free voice min) · CV builder and PDF/Word export always free.`,
                   )}
             </span>
           </div>
           <div className="landing-cta">
             <a className="button button-primary" href={registrationOpen ? "#connexion" : "#invitation"}>
-              {registrationOpen ? tr("Créer mon compte", "Create my account") : tr("Demander une invitation", "Request an invitation")}
+              {registrationOpen ? tr("Créer mon CV gratuitement", "Create my CV for free") : tr("Demander une invitation", "Request an invitation")}
               <ArrowRight size={18} />
             </a>
             <a href="#tarifs">{tr("Voir les tarifs", "See pricing")}</a>
@@ -321,8 +332,8 @@ export function LandingPresentation({
           </div>
           <small>
             {registrationOpen
-              ? tr("Inscriptions ouvertes · Sans abonnement · Données hébergées en Europe (RGPD) · 18+", "Registration open · No subscription · EU-hosted data (GDPR) · 18+")
-              : tr("Accès privé sur invitation · Données hébergées en Europe (RGPD) · 18+", "Private access by invitation · EU-hosted data (GDPR) · 18+")}
+              ? tr("Gratuit pour commencer · Sans abonnement · Export PDF & Word illimité · Données en Europe (RGPD)", "Free to start · No subscription · Unlimited PDF & Word export · EU-hosted data (GDPR)")
+              : tr("Accès privé sur invitation · Export PDF & Word illimité · Données en Europe (RGPD)", "Private access by invitation · Unlimited PDF & Word export · EU-hosted data (GDPR)")}
           </small>
         </div>
 
@@ -341,54 +352,77 @@ export function LandingPresentation({
                 id="demo-tab-match"
                 type="button"
                 role="tab"
-                aria-selected={isMatch}
+                aria-selected={demoCase === "match"}
                 aria-controls="demo-fit-panel"
-                tabIndex={isMatch ? 0 : -1}
-                className={isMatch ? "is-active is-good" : ""}
+                tabIndex={demoCase === "match" ? 0 : -1}
+                className={demoCase === "match" ? "is-active is-good" : ""}
                 onClick={() => setDemoCase("match")}
                 onKeyDown={handleDemoTabKeyDown}
               >
                 <CheckCircle2 size={14} aria-hidden="true" />
-                {tr("Offre adaptée (84/100)", "Strong fit (84/100)")}
+                {tr("Tech (84/100)", "Tech (84/100)")}
+              </button>
+              <button
+                ref={businessTabRef}
+                id="demo-tab-business"
+                type="button"
+                role="tab"
+                aria-selected={demoCase === "business"}
+                aria-controls="demo-fit-panel"
+                tabIndex={demoCase === "business" ? 0 : -1}
+                className={demoCase === "business" ? "is-active is-good" : ""}
+                onClick={() => setDemoCase("business")}
+                onKeyDown={handleDemoTabKeyDown}
+              >
+                <CheckCircle2 size={14} aria-hidden="true" />
+                {tr("Commercial / Gestion (86/100)", "Sales / Ops (86/100)")}
               </button>
               <button
                 ref={mismatchTabRef}
                 id="demo-tab-mismatch"
                 type="button"
                 role="tab"
-                aria-selected={!isMatch}
+                aria-selected={demoCase === "mismatch"}
                 aria-controls="demo-fit-panel"
-                tabIndex={!isMatch ? 0 : -1}
-                className={!isMatch ? "is-active is-bad" : ""}
+                tabIndex={demoCase === "mismatch" ? 0 : -1}
+                className={demoCase === "mismatch" ? "is-active is-bad" : ""}
                 onClick={() => setDemoCase("mismatch")}
                 onKeyDown={handleDemoTabKeyDown}
               >
                 <XCircle size={14} aria-hidden="true" />
-                {tr("Offre hors-sujet (15/100)", "Mismatch (15/100)")}
+                {tr("Hors-sujet (15/100)", "Mismatch (15/100)")}
               </button>
             </div>
 
             <div
               id="demo-fit-panel"
               role="tabpanel"
-              aria-labelledby={isMatch ? "demo-tab-match" : "demo-tab-mismatch"}
-              className={`landing-fit-card ${isMatch ? "fit-good" : "fit-bad"}`}
+              aria-labelledby={
+                demoCase === "match"
+                  ? "demo-tab-match"
+                  : demoCase === "business"
+                    ? "demo-tab-business"
+                    : "demo-tab-mismatch"
+              }
+              className={`landing-fit-card ${isGoodFit ? "fit-good" : "fit-bad"}`}
             >
               <div className="landing-fit-top">
                 <div className="landing-fit-score">
-                  <strong>{isMatch ? "84" : "15"}</strong>
+                  <strong>{demoCase === "match" ? "84" : demoCase === "business" ? "86" : "15"}</strong>
                   <span>/100</span>
                 </div>
                 <div>
-                  <span className={`landing-fit-badge ${isMatch ? "badge-good" : "badge-bad"}`}>
-                    {isMatch
+                  <span className={`landing-fit-badge ${isGoodFit ? "badge-good" : "badge-bad"}`}>
+                    {isGoodFit
                       ? tr("✓ Recommandé : postulez", "✓ Recommended: apply")
                       : tr("✕ Écarts majeurs détectés", "✕ Major gaps detected")}
                   </span>
                   <p className="landing-fit-role">
-                    {isMatch
+                    {demoCase === "match"
                       ? tr("Engineering Manager / Tech Lead IA", "Engineering Manager / AI Tech Lead")
-                      : tr("Lead Portfolio Manager (Private Equity)", "Lead Portfolio Manager (Private Equity)")}
+                      : demoCase === "business"
+                        ? tr("Responsable Commercial / Chef de projet B2B", "B2B Sales / Operations Manager")
+                        : tr("Lead Portfolio Manager (Private Equity)", "Lead Portfolio Manager (Private Equity)")}
                   </p>
                 </div>
               </div>
@@ -399,10 +433,15 @@ export function LandingPresentation({
                     <Check size={13} aria-hidden="true" /> {tr("Ce qui correspond", "What matches")}
                   </strong>
                   <ul>
-                    {isMatch ? (
+                    {demoCase === "match" ? (
                       <>
                         <li>{tr("10+ ans d’ingénierie & encadrement", "10+ yrs engineering & team leadership")}</li>
                         <li>{tr("Architectures distribuées & RAG", "Distributed systems & RAG")}</li>
+                      </>
+                    ) : demoCase === "business" ? (
+                      <>
+                        <li>{tr("6 ans de gestion de portefeuille clients B2B", "6 yrs managing B2B key accounts")}</li>
+                        <li>{tr("Animation d’équipe & suivi CRM HubSpot", "Team leadership & HubSpot CRM")}</li>
                       </>
                     ) : (
                       <>
@@ -418,10 +457,15 @@ export function LandingPresentation({
                     <AlertTriangle size={13} aria-hidden="true" /> {tr("Écarts à examiner", "Gaps to review")}
                   </strong>
                   <ul>
-                    {isMatch ? (
+                    {demoCase === "match" ? (
                       <li>
                         <span className="gap-pill soft">{tr("Souhaité", "Nice to have")}</span>{" "}
                         {tr("Cassandra (compensé par MongoDB/Kafka)", "Cassandra (offset by MongoDB/Kafka)")}
+                      </li>
+                    ) : demoCase === "business" ? (
+                      <li>
+                        <span className="gap-pill soft">{tr("À confirmer", "To confirm")}</span>{" "}
+                        {tr("Montant du CA géré (question posée, rien inventé)", "Managed revenue figure (asked, never invented)")}
                       </li>
                     ) : (
                       <li>
@@ -434,7 +478,7 @@ export function LandingPresentation({
               </div>
 
               <div className="landing-ready">
-                {isMatch ? (
+                {isGoodFit ? (
                   <>
                     <Check size={15} aria-hidden="true" />
                     {tr("Prêt pour générer un CV ATS et une lettre sur mesure", "Ready to generate a tailored ATS CV & cover letter")}
@@ -450,6 +494,36 @@ export function LandingPresentation({
           </div>
         </div>
       </header>
+
+      {/* Honest AI Before/After Proof */}
+      <section className="landing-proof-strip" aria-label={tr("Exemple avant et après sans invention", "Before and after honest AI example")}>
+        <div className="landing-proof-head">
+          <span className="landing-eyebrow">
+            <ShieldCheck size={13} aria-hidden="true" />{" "}
+            {tr("ChatGPT embellit. Nous, on vérifie.", "ChatGPT embellishes. We verify.")}
+          </span>
+          <p>{tr("Voici comment l’IA reformule une expérience réelle pour l’offre — et vous interroge au lieu d’inventer des chiffres.", "Here is how AI adapts a real experience to the offer—and asks you instead of inventing numbers.")}</p>
+        </div>
+        <div className="landing-proof-grid">
+          <div className="landing-proof-card is-before">
+            <strong>{tr("Avant · Votre profil brut", "Before · Your raw profile")}</strong>
+            <p>{tr("« Gestion d’une équipe et suivi des clients clés. »", "“Managed a team and followed up with key clients.”")}</p>
+          </div>
+          <div className="landing-proof-card is-after">
+            <strong>{tr("Après · Adapté à l’offre (0 invention)", "After · Tailored to the offer (0 invention)")}</strong>
+            <p>
+              {tr(
+                "« Encadrement d’une équipe et fidélisation d’un portefeuille de comptes clés. »",
+                "“Led a team and retained a portfolio of key client accounts.”",
+              )}
+            </p>
+            <span className="landing-proof-confirm">
+              <AlertTriangle size={13} aria-hidden="true" />{" "}
+              {tr("[À confirmer : taille de l’équipe et CA géré]", "[To confirm: team size and managed revenue]")}
+            </span>
+          </div>
+        </div>
+      </section>
 
       {/* Feature Tour (6 focused tools) */}
       <section className="landing-section" id="decouvrir">
@@ -484,7 +558,7 @@ export function LandingPresentation({
               </div>
             ) : (
               <a href={registrationOpen ? "#connexion" : "#invitation"}>
-                {registrationOpen ? tr("Commencer", "Get started") : tr("Demander un accès", "Request access")} <ArrowRight size={16} />
+                {registrationOpen ? tr("Créer mon CV gratuitement", "Create my CV for free") : tr("Demander un accès", "Request access")} <ArrowRight size={16} />
               </a>
             )}
           </div>

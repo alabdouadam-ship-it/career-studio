@@ -11,7 +11,10 @@ type AnalyticsResponse = {
 };
 
 const FUNNEL_LABELS: Record<ProductEventName, [string, string]> = {
+  landing_viewed: ["Visites page d’accueil", "Landing page views"],
+  signup_started: ["Clics « Continuer avec Google »", "Google sign-in clicks"],
   signup_completed: ["Inscriptions", "Sign-ups"],
+  session_started: ["Sessions actives (retour)", "Active sessions (return)"],
   cv_import_succeeded: ["Imports CV réussis", "CV imports succeeded"],
   cv_import_failed: ["Imports CV échoués", "CV imports failed"],
   offer_analyzed: ["Offres analysées", "Offers analyzed"],
