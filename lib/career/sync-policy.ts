@@ -98,6 +98,67 @@ export function shouldOpenExportDialog(params: {
   return params.warningsCount > 0 || params.localSaveFailed;
 }
 
+export type WorkspaceSaveBannerState = {
+  topbarState: "saved" | "saving" | "error";
+  topbarLabel: string;
+  showRestoredBanner: boolean;
+  restoredBannerMode: "saving" | "rejected" | "saved" | null;
+  showRejectedBanner: boolean;
+  rejectedReason: string;
+};
+
+export function deriveWorkspaceSaveBannerState(params: {
+  hasConflict: boolean;
+  rejectedCount: number;
+  queueState: "saved" | "saving" | "error";
+  queueError: string;
+  hasRestoredLocalDraft: boolean;
+  openApplicationRejectedReason?: string;
+}): WorkspaceSaveBannerState {
+  const topbarState: "saved" | "saving" | "error" =
+    params.hasConflict || params.rejectedCount > 0 || params.queueState === "error"
+      ? "error"
+      : params.queueState === "saving"
+        ? "saving"
+        : "saved";
+
+  const topbarLabel = params.hasConflict
+    ? "Conflict to resolve"
+    : topbarState === "saving"
+      ? "Saving…"
+      : topbarState === "error"
+        ? params.queueError || "Your changes could not be saved. Please try again."
+        : "All changes saved";
+
+  const openReason = (params.openApplicationRejectedReason ?? "").trim();
+  if (params.hasRestoredLocalDraft) {
+    const restoredBannerMode: "saving" | "rejected" | "saved" = openReason
+      ? "rejected"
+      : params.queueState === "saving"
+        ? "saving"
+        : params.queueState === "error"
+          ? "rejected"
+          : "saved";
+    return {
+      topbarState,
+      topbarLabel,
+      showRestoredBanner: true,
+      restoredBannerMode,
+      showRejectedBanner: false,
+      rejectedReason: openReason,
+    };
+  }
+
+  return {
+    topbarState,
+    topbarLabel,
+    showRestoredBanner: false,
+    restoredBannerMode: null,
+    showRejectedBanner: Boolean(openReason),
+    rejectedReason: openReason,
+  };
+}
+
 export type TextDiffSegment = {
   prefix: string;
   changed: string;

@@ -151,6 +151,7 @@ import {
 import {
   classifyRemoteSync,
   decidePreExportAction,
+  deriveWorkspaceSaveBannerState,
   isSelfWorkspaceMessage,
   shouldOpenExportDialog,
   shouldSkipAutosave,
@@ -923,17 +924,34 @@ export default function CareerWorkspace({
   );
   const applicationSync = useCareerSync<ApplicationOperation>(sendQueuedApplicationOperation, ownerId, "applications");
   const saveApplicationDebounced = applicationSync.saveDebounced;
+  const [restoredLocalDraft, setRestoredLocalDraft] = useState<{ applicationId: string; label: string } | null>(null);
+  const [discardingDraft, setDiscardingDraft] = useState(false);
+  // A rejected change is on screen but not in the database; resending cannot
+  // help, so the way out is reloading the saved data.
+  const rejectedChanges: RejectedChange[] = [...sync.rejected, ...applicationSync.rejected];
   // One save indicator for career records and applications.
   const syncError = sync.state === "error" ? sync.error : applicationSync.state === "error" ? applicationSync.error : "";
-  const syncState = remoteConflict ? "error" : syncError ? "error" : sync.state === "saving" || applicationSync.state === "saving" ? "saving" : "saved";
-  const saveStatus = remoteConflict ? "Conflict to resolve" : syncState === "saving" ? "Saving…" : syncState === "error" ? syncError : "All changes saved";
+  const rawQueueState: "saved" | "saving" | "error" =
+    sync.state === "error" || applicationSync.state === "error"
+      ? "error"
+      : sync.state === "saving" || applicationSync.state === "saving"
+        ? "saving"
+        : "saved";
+  const openApplicationRejection = rejectedChanges.find((item) => item.key === "application:" + applicationId);
+  const saveBanner = deriveWorkspaceSaveBannerState({
+    hasConflict: Boolean(remoteConflict),
+    rejectedCount: rejectedChanges.length,
+    queueState: rawQueueState,
+    queueError: syncError,
+    hasRestoredLocalDraft: Boolean(restoredLocalDraft && restoredLocalDraft.applicationId === applicationId),
+    openApplicationRejectedReason: openApplicationRejection?.reason,
+  });
+  const syncState = saveBanner.topbarState;
+  const saveStatus = saveBanner.topbarLabel;
   const retrySync = () => {
     sync.retry();
     applicationSync.retry();
   };
-  // A rejected change is on screen but not in the database; resending cannot
-  // help, so the way out is reloading the saved data.
-  const rejectedChanges: RejectedChange[] = [...sync.rejected, ...applicationSync.rejected];
   // Where a refused record can be corrected: its form, the profile, or the application.
   // The record on screen still holds the refused version, so the user edits it and saves again.
   function rejectedTarget(key: string): (() => void) | null {
@@ -1076,11 +1094,18 @@ export default function CareerWorkspace({
   function resumeApplications(id: string) {
     const { entries, skipped } = usableApplicationEntries(applicationSync.takeRecovery(id));
     const now = new Date().toISOString();
+    let resumedDraft: { applicationId: string; label: string } | null = null;
     for (const { changes: operation, meta } of entries) {
       if (operation.kind === "save") {
         setApplications((list) => [summaryOf(operation.app, now), ...list.filter((item) => item.id !== operation.app.id)]);
-        // The application on screen shows the recovered version.
-        if (operation.app.id === applicationId) showApplication(operation.app);
+        // The application on screen shows the recovered version (not yet saved on server).
+        if (operation.app.id === applicationId) {
+          showApplication(operation.app, false, undefined, { markAsSaved: false });
+          resumedDraft = {
+            applicationId: operation.app.id,
+            label: applicationLabel(operation.app) || t("Untitled application"),
+          };
+        }
       } else if (operation.kind === "delete") {
         setApplications((list) => list.filter((item) => item.id !== operation.id));
         if (operation.id === applicationId) showApplication(emptyApplication(newId(), locale));
@@ -1092,7 +1117,12 @@ export default function CareerWorkspace({
       applicationSync.save(operation, meta);
     }
     if (!skipped && entries.length) applicationSync.completeRecovery(id);
-    setRecoveryNotice(skipped ? t("Changes resumed. Unreadable changes remain in the recovery copy: ") + skipped : t("Changes resumed and being saved."));
+    if (resumedDraft) {
+      setRestoredLocalDraft(resumedDraft);
+      setRecoveryNotice(skipped ? t("Changes resumed. Unreadable changes remain in the recovery copy: ") + skipped : "");
+    } else {
+      setRecoveryNotice(skipped ? t("Changes resumed. Unreadable changes remain in the recovery copy: ") + skipped : t("Changes resumed and being saved."));
+    }
   }
 
   async function resumeVoice(record: VoiceRecoveryRecord) {
@@ -1321,7 +1351,13 @@ export default function CareerWorkspace({
     return true;
   }
 
-  function showApplication(app: Application, updateRoute = true, updatedAt?: string) {
+  function showApplication(
+    app: Application,
+    updateRoute = true,
+    updatedAt?: string,
+    options?: { markAsSaved?: boolean },
+  ) {
+    const markAsSaved = options?.markAsSaved ?? true;
     const normalizedApp: Application = {
       ...app,
       cvTheme: CV_THEMES.find((value) => value === app.cvTheme) ?? "cobalt",
@@ -1331,11 +1367,12 @@ export default function CareerWorkspace({
     applicationSync.cancel("application:" + app.id);
     setRemoteConflict(null);
     setConflictError("");
+    if (markAsSaved) setRestoredLocalDraft(null);
     loadedApplicationUpdatedAtRef.current = updatedAt ?? applications.find((item) => item.id === app.id)?.updatedAt ?? "";
     setAdaptationNotice("");
     skipApplicationSaveRef.current = snap;
     lastApplicationJson.current = snap;
-    lastSavedJsonRef.current = snap;
+    lastSavedJsonRef.current = markAsSaved ? snap : "";
     setApplicationId(app.id);
     setApplicationName(app.name);
     setJobTitle(app.jobTitle);
@@ -2087,6 +2124,41 @@ export default function CareerWorkspace({
     applicationSync.cancel("application:" + applicationId);
     setConflictError("");
     showApplication(remoteConflict.app, false, remoteConflict.updatedAt);
+  }
+
+  function reviewUnsavedDraft() {
+    setView("create");
+    setStudioStep("review");
+    const targetTab = letterDraft.length > 0 ? "letter" : "cv";
+    setOutputTab(targetTab);
+    setFocusRequest((prev) => ({
+      selector: targetTab === "letter" ? '[data-letter-editor="true"]' : '[data-cv-review="true"]',
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+  }
+
+  async function discardUnsavedDraftAndReload() {
+    if (discardingDraft) return;
+    const confirmed = window.confirm(
+      locale === "fr"
+        ? "Ignorer vos modifications locales non enregistrées et charger la version enregistrée sur le serveur ?"
+        : "Discard your unsaved local edits and load the version saved on the server?",
+    );
+    if (!confirmed) return;
+    setDiscardingDraft(true);
+    try {
+      applicationSync.cancel("application:" + applicationId);
+      applicationSync.discardRejected();
+      const res = await loadApplicationResult(applicationId).catch(() => ({ ok: false as const, reason: "network" as const }));
+      if (res.ok) {
+        showApplication(res.data, false, res.updatedAt);
+        setRestoredLocalDraft(null);
+      } else {
+        reportOpenFailure(res.reason, () => void discardUnsavedDraftAndReload());
+      }
+    } finally {
+      setDiscardingDraft(false);
+    }
   }
 
   async function refreshBeforeExport(): Promise<{ app: Application; refreshed: boolean; blocked?: boolean; localSaveFailed?: boolean; saveError?: string }> {
@@ -3108,7 +3180,76 @@ export default function CareerWorkspace({
               );
             })()}
             <RecoveredWork items={recoveredItems} busy={recoveryBusy || switchingApplication || generating.length > 0 || analyzingMatch} onResume={(id) => void resumeRecovered(id)} onDiscard={(id) => void discardRecovered(id)} />
-            <p className="recovered-work-notice" role="status" aria-atomic="true">{recoveryNotice}</p>
+            {!remoteConflict && (saveBanner.showRestoredBanner || saveBanner.showRejectedBanner) && (
+              <div
+                className="workspace-recovery-notice"
+                role={saveBanner.restoredBannerMode === "saved" ? "status" : "alert"}
+              >
+                <p>
+                  <strong>
+                    {saveBanner.showRestoredBanner
+                      ? saveBanner.restoredBannerMode === "rejected"
+                        ? (locale === "fr"
+                          ? "Nous avons restauré des modifications locales non enregistrées (refusées par le serveur)."
+                          : "We restored unsaved local edits (rejected by the server).")
+                        : saveBanner.restoredBannerMode === "saving"
+                          ? (locale === "fr"
+                            ? "Nous avons restauré des modifications locales non enregistrées depuis ce navigateur."
+                            : "We restored unsaved local edits from this browser.")
+                          : (locale === "fr"
+                            ? "Vos modifications locales restaurées ont été enregistrées."
+                            : "Your restored local edits have been saved.")
+                      : (locale === "fr"
+                        ? "Modifications locales non enregistrées sur le serveur."
+                        : "Local edits are not saved on the server.")}
+                  </strong>
+                </p>
+                <p>
+                  {saveBanner.rejectedReason
+                    ? (locale === "fr"
+                      ? `${t(saveBanner.rejectedReason)} Votre brouillon reste affiché localement sans modifier la version enregistrée.`
+                      : `${t(saveBanner.rejectedReason)} Your draft remains visible locally without modifying the saved version.`)
+                    : saveBanner.restoredBannerMode === "saving"
+                      ? (locale === "fr"
+                        ? "Enregistrement de la version restaurée en cours…"
+                        : "Saving the restored local version…")
+                      : (locale === "fr"
+                        ? "La version restaurée depuis ce navigateur est désormais synchronisée avec votre compte."
+                        : "The version restored from this browser is now synced to your account.")}
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="button button-primary small-button"
+                    onClick={reviewUnsavedDraft}
+                  >
+                    {locale === "fr" ? "Examiner le brouillon" : "Review draft"}
+                  </button>
+                  {saveBanner.restoredBannerMode === "saved" ? (
+                    <button
+                      type="button"
+                      className="button button-outline small-button"
+                      onClick={() => setRestoredLocalDraft(null)}
+                    >
+                      {t("Close")}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="button button-outline small-button"
+                      disabled={discardingDraft}
+                      onClick={() => void discardUnsavedDraftAndReload()}
+                    >
+                      {discardingDraft && <LoaderCircle size={14} className="spin" />}
+                      {locale === "fr" ? "Ignorer et charger la version enregistrée" : "Discard & load saved version"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+            {rejectedChanges.length === 0 && recoveryNotice && (
+              <p className="recovered-work-notice" role="status" aria-atomic="true">{recoveryNotice}</p>
+            )}
             {(sync.recoveryError || applicationSync.recoveryError) && syncState !== "saved" && (
               <p className="inline-error" role="alert">{t("The backup copy in this browser is unavailable (storage full or blocked). Keep this page open until your changes are saved.")}</p>
             )}

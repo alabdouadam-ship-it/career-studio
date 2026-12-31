@@ -10,11 +10,13 @@ import {
 import {
   classifyRemoteSync,
   decidePreExportAction,
+  deriveWorkspaceSaveBannerState,
   isSelfWorkspaceMessage,
   shouldOpenExportDialog,
   shouldSkipAutosave,
   summarizeApplicationConflictDiff,
 } from "../lib/career/sync-policy.ts";
+import { SaveQueue } from "../lib/save-queue.ts";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 
@@ -313,4 +315,114 @@ test("shouldOpenExportDialog prevents silent export when pre-export account save
   assert.equal(shouldOpenExportDialog({ warningsCount: 0, localSaveFailed: false }), false);
   assert.equal(shouldOpenExportDialog({ warningsCount: 1, localSaveFailed: false }), true);
   assert.equal(shouldOpenExportDialog({ warningsCount: 0, localSaveFailed: true }), true);
+});
+
+test("save rejection keeps error state, journals recovery, explains local export, and clears on discard", async () => {
+  const journalSnapshots: unknown[][] = [];
+  const statuses: Array<{ state: "saved" | "saving" | "error"; rejected: number }> = [];
+  const queue = new SaveQueue<{ kind: "save"; app: Application }>(
+    async () => ({
+      ok: false,
+      error: "Some information is invalid or too long.",
+      retryable: false,
+    }),
+    (status) => {
+      statuses.push({ state: status.state, rejected: status.rejected.length });
+    },
+  );
+  queue.setJournal((entries) => {
+    journalSnapshots.push([...entries]);
+  });
+
+  const oversized = sampleApp({ letterText: "x".repeat(31000) });
+  queue.save(
+    { kind: "save", app: oversized },
+    { key: "application:" + oversized.id, label: "Application · Oversized" },
+  );
+  await queue.flush();
+
+  assert.equal(queue.status.state, "error");
+  assert.equal(queue.status.rejected.length, 1);
+  assert.equal(queue.hasUnsaved, true);
+  assert.equal(queue.recoverable.length, 1);
+  assert.ok(journalSnapshots.at(-1)?.length === 1);
+
+  const rejectedUi = deriveWorkspaceSaveBannerState({
+    hasConflict: false,
+    rejectedCount: queue.status.rejected.length,
+    queueState: queue.status.state,
+    queueError: queue.status.error,
+    hasRestoredLocalDraft: false,
+    openApplicationRejectedReason: queue.status.rejected[0]?.reason,
+  });
+  assert.equal(rejectedUi.topbarState, "error");
+  assert.equal(rejectedUi.showRejectedBanner, true);
+  assert.equal(rejectedUi.showRestoredBanner, false);
+  assert.equal(rejectedUi.rejectedReason, "Some information is invalid or too long.");
+
+  // Pre-export must open dialog and warn that export is local-only when save fails.
+  assert.equal(shouldOpenExportDialog({ warningsCount: 0, localSaveFailed: true }), true);
+
+  // After reload + resuming the local draft, the banner identifies local recovery + rejection.
+  const resumedRejectedUi = deriveWorkspaceSaveBannerState({
+    hasConflict: false,
+    rejectedCount: queue.status.rejected.length,
+    queueState: queue.status.state,
+    queueError: queue.status.error,
+    hasRestoredLocalDraft: true,
+    openApplicationRejectedReason: queue.status.rejected[0]?.reason,
+  });
+  assert.equal(resumedRejectedUi.topbarState, "error");
+  assert.equal(resumedRejectedUi.showRestoredBanner, true);
+  assert.equal(resumedRejectedUi.restoredBannerMode, "rejected");
+
+  // Discarding rejected edits clears queue, recovery journal, and UI banners.
+  queue.discardRejected();
+  assert.equal(queue.status.state, "saved");
+  assert.equal(queue.status.rejected.length, 0);
+  assert.equal(queue.recoverable.length, 0);
+  const cleanUi = deriveWorkspaceSaveBannerState({
+    hasConflict: false,
+    rejectedCount: 0,
+    queueState: "saved",
+    queueError: "",
+    hasRestoredLocalDraft: false,
+  });
+  assert.equal(cleanUi.topbarState, "saved");
+  assert.equal(cleanUi.showRestoredBanner, false);
+  assert.equal(cleanUi.showRejectedBanner, false);
+});
+
+test("deriveWorkspaceSaveBannerState tracks restored-draft saving to saved and conflict precedence", () => {
+  const saving = deriveWorkspaceSaveBannerState({
+    hasConflict: false,
+    rejectedCount: 0,
+    queueState: "saving",
+    queueError: "",
+    hasRestoredLocalDraft: true,
+  });
+  assert.equal(saving.topbarState, "saving");
+  assert.equal(saving.showRestoredBanner, true);
+  assert.equal(saving.restoredBannerMode, "saving");
+
+  const saved = deriveWorkspaceSaveBannerState({
+    hasConflict: false,
+    rejectedCount: 0,
+    queueState: "saved",
+    queueError: "",
+    hasRestoredLocalDraft: true,
+  });
+  assert.equal(saved.topbarState, "saved");
+  assert.equal(saved.showRestoredBanner, true);
+  assert.equal(saved.restoredBannerMode, "saved");
+
+  const conflict = deriveWorkspaceSaveBannerState({
+    hasConflict: true,
+    rejectedCount: 0,
+    queueState: "saved",
+    queueError: "",
+    hasRestoredLocalDraft: false,
+  });
+  assert.equal(conflict.topbarState, "error");
+  assert.equal(conflict.topbarLabel, "Conflict to resolve");
 });
