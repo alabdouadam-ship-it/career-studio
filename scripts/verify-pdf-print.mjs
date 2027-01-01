@@ -223,7 +223,51 @@ Camille Synth`;
     compact: true,
   });
 
-  console.log(JSON.stringify({ engine: browserPath.toLowerCase().includes("chrome") ? "chrome-headless" : "edge-headless", short: shortResult, long: longResult }, null, 2));
+  const elevenExperiences = Array.from({ length: 11 }, (_, i) => ({
+    role: `Senior QA & Validation Engineer ${i + 1}`,
+    company: `Cedar Synthetic Corp ${i + 1}`,
+    dates: `${2014 + Math.floor(i / 2)} – ${2015 + Math.floor(i / 2)}`,
+    description:
+      "Designed automated regression suites, verified tax and billing calculations across PostgreSQL datasets, documented defects, and coordinated release readiness with engineering teams.",
+  }));
+  const twentySkills = [
+    "SQL", "PostgreSQL", "Automated Testing", "Integration Testing", "Tax Validation",
+    "Python", "C++", "Git", "CI/CD", "Linux", "Defect Analysis", "Technical Documentation",
+    "Developer Support", "Software Quality", "Agile Methods", "Jira", "REST API", "TypeScript",
+    "Accounting", "Project Management",
+  ];
+
+  const long11Normal = await runCase("long11-normal", {
+    profile,
+    experiences: elevenExperiences,
+    skills: twentySkills,
+    letterText: letterWithEmbeddedHeader,
+    headerOptions: { includeEmail: true, includePhone: false, includeLocation: true },
+    compact: false,
+  });
+
+  const long11Compact = await runCase("long11-compact", {
+    profile,
+    experiences: elevenExperiences,
+    skills: twentySkills,
+    letterText: letterWithEmbeddedHeader,
+    headerOptions: { includeEmail: true, includePhone: false, includeLocation: true },
+    compact: true,
+  });
+
+  console.log(
+    JSON.stringify(
+      {
+        engine: browserPath.toLowerCase().includes("chrome") ? "chrome-headless" : "edge-headless",
+        short: shortResult,
+        long: longResult,
+        long11Normal,
+        long11Compact,
+      },
+      null,
+      2,
+    ),
+  );
 
   const shortOk =
     shortResult.numPages === 2 &&
@@ -243,11 +287,22 @@ Camille Synth`;
     longResult.letterPhoneCount === 0 && // Explicitly excluded via includePhone: false!
     !longResult.leakedConfirmationsOrNotes;
 
-  if (!shortOk || !longOk) {
+  const long11Ok =
+    long11Normal.a4Portrait &&
+    long11Compact.a4Portrait &&
+    long11Normal.numPages >= 2 &&
+    long11Compact.numPages >= 2 &&
+    long11Compact.numPages <= long11Normal.numPages &&
+    long11Normal.pages.every((p) => p.chars > 0) &&
+    long11Compact.pages.every((p) => p.chars > 0) &&
+    !long11Normal.leakedConfirmationsOrNotes &&
+    !long11Compact.leakedConfirmationsOrNotes;
+
+  if (!shortOk || !longOk || !long11Ok) {
     console.error("PDF verification FAILED assertions.");
     process.exit(1);
   }
-  console.log("Real headless Chrome PDF verification (short + long) PASSED.");
+  console.log("Real headless Chrome PDF verification (short + long + 11-exp normal vs compact) PASSED.");
 } finally {
   rmSync(workDir, { recursive: true, force: true });
 }

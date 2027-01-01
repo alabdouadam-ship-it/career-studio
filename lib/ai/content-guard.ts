@@ -145,6 +145,9 @@ export function preserveSummaryComparators(
 const DAILY_FREQ_RE =
   /\b(quotidiennement|quotidien(?:ne|s|nes)?|chaque\s+jour|tous\s+les\s+jours|daily|every\s+day)\b/i;
 
+const CONFLICTING_LOWER_FREQ_RE =
+  /\b(mensuel(?:le|les|s)?|hebdomadaire|ponctuel(?:le|les|s)?|occasionnel(?:le|les|s)?|parfois|monthly|weekly|occasionally|sometimes|ad\s+hoc|periodic(?:ally)?)\b/i;
+
 const AUDIT_TOOLS = [
   "SQL",
   "Python",
@@ -163,10 +166,20 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+function sentenceNamesCompany(sentence: string, company: string): boolean {
+  const clean = company.trim();
+  if (clean.length < 2) return false;
+  const re = new RegExp(`(?<![A-Za-zÀ-ÿ0-9])${escapeRegex(clean)}(?![A-Za-zÀ-ÿ0-9])`, "i");
+  return re.test(sentence);
+}
+
 /**
- * Audits a generated letter for daily-frequency claims attached to a specific tool/duty
- * (e.g. "manipuler quotidiennement des requêtes SQL") when no single source experience
- * pairs that tool/duty with daily frequency.
+ * Clause-level & company-aware audit for daily-frequency claims attached to a specific tool/duty
+ * (e.g. "Chez Alpha, je travaille quotidiennement avec SQL").
+ * A daily claim is supported ONLY when:
+ * 1) If the letter sentence names an employer from `experiences`, the proof comes from THAT employer's experience.
+ * 2) Within that experience, a SINGLE clause/sentence contains BOTH the tool AND a daily-frequency marker,
+ *    WITHOUT a conflicting lower frequency (such as "mensuelles" / "monthly") in the same clause.
  */
 export function findUnsupportedFrequencyClaims(
   letterText: string,
@@ -178,13 +191,31 @@ export function findUnsupportedFrequencyClaims(
   for (const sentence of sentences) {
     const freqMatch = sentence.match(DAILY_FREQ_RE);
     if (!freqMatch) continue;
+
+    // Identify whether this sentence attributes the claim to a specific employer present in the profile.
+    const namedEmployers = experiences.filter(
+      (exp) => exp.company && sentenceNamesCompany(sentence, exp.company),
+    );
+    const candidateExperiences = namedEmployers.length > 0 ? namedEmployers : experiences;
+
     for (const tool of AUDIT_TOOLS) {
       const toolRe = new RegExp(`(?<![a-z0-9])${escapeRegex(tool)}(?![a-z0-9])`, "i");
       if (!toolRe.test(sentence)) continue;
-      const supportedInSameRole = experiences.some(
-        (exp) => toolRe.test(exp.description) && DAILY_FREQ_RE.test(exp.description),
-      );
-      if (!supportedInSameRole) {
+
+      const supportedInSingleClause = candidateExperiences.some((exp) => {
+        const clauses = exp.description
+          .split(/(?<=[.!?\n;])\s+|\n+/)
+          .map((c) => c.trim())
+          .filter(Boolean);
+        return clauses.some(
+          (clause) =>
+            toolRe.test(clause) &&
+            DAILY_FREQ_RE.test(clause) &&
+            !CONFLICTING_LOWER_FREQ_RE.test(clause),
+        );
+      });
+
+      if (!supportedInSingleClause) {
         findings.push({ tool, frequency: freqMatch[1], sentence: sentence.trim() });
       }
     }

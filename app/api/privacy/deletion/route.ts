@@ -32,6 +32,7 @@ export async function POST(request: Request) {
       scheduledFor: typeof data?.scheduled_for === "string" ? data.scheduled_for : null,
       send: notifyAdminEmail,
       store,
+      requireStore: true,
     });
     notification = { delivered: alert.delivered };
   }

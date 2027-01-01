@@ -6,6 +6,7 @@ import { DrivingLicenceControl } from "./driving-licence-control";
 import { buildLetterWordBlocks, detectLetterHeaderPresence, type LetterHeaderOptions } from "@/lib/word-export";
 import { prepareLetterForExport } from "@/lib/career/letter-header";
 import { buildExportFileBase } from "@/lib/career/export-filename";
+import { formatGenerationFailureNotice } from "@/lib/career/generation-feedback";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
 import { useConfirmAction } from "@/components/confirm-action";
@@ -907,7 +908,13 @@ export default function CareerWorkspace({
   const [letterConfirmations, setLetterConfirmations] = useState<string[]>(initialApplication.letterConfirmations ?? []);
   const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(initialApplication.tailoredCv);
   const [generating, setGenerating] = useState<GeneratedDoc[]>([]);
-  const [generationNotices, setGenerationNotices] = useState<string[]>([]);
+  const [generationNotices, setGenerationNotices] = useState<Array<{
+    id: string;
+    doc: GeneratedDoc;
+    hadExisting: boolean;
+    otherDocSucceeded: boolean;
+    rawReason: string;
+  }>>([]);
   const [focusOfferTick, setFocusOfferTick] = useState(0);
   const [matchFocusTick, setMatchFocusTick] = useState(0);
   const [libraryQuery, setLibraryQuery] = useState({ search: "", filter: "all", sort: "recent" });
@@ -1771,7 +1778,6 @@ export default function CareerWorkspace({
       });
       const profileEvidenceText = [
         workspace.profile.summary,
-        ...workspace.credentials.map((c) => `${c.name} ${c.issuer} ${c.notes}`),
         ...workspace.education.map((e) => `${e.qualification} ${e.institution} ${e.details}`),
         ...workspace.experiences.map((e) => `${e.role} ${e.company} ${e.description}`),
         ...workspace.skills.map((s) => s.name),
@@ -1781,6 +1787,7 @@ export default function CareerWorkspace({
         report: rawReport,
         offer: startApplication.jobOffer,
         profileText: profileEvidenceText,
+        credentials: workspace.credentials,
         locale,
       });
       setJobMatch(report);
@@ -2162,9 +2169,11 @@ export default function CareerWorkspace({
     const letterFacts = minimizedCareerFacts(workspace, "generate_letter");
     const job = { jobTitle, company, jobOffer };
     const tailorCv = docs.includes("cv");
+    const hadExistingCv = tailoredCv !== null;
+    const hadExistingLetter = generated || Boolean(letterDraft.trim());
     setGenerating(docs);
     setGenerationNotices((current) =>
-      current.filter((notice) => !docs.some((doc) => notice.startsWith(doc + ":"))),
+      current.filter((notice) => !docs.includes(notice.doc)),
     );
     const [cvResult, letterResult] = await Promise.allSettled([
       tailorCv
@@ -2174,13 +2183,15 @@ export default function CareerWorkspace({
         ? requestAI({ task: "generate_letter", context: JSON.stringify({ language: documentLanguage, ...letterFacts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined }, undefined, locale)
         : Promise.resolve(null),
     ]);
-    const notices: string[] = [];
+    let cvErrorReason: string | null = null;
+    let letterErrorReason: string | null = null;
+    let cvSucceeded = false;
+    let letterSucceeded = false;
     const reason = (result: PromiseRejectedResult) =>
       result.reason instanceof Error ? result.reason.message : "AI could not complete this request. Please try again.";
 
     const profileEvidenceText = [
       workspace.profile.summary,
-      ...workspace.credentials.map((c) => `${c.name} ${c.issuer} ${c.notes}`),
       ...workspace.education.map((e) => `${e.qualification} ${e.institution} ${e.details}`),
       ...workspace.experiences.map((e) => `${e.role} ${e.company} ${e.description}`),
       ...workspace.skills.map((s) => s.name),
@@ -2197,15 +2208,17 @@ export default function CareerWorkspace({
             offer: application.jobOffer,
             experiences: workspace.experiences,
             profileText: profileEvidenceText,
+            credentials: workspace.credentials,
             documentLanguage,
           });
         } catch {
-          notices.push("cv:AI returned an unusable response. Please try again.");
+          cvErrorReason = "AI returned an unusable response. Please try again.";
         }
       } else if (cvResult.status === "rejected") {
-        notices.push("cv:" + reason(cvResult));
+        cvErrorReason = reason(cvResult);
       }
       if (next) {
+        cvSucceeded = true;
         setTailoredCv(next);
         setCvSnapshot(startCvKey);
         application = { ...application, tailoredCv: next, tailoredCvKey: startCvKey };
@@ -2216,7 +2229,7 @@ export default function CareerWorkspace({
       if (letterResult.status === "fulfilled" && letterResult.value) {
         const parsed = parseGeneratedLetter(letterResult.value.text);
         if (!parsed) {
-          notices.push("letter:AI returned an unusable response. Please try again.");
+          letterErrorReason = "AI returned an unusable response. Please try again.";
         } else {
           const checkedLetter = postCheckGeneratedLetter({
             letterText: parsed.letterText,
@@ -2224,11 +2237,13 @@ export default function CareerWorkspace({
             offer: application.jobOffer,
             experiences: workspace.experiences,
             profileText: profileEvidenceText,
+            credentials: workspace.credentials,
             documentLanguage,
           });
           const text = checkedLetter.letterText;
           const normalizedConfirmations = checkedLetter.confirmations;
           const method = "ai" as const;
+          letterSucceeded = true;
           setLetterDraft(text);
           setLetterConfirmations(normalizedConfirmations);
           setLetterSnapshot(startLetterKey);
@@ -2236,7 +2251,32 @@ export default function CareerWorkspace({
           recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000), confirmations: normalizedConfirmations });
           setGenerated(true);
         }
-      } else if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
+      } else if (letterResult.status === "rejected") letterErrorReason = reason(letterResult);
+    }
+    const notices: Array<{
+      id: string;
+      doc: GeneratedDoc;
+      hadExisting: boolean;
+      otherDocSucceeded: boolean;
+      rawReason: string;
+    }> = [];
+    if (cvErrorReason) {
+      notices.push({
+        id: newId(),
+        doc: "cv",
+        hadExisting: hadExistingCv,
+        otherDocSucceeded: letterSucceeded,
+        rawReason: cvErrorReason,
+      });
+    }
+    if (letterErrorReason) {
+      notices.push({
+        id: newId(),
+        doc: "letter",
+        hadExisting: hadExistingLetter,
+        otherDocSucceeded: cvSucceeded,
+        rawReason: letterErrorReason,
+      });
     }
     setGenerationNotices((current) => [...current, ...notices]);
 
@@ -2253,6 +2293,7 @@ export default function CareerWorkspace({
       ownerName: workspace.profile.name,
       company,
       applicationName,
+      applicationId,
       role: tailoredCv?.title || jobTitle || workspace.profile.title || "",
       locale,
       forDownload: false,
@@ -3847,6 +3888,8 @@ export default function CareerWorkspace({
                   isMatchOutdated={isMatchOutdated}
                   onAnalyzeMatch={analyzeMatch}
                   onPrepareInterview={() => void openInterview(applicationId)}
+                  applicationId={applicationId}
+                  applicationName={applicationName}
                   jobTitle={jobTitle}
                   company={company}
                   jobOffer={jobOffer}
@@ -3887,8 +3930,8 @@ export default function CareerWorkspace({
                   onStructureChange={setStructure}
                   onShowLinkedinQrChange={setShowLinkedinQr}
                   onGenerate={generateDocuments}
-                  onDismissNotice={(notice) =>
-                    setGenerationNotices((current) => current.filter((item) => item !== notice))
+                  onDismissNotice={(noticeId) =>
+                    setGenerationNotices((current) => current.filter((item) => item.id !== noticeId))
                   }
                   onLetterChange={setLetterDraft}
                   onOutputTabChange={setOutputTab}
@@ -5472,6 +5515,8 @@ function CreateDocumentsView({
   isMatchOutdated,
   onAnalyzeMatch,
   onPrepareInterview,
+  applicationId,
+  applicationName,
   jobTitle,
   company,
   jobOffer,
@@ -5532,6 +5577,8 @@ function CreateDocumentsView({
   isMatchOutdated: boolean;
   onAnalyzeMatch: () => void;
   onPrepareInterview: () => void;
+  applicationId: string;
+  applicationName: string;
   jobTitle: string;
   company: string;
   jobOffer: string;
@@ -5546,7 +5593,13 @@ function CreateDocumentsView({
   onDocumentLanguageChange: (value: DocumentLanguage) => void;
   generated: boolean;
   generating: GeneratedDoc[];
-  notices: string[];
+  notices: Array<{
+    id: string;
+    doc: GeneratedDoc;
+    hadExisting: boolean;
+    otherDocSucceeded: boolean;
+    rawReason: string;
+  }>;
   isCvOutdated: boolean;
   isLetterOutdated: boolean;
   letterDraft: string;
@@ -5610,6 +5663,8 @@ function CreateDocumentsView({
           mode: outputTab === "cv" ? "cv" : "letter",
           ownerName: profile.name,
           company,
+          applicationName,
+          applicationId,
           role: tailoredCv?.title || jobTitle || profile.title || "",
           locale,
           forDownload: true,
@@ -5629,8 +5684,16 @@ function CreateDocumentsView({
   const selectedDocs: GeneratedDoc[] = [...(includeCv ? ["cv" as const] : []), ...(includeLetter ? ["letter" as const] : [])];
   const allSelectedGenerated = selectedDocs.length > 0 && selectedDocs.every((doc) => (doc === "cv" ? Boolean(tailoredCv) : generated));
   const hasJobTarget = Boolean(jobTitle.trim() || company.trim() || jobOffer.trim());
-  const cvNotices = notices.filter((notice) => notice.startsWith("cv:"));
-  const letterNotices = notices.filter((notice) => notice.startsWith("letter:"));
+  const formattedNotices = notices.map((notice) => ({
+    id: notice.id,
+    info: formatGenerationFailureNotice({
+      doc: notice.doc,
+      hadExisting: notice.hadExisting,
+      otherDocSucceeded: notice.otherDocSucceeded,
+      rawReason: t(notice.rawReason),
+      locale,
+    }),
+  }));
   const cvReady =
     Boolean(profile.name || profile.title) ||
     workspace.experiences.length > 0 ||
@@ -5664,11 +5727,7 @@ function CreateDocumentsView({
 
   return (
     <div className="view-stack studio">
-      <p className="visually-hidden" role="status" aria-atomic="true">{[
-        ...cvNotices.map(notice => t("AI could not update the CV. Your existing document is kept.") + " " + t(notice.slice(3))),
-        ...letterNotices.map(notice => t("AI could not update the letter. Your existing document is kept.") + " " + t(notice.slice(7))),
-
-      ].filter(Boolean).join(" ")}</p>
+      <p className="visually-hidden" role="status" aria-atomic="true">{formattedNotices.map(({ info }) => `${info.headline} ${info.detail}`).join(" ")}</p>
       {voiceVision && <VoiceExperienceDialog open settings={voice} profileSkills={[]} onClose={() => setVoiceVision(null)} recoveryOwner={recoveryOwner} recoveryTarget={{ application: recoveryApplication, field: voiceVision }} textEntry={{
         title: voiceVision === "cv" ? "AI instructions for the CV (optional)" : "AI instructions for the letter (optional)",
         maxLength: remainingVision,
@@ -5888,14 +5947,18 @@ function CreateDocumentsView({
             </div>
           )}
           <div>
-            {cvNotices.map((notice) => (
-              <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
-                {t("AI could not update the CV. Your existing document is kept.")} {t(notice.slice(3))}
-              </GenerationNotice>
-            ))}
-            {letterNotices.map((notice) => (
-              <GenerationNotice key={notice} onDismiss={() => onDismissNotice(notice)}>
-                {t("AI could not update the letter. Your existing document is kept.")} {t(notice.slice(7))}
+            {formattedNotices.map(({ id, info }) => (
+              <GenerationNotice key={id} onDismiss={() => onDismissNotice(id)}>
+                <strong>{info.headline}</strong> {info.detail}{" "}
+                <button
+                  className="button button-outline small-button"
+                  disabled={busy}
+                  onClick={() => onGenerate([info.doc])}
+                  type="button"
+                >
+                  {info.retryLabel}
+                  <PointCost action={info.retryAction} pending={busy} />
+                </button>
               </GenerationNotice>
             ))}
 
@@ -6143,6 +6206,7 @@ function CreateDocumentsView({
                   <button className="button button-primary" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])} type="button">
                     {generating.includes("letter") ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
                     {generating.includes("letter") ? t("Writing with AI…") : t("Write with AI")}
+                    <PointCost action="generate_letter" pending={generating.includes("letter")} />
                   </button>
                 </div>
               )}

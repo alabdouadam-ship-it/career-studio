@@ -103,6 +103,11 @@ export type DeletionAlertStore = {
     leaseToken: string,
     leaseSeconds?: number,
   ) => Promise<LeaseClaimOutcome>;
+  /**
+   * Optional reconciliation hook that backfills missing outbox rows from
+   * `account_deletion_requests` when an initial `recordPending` failed transiently.
+   */
+  reconcileMissingAlerts?: (limit?: number) => Promise<number>;
 };
 
 const NON_TRANSIENT_REASONS = new Set([
@@ -160,6 +165,8 @@ export async function deliverDeletionAdminAlert(args: {
   scheduledFor?: string | null;
   send: DeletionNotifySender;
   store?: DeletionAlertStore;
+  /** When true (production route), refuses to send unleased if store initialization failed. */
+  requireStore?: boolean;
   logger?: (tag: string, fields: Record<string, unknown>) => void;
   /** When invoked by retryPendingDeletionAlerts after claiming a lease. */
   leaseToken?: string;
@@ -168,6 +175,23 @@ export async function deliverDeletionAdminAlert(args: {
   const log = args.logger ?? safeLogError;
   const payload = buildDeletionNotifyPayload(args);
   let activeLeaseToken = args.leaseToken;
+
+  if (args.requireStore && !args.store) {
+    log("PRIVACY_DELETION_ALERT_STORE_UNAVAILABLE", {
+      action: args.action,
+      revision: args.revision,
+      reason: "store_missing",
+      userRef: args.userId.slice(0, 8),
+    });
+    return {
+      delivered: false,
+      providerAccepted: false,
+      finishRecorded: false,
+      skipped: "lease_unavailable",
+      attempts: 0,
+      reason: "store_unavailable",
+    };
+  }
 
   if (args.store && !args.skipRecordPending) {
     try {
@@ -288,7 +312,12 @@ export async function deliverDeletionAdminAlert(args: {
             };
           }
         }
-        return { delivered: true, providerAccepted: true, finishRecorded: true, attempts };
+        return {
+          delivered: true,
+          providerAccepted: true,
+          finishRecorded: Boolean(args.store),
+          attempts,
+        };
       }
       lastReason = res.reason || "send_failed";
       if (NON_TRANSIENT_REASONS.has(lastReason)) {
@@ -361,6 +390,9 @@ export async function retryPendingDeletionAlerts(args: {
 }> {
   const log = args.logger ?? safeLogError;
   const owner = args.workerOwner ?? `retry-${randomUUID().slice(0, 8)}`;
+  if (args.store.reconcileMissingAlerts) {
+    await args.store.reconcileMissingAlerts(args.limit ?? 25).catch(() => 0);
+  }
   const rows = await args.store.listPendingOrFailed(args.limit ?? 25);
   let delivered = 0;
   let failed = 0;
@@ -572,6 +604,40 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
       });
       if (error) return "unavailable";
       return data === true ? "claimed" : "rejected";
+    },
+    async reconcileMissingAlerts(limit = 25) {
+      if (typeof db.rpc !== "function") return 0;
+      const { data: reqs, error } = await db
+        .from("account_deletion_requests")
+        .select("user_id,revision,cancelled_at,eligible_at")
+        .order("requested_at", { ascending: false })
+        .limit(limit);
+      if (error || !Array.isArray(reqs) || reqs.length === 0) return 0;
+      let reconciled = 0;
+      for (const req of reqs as Array<Record<string, unknown>>) {
+        const userId = String(req.user_id ?? "");
+        const revision = Number(req.revision ?? 0);
+        if (!userId || !revision) continue;
+        const action: "request" | "cancel" = req.cancelled_at ? "cancel" : "request";
+        const { data: existing } = await db
+          .from("deletion_admin_alerts")
+          .select("id")
+          .eq("user_id", userId)
+          .eq("revision", revision)
+          .eq("action", action)
+          .maybeSingle();
+        if (!existing) {
+          const { error: upsertErr } = await db.rpc("upsert_deletion_admin_alert_pending", {
+            p_user_id: userId,
+            p_revision: revision,
+            p_action: action,
+            p_mode: process.env.ACCOUNT_PURGE_ENABLED === "true" ? "enabled" : "simulation",
+            p_scheduled_for: typeof req.eligible_at === "string" ? req.eligible_at : null,
+          });
+          if (!upsertErr) reconciled += 1;
+        }
+      }
+      return reconciled;
     },
   };
 }

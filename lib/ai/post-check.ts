@@ -6,52 +6,69 @@ import {
 } from "./content-guard.ts";
 import {
   classifyEligibilityEvidence,
+  credentialBoundaryRegex,
   extractOfferMandatoryCredentials,
   normalizeEligibilityConfirmations,
+  type CredentialEvidenceItem,
+  type EligibilityEvidenceState,
   type OfferMandatoryCredential,
 } from "./eligibility.ts";
 
 function buildCredentialQuestion(
   cred: OfferMandatoryCredential,
-  state: "registration_only" | "negated" | "undocumented",
+  state: Exclude<EligibilityEvidenceState, "certified">,
   language: "fr" | "en",
 ): string {
   const deadlinePart = cred.deadline ? ` ${cred.deadline}` : "";
+  const hasCertWord = /(?:certification|certificate|habilitation|dipl[ôo]me|licence|license)/i.test(cred.name);
+
   if (language === "en") {
-    if (state === "registration_only" && cred.registrationInsufficient) {
-      return `Exam registration alone is not sufficient: will you hold ${cred.name}${deadlinePart}?`;
+    const label = hasCertWord ? cred.name : `${cred.name} certification`;
+    if (state === "expired") {
+      return `Your ${label} appears expired: will you hold a valid ${label}${deadlinePart}?`;
     }
-    return `Will you hold ${cred.name}${deadlinePart}?`;
+    if (cred.registrationInsufficient) {
+      return `Will you hold ${label}${deadlinePart}? Exam registration alone is insufficient.`;
+    }
+    return `Will you hold ${label}${deadlinePart}?`;
   }
-  if (state === "registration_only" && cred.registrationInsufficient) {
-    return `Une simple inscription ne suffit pas : détiendrez-vous la certification ${cred.name}${deadlinePart} ?`;
+
+  const label = hasCertWord ? cred.name : `la certification ${cred.name}`;
+  if (state === "expired") {
+    return `Votre ${cred.name} semble expirée : détiendrez-vous ${label} en cours de validité${deadlinePart} ?`;
   }
-  return `Détiendrez-vous la certification ${cred.name}${deadlinePart} ?`;
+  if (cred.registrationInsufficient) {
+    return `Détiendrez-vous ${label}${deadlinePart} ? Une simple inscription à l’examen ne suffit pas.`;
+  }
+  return `Détiendrez-vous ${label}${deadlinePart} ?`;
 }
 
 function reconcileConfirmationsWithOffer(
   existing: string[] | undefined,
   offer: string,
   profileText: string,
+  credentials: CredentialEvidenceItem[] | undefined,
   language: "fr" | "en",
 ): string[] {
   const normalized = normalizeEligibilityConfirmations(existing, offer, language);
-  const credentials = extractOfferMandatoryCredentials(offer);
-  if (!credentials.length) return normalized;
+  const mandatoryCreds = extractOfferMandatoryCredentials(offer);
+  if (!mandatoryCreds.length) return normalized;
 
   const result = [...normalized];
-  for (const cred of credentials) {
+  for (const cred of mandatoryCreds) {
     const state = classifyEligibilityEvidence({
       profileText,
       credentialName: cred.name,
+      credentials,
       registrationInsufficient: cred.registrationInsufficient,
+      referenceDate: cred.deadlineIso,
     });
-    const credLower = cred.name.toLowerCase();
-    const alreadyMentioned = result.some((q) => q.toLowerCase().includes(credLower));
+    const credRe = credentialBoundaryRegex(cred.name);
+    const alreadyMentioned = result.some((q) => credRe.test(q));
     if (state === "certified") {
-      // Remove redundant missing-credential questions when the profile already confirms possession.
+      // ONLY remove an existing question when we have a high-confidence FULL-NAME match on a certified credential.
       for (let i = result.length - 1; i >= 0; i -= 1) {
-        if (result[i].toLowerCase().includes(credLower)) {
+        if (credRe.test(result[i])) {
           result.splice(i, 1);
         }
       }
@@ -76,10 +93,9 @@ function stripFrequencyAdverbFromSentence(sentence: string, frequency: string): 
 /**
  * Product-pipeline post-check for generated motivation letters BEFORE saving/exporting:
  * 1) Formats French "1er" ordinal dates deterministically.
- * 2) Prevents unsupported cross-role daily frequency claims (e.g. "quotidiennement des requêtes SQL"
- *    when daily frequency only exists in a different role) by removing ONLY the unverified frequency
- *    adverb (without inventing a replacement fact) and adding a review question.
- * 3) Reconciles mandatory offer certifications & deadlines against 4-state profile evidence.
+ * 2) Prevents unsupported cross-role / cross-clause daily frequency claims by removing ONLY
+ *    the unverified frequency adverb (without inventing a replacement fact) and adding a review question.
+ * 3) Reconciles mandatory offer certifications & deadlines against structured 5-state profile evidence.
  */
 export function postCheckGeneratedLetter(args: {
   letterText: string;
@@ -87,6 +103,7 @@ export function postCheckGeneratedLetter(args: {
   offer: string;
   experiences: Array<{ role?: string; company?: string; description: string }>;
   profileText: string;
+  credentials?: CredentialEvidenceItem[];
   documentLanguage: "fr" | "en";
 }): {
   letterText: string;
@@ -102,6 +119,7 @@ export function postCheckGeneratedLetter(args: {
     args.confirmations,
     args.offer,
     args.profileText,
+    args.credentials,
     args.documentLanguage,
   );
 
@@ -129,13 +147,14 @@ export function postCheckGeneratedLetter(args: {
 /**
  * Product-pipeline post-check for generated tailored CVs BEFORE saving/exporting:
  * 1) Applies unit-bound, language-aware comparator preservation to `summary`.
- * 2) Reconciles mandatory offer certifications & deadlines against 4-state profile evidence.
+ * 2) Reconciles mandatory offer certifications & deadlines against structured 5-state profile evidence.
  */
 export function postCheckGeneratedCv(args: {
   cv: TailoredCv;
   offer: string;
   experiences: Array<{ description: string }>;
   profileText: string;
+  credentials?: CredentialEvidenceItem[];
   documentLanguage: "fr" | "en";
 }): TailoredCv {
   const summary = preserveSummaryComparators(
@@ -147,6 +166,7 @@ export function postCheckGeneratedCv(args: {
     args.cv.confirmations,
     args.offer,
     args.profileText,
+    args.credentials,
     args.documentLanguage,
   );
   return {
@@ -159,28 +179,32 @@ export function postCheckGeneratedCv(args: {
 /**
  * Product-pipeline post-check for `analyze_job` reports BEFORE saving:
  * Ensures every mandatory offer certification that is undocumented, negated,
- * or registration-only (when registration alone is insufficient) remains explicitly
- * flagged in `checks` with `importance: "required"` and its exact offer `sourceQuote`.
+ * expired, or registration-only remains explicitly flagged in `checks` with
+ * `importance: "required"` and its exact offer `sourceQuote`.
+ * NEVER drops a model-generated check unless a full-name certified match exists.
  */
 export function postCheckJobMatch(args: {
   report: JobMatch;
   offer: string;
   profileText: string;
+  credentials?: CredentialEvidenceItem[];
   locale: "fr" | "en";
 }): JobMatch {
-  const credentials = extractOfferMandatoryCredentials(args.offer);
-  if (!credentials.length) return args.report;
+  const mandatoryCreds = extractOfferMandatoryCredentials(args.offer);
+  if (!mandatoryCreds.length) return args.report;
 
   const checks = [...(args.report.checks ?? [])];
-  for (const cred of credentials) {
+  for (const cred of mandatoryCreds) {
     const state = classifyEligibilityEvidence({
       profileText: args.profileText,
       credentialName: cred.name,
+      credentials: args.credentials,
       registrationInsufficient: cred.registrationInsufficient,
+      referenceDate: cred.deadlineIso,
     });
-    const credLower = cred.name.toLowerCase();
+    const credRe = credentialBoundaryRegex(cred.name);
     const existingIdx = checks.findIndex(
-      (c) => c.point.toLowerCase().includes(credLower) || c.question.toLowerCase().includes(credLower),
+      (c) => credRe.test(c.point) || credRe.test(c.question),
     );
     if (state === "certified") {
       if (existingIdx >= 0) checks.splice(existingIdx, 1);

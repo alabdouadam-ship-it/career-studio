@@ -121,6 +121,7 @@ export function normalizeCvDate(value: string, locale: Locale): string {
   out = out
     .replace(/([A-Za-zÀ-ÿ])\.{2,}/g, "$1.")
     .replace(/([A-Za-zÀ-ÿ])\.(\d{4})/g, "$1. $2")
+    .replace(/([A-Za-zÀ-ÿ])(\d{4})\b/g, "$1 $2")
     .replace(/\s{2,}/g, " ")
     .trim();
   return out;

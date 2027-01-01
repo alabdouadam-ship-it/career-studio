@@ -1,6 +1,7 @@
 /**
  * Shared eligibility verification rules, multi-deadline confirmation cleanup,
- * and evidence classification used across `analyze_job`, `rewrite_cv`, and `generate_letter`.
+ * and structured 5-state evidence classification used across `analyze_job`,
+ * `rewrite_cv`, and `generate_letter`.
  */
 export const ELIGIBILITY_CONFIRMATION_RULE = [
   "Mandatory eligibility rule (shared across analysis, CV, and letter): extract each mandatory hiring condition, its exact deadline verbatim (for example 'au plus tard le 15 mars 2028, avant la prise de poste'), and its explicit proof standard (for example 'Une inscription à l’examen ne suffit pas').",
@@ -9,7 +10,7 @@ export const ELIGIBILITY_CONFIRMATION_RULE = [
 ].join(" ");
 
 const REGISTRATION_INSUFFICIENT_RE =
-  /(?:inscription\s+[àa]\s+l['’]examen\s+ne\s+suffit\s+pas|ne\s+suffit\s+pas\s+d['’][êe]tre\s+inscrit|registration\s+(?:alone\s+)?is\s+not\s+(?:enough|sufficient)|exam\s+booking\s+(?:alone\s+)?is\s+not\s+(?:enough|sufficient))/i;
+  /(?:inscription\s+[àa]\s+l['’]examen\s+ne\s+suffit\s+pas|ne\s+suffit\s+pas\s+d['’][êe]tre\s+inscrit|(?:exam\s+)?registration\s+(?:alone\s+)?is\s+not\s+(?:enough|sufficient)|exam\s+booking\s+(?:alone\s+)?is\s+not\s+(?:enough|sufficient)|registration\s+alone\s+is\s+insufficient)/i;
 
 const COMPOUND_EXAM_SCHEDULE_FR_RE =
   /\s+ou\s+(?:pr[ée]voyez-vous|envisagez-vous|avez-vous\s+pr[ée]vu|comptez-vous)\s+[^?]*\??/i;
@@ -23,11 +24,19 @@ const OFFER_DEADLINE_EN_RE =
 
 const STOP_TOKENS = new Set([
   "vous", "avez", "deja", "déjà", "detenez", "détenez", "detiendrez", "détiendrez",
-  "certification", "certificat", "diplome", "diplôme", "licence", "permis", "obligatoire",
+  "certification", "certificat", "diplome", "diplôme", "licence", "license", "permis", "obligatoire",
   "avant", "prise", "poste", "signature", "contrat", "examen", "date", "passage", "plus", "tard",
   "will", "hold", "already", "have", "before", "start", "signing", "contract", "exam", "plan",
   "pour", "avec", "dans", "cette", "votre", "the", "and", "for", "with", "that", "this",
+  "is", "are", "be", "to", "of", "in", "on", "by", "or", "an", "a", "est", "de", "la", "le",
+  "en", "du", "des", "un", "une", "ou", "et", "par", "required", "mandatory", "essential",
 ]);
+
+const KNOWN_SHORT_ACRONYMS = new Set(["B2", "C1", "C2", "A2", "B1", "A1", "IT", "AI"]);
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function significantTokens(text: string): string[] {
   return text
@@ -38,11 +47,71 @@ function significantTokens(text: string): string[] {
     .filter((t) => t.length >= 3 && !STOP_TOKENS.has(t));
 }
 
-/**
- * Matches a confirmation question to the specific offer clause/sentence that
- * mentions the same credential or requirement, so offers with multiple
- * certifications and multiple deadlines preserve each credential's own deadline.
- */
+function isValidCredentialName(raw: string): boolean {
+  const cleaned = raw.trim().replace(/^[,.;:()\-–—\s]+|[,.;:()\-–—\s]+$/g, "");
+  if (!cleaned) return false;
+  const compact = cleaned.replace(/\s+/g, "");
+  if (compact.length < 3 && !KNOWN_SHORT_ACRONYMS.has(compact.toUpperCase())) return false;
+  const lower = cleaned.toLowerCase();
+  if (STOP_TOKENS.has(lower)) return false;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  // Must contain at least one meaningful non-stopword token
+  const meaningful = words.filter((w) => !STOP_TOKENS.has(w.toLowerCase()));
+  if (!meaningful.length) return false;
+  return true;
+}
+
+function cleanExtractedCredentialName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:la|le|l['’]|un|une|the|a|an|of|in|en|de|du|des)\s+/i, "")
+    .replace(/\s+(?:est|is|are|must|doit|required|mandatory|obligatoire|exig[ée]e?)$/i, "")
+    .replace(/^[,.;:()\-–—\s]+|[,.;:()\-–—\s]+$/g, "")
+    .trim();
+}
+
+const MONTH_MAP: Record<string, number> = {
+  janvier: 1, january: 1, jan: 1,
+  fevrier: 2, février: 2, february: 2, feb: 2,
+  mars: 3, march: 3, mar: 3,
+  avril: 4, april: 4, apr: 4,
+  mai: 5, may: 5,
+  juin: 6, june: 6, jun: 6,
+  juillet: 7, july: 7, jul: 7,
+  aout: 8, août: 8, august: 8, aug: 8,
+  septembre: 9, september: 9, sep: 9, sept: 9,
+  octobre: 10, october: 10, oct: 10,
+  novembre: 11, november: 11, nov: 11,
+  decembre: 12, décembre: 12, december: 12, dec: 12,
+};
+
+/** Parses a FR or EN date string (e.g. "15 March 2028", "1er septembre 2028", "2024", "2028-03-15") to ISO YYYY-MM-DD. */
+export function parseLooseDateToIso(raw: string | undefined): string | null {
+  if (!raw?.trim()) return null;
+  const s = raw.trim();
+  const iso = s.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+
+  const dmy = s.match(/\b(\d{1,2})(?:er|st|nd|rd|th)?\s+([A-Za-zÀ-ÿ]+)\s+(\d{4})\b/i);
+  if (dmy) {
+    const m = MONTH_MAP[dmy[2].toLowerCase()];
+    if (m) return `${dmy[3]}-${String(m).padStart(2, "0")}-${String(Number(dmy[1])).padStart(2, "0")}`;
+  }
+  const mdy = s.match(/\b([A-Za-zÀ-ÿ]+)\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b/i);
+  if (mdy) {
+    const m = MONTH_MAP[mdy[1].toLowerCase()];
+    if (m) return `${mdy[3]}-${String(m).padStart(2, "0")}-${String(Number(mdy[2])).padStart(2, "0")}`;
+  }
+  const my = s.match(/\b([A-Za-zÀ-ÿ]+)\s+(\d{4})\b/i);
+  if (my) {
+    const m = MONTH_MAP[my[1].toLowerCase()];
+    if (m) return `${my[2]}-${String(m).padStart(2, "0")}-28`;
+  }
+  const yearOnly = s.match(/\b(19\d{2}|20\d{2})\b/);
+  if (yearOnly) return `${yearOnly[1]}-12-31`;
+  return null;
+}
+
 function findMatchingOfferClause(question: string, offerText: string): string {
   const clauses = offerText
     .split(/(?<=[.!?\n;])\s+/)
@@ -121,7 +190,7 @@ export function normalizeEligibilityConfirmations(
           locale === "fr"
             ? " (une simple inscription à l’examen ne suffit pas)"
             : " (exam registration alone is not sufficient)";
-        if (!q.toLowerCase().includes("ne suffit pas") && !q.toLowerCase().includes("not sufficient")) {
+        if (!q.toLowerCase().includes("ne suffit pas") && !q.toLowerCase().includes("not sufficient") && !q.toLowerCase().includes("insufficient")) {
           q = `${q.replace(/\?+$/, "").trim()}${suffix}${locale === "fr" ? " ?" : "?"}`;
         }
       }
@@ -136,57 +205,127 @@ const REGISTRATION_ONLY_RE =
 const NEGATED_CREDENTIAL_RE =
   /(?:je\s+n['’]ai\s+pas|ne\s+d[ée]tiens?\s+pas|pas\s+encore\s+(?:obtenu|certifi[ée])|sans\s+(?:la\s+)?certification|non\s+certifi[ée]|aucune?\s+certification|do\s+not\s+(?:hold|have)|don['’]t\s+(?:hold|have)|not\s+(?:yet\s+)?certified|without\s+(?:the\s+)?certification|\bno\s+[a-z0-9]+\s+certification)/i;
 
+const EXPIRED_CREDENTIAL_RE =
+  /(?:expir[ée]e?s?|p[ée]rim[ée]e?s?|\bexpired\b|\blapsed\b|non\s+renouvel[ée]e?)/i;
+
+const TRAINING_MENTION_RE =
+  /(?:je\s+forme\b|formateur|formatrice|enseigne\b|pr[ée]pare\s+les\s+candidats|coaching|\btrain(?:s|ing)?\s+(?:candidates|students|teams|others)\b|\binstructor\b|\bteaching\b)/i;
+
+const EXPLICIT_HOLD_FREE_TEXT_RE =
+  /(?:certifications?\s*:|obtenue?|d[ée]tient|d[ée]tiens|certifi[ée]e?|titulaire|\bcertified\b|\bholds?\b|\bobtained\b|\bearned\b)/i;
+
+export type CredentialEvidenceItem = {
+  name: string;
+  issuer?: string;
+  type?: string;
+  issueDate?: string;
+  expiryDate?: string;
+  notes?: string;
+};
+
 export type EligibilityEvidenceState =
   | "certified"
   | "registration_only"
   | "negated"
+  | "expired"
   | "undocumented";
 
+/** Builds a whole-word boundary regex for a full credential name (never matches substrings like "is" in "Paris"). */
+export function credentialBoundaryRegex(credentialName: string): RegExp {
+  const escaped = escapeRegex(credentialName.trim()).replace(/\s+/g, "\\s+");
+  return new RegExp(`(?<![A-Za-zÀ-ÿ0-9])${escaped}(?![A-Za-zÀ-ÿ0-9])`, "i");
+}
+
 /**
- * Classifies profile evidence for a mandatory certification into 4 distinct states:
- * - "certified": profile documents holding the certification (not negated, not merely registered).
- * - "registration_only": profile only mentions exam registration/preparation (NOT sufficient when offer rejects registration alone).
- * - "negated": profile explicitly states the candidate does NOT hold the certification.
- * - "undocumented": credential is not mentioned in the supplied profile.
+ * Classifies profile evidence for a mandatory certification into 5 distinct states:
+ * - "certified": explicit possession confirmed (valid structured credential or explicit possession text) and not expired/negated/training/registration-only.
+ * - "registration_only": exam registration/preparation only.
+ * - "negated": explicit statement of not holding the credential.
+ * - "expired": credential expired before referenceDate (offer deadline or today).
+ * - "undocumented": absent or only mentioned in non-possession context (e.g. training others).
  */
 export function classifyEligibilityEvidence(args: {
   profileText: string;
   credentialName: string;
+  credentials?: CredentialEvidenceItem[];
   registrationInsufficient?: boolean;
+  referenceDate?: string;
 }): EligibilityEvidenceState {
-  const normProfile = args.profileText.trim();
   const normCred = args.credentialName.trim();
-  if (!normProfile || !normCred) return "undocumented";
+  if (!isValidCredentialName(normCred)) return "undocumented";
 
-  const credRe = new RegExp(normCred.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-  if (!credRe.test(normProfile)) return "undocumented";
+  const credRe = credentialBoundaryRegex(normCred);
+  const refIso = parseLooseDateToIso(args.referenceDate) ?? new Date().toISOString().slice(0, 10);
+
+  // 1. Check structured credentials first (strongest evidence)
+  if (args.credentials?.length) {
+    const matched = args.credentials.filter((c) => credRe.test(`${c.name} ${c.notes ?? ""}`));
+    if (matched.length > 0) {
+      let sawExpired = false;
+      let sawRegOnly = false;
+      let sawNegated = false;
+      for (const item of matched) {
+        const combined = `${item.name} ${item.notes ?? ""}`;
+        if (NEGATED_CREDENTIAL_RE.test(combined)) { sawNegated = true; continue; }
+        if (REGISTRATION_ONLY_RE.test(combined)) { sawRegOnly = true; continue; }
+        if (TRAINING_MENTION_RE.test(combined)) continue;
+        if (EXPIRED_CREDENTIAL_RE.test(combined)) { sawExpired = true; continue; }
+        const expIso = parseLooseDateToIso(item.expiryDate);
+        if (expIso && expIso < refIso) { sawExpired = true; continue; }
+        return "certified";
+      }
+      if (sawNegated) return "negated";
+      if (sawExpired) return "expired";
+      if (sawRegOnly) return "registration_only";
+    }
+  }
+
+  // 2. Check free-text profile evidence (strictly requiring non-training, non-expired, explicit possession)
+  const normProfile = args.profileText.trim();
+  if (!normProfile || !credRe.test(normProfile)) return "undocumented";
 
   const matchingLines = normProfile
     .split(/\n+/)
     .filter((line) => credRe.test(line));
   const combined = matchingLines.join(" ");
-  if (NEGATED_CREDENTIAL_RE.test(combined)) {
-    return "negated";
+
+  if (NEGATED_CREDENTIAL_RE.test(combined)) return "negated";
+  if (REGISTRATION_ONLY_RE.test(combined)) return "registration_only";
+  if (EXPIRED_CREDENTIAL_RE.test(combined)) return "expired";
+  if (TRAINING_MENTION_RE.test(combined)) return "undocumented";
+
+  // Require explicit possession indicator in free text so casual mentions never suppress confirmation questions.
+  if (EXPLICIT_HOLD_FREE_TEXT_RE.test(combined)) {
+    return "certified";
   }
-  if (REGISTRATION_ONLY_RE.test(combined)) {
-    return "registration_only";
-  }
-  return "certified";
+  return "undocumented";
 }
 
 export type OfferMandatoryCredential = {
   name: string;
   deadline: string;
+  deadlineIso?: string;
   sourceQuote: string;
   registrationInsufficient: boolean;
 };
 
-const MANDATORY_CRED_CLAUSE_RE =
-  /(?:certification|habilitation|dipl[ôo]me|licence|degree|certificate)\s+([A-Za-zÀ-ÿ0-9+#&/-]+(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,3}?)(?=\s+(?:est\s+)?(?:obligatoire|exig[ée]e?|indispensable|requise?|mandatory|required)\b)/gi;
+// Pattern 1 (Prefix noun, FR & EN): "La certification ISTQB Foundation est obligatoire..."
+const PREFIX_CRED_RE =
+  /(?:certification|habilitation|dipl[ôo]me|licence|certificate)\s+(?:en\s+|of\s+|in\s+)?([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9+#&/-]*(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,4}?)(?=\s+(?:est\s+|is\s+)?(?:obligatoire|exig[ée]e?|indispensable|requise?|mandatory|required)\b)/gi;
+
+// Pattern 2 (Suffix noun, EN & FR): "ISTQB Foundation certification is required by 15 March 2028"
+const SUFFIX_CRED_RE =
+  /(?:^|[.,;:\n]\s*|(?:a|an|the|valid)\s+)([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9+#&/-]*(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,4}?)\s+(?:certification|certificate|license|licence|degree)\s+(?:is\s+|est\s+)?(?:mandatory|required|essential|obligatoire)\b/gi;
+
+// Pattern 3 (Obligation verb): "must hold ISTQB Foundation certification" / "doit détenir la certification ISTQB Foundation"
+const VERB_CRED_RE =
+  /(?:must\s+(?:hold|possess)|doit\s+d[ée]tenir)\s+(?:a\s+|an\s+|the\s+|la\s+|le\s+|une?\s+)?(?:certification\s+)?([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9+#&/-]*(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,4}?)(?=\s+(?:certification|certificate|by|before|au\s+plus|avant|[.,;\n]|$))/gi;
 
 /**
- * Extracts mandatory certifications/credentials from a job offer together with
- * each credential's own sentence-local deadline and registration-sufficiency rule.
+ * Extracts mandatory certifications/credentials from a job offer in both FR and EN
+ * (supporting name before OR after "certification" and "must hold" phrasing),
+ * keeping each credential's own sentence-local deadline and locally-scoped
+ * registration-insufficient flag.
  */
 export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryCredential[] {
   const text = offer.trim();
@@ -195,31 +334,49 @@ export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryC
     .split(/(?<=[.!?\n;])\s+/)
     .map((c) => c.trim())
     .filter(Boolean);
-  const globalRegInsufficient = REGISTRATION_INSUFFICIENT_RE.test(text);
+
   const found: OfferMandatoryCredential[] = [];
   const seen = new Set<string>();
+
+  function clauseNamesAnyCredential(clause: string): boolean {
+    return /(?:certification|habilitation|dipl[ôo]me|licence|certificate|license|degree)/i.test(clause);
+  }
 
   for (let i = 0; i < clauses.length; i += 1) {
     const clause = clauses[i];
     const nextClause = clauses[i + 1] ?? "";
-    MANDATORY_CRED_CLAUSE_RE.lastIndex = 0;
-    let m: RegExpExecArray | null;
-    while ((m = MANDATORY_CRED_CLAUSE_RE.exec(clause)) !== null) {
-      const name = m[1].trim();
+    const candidates: string[] = [];
+
+    for (const pattern of [PREFIX_CRED_RE, SUFFIX_CRED_RE, VERB_CRED_RE]) {
+      pattern.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = pattern.exec(clause)) !== null) {
+        const cleaned = cleanExtractedCredentialName(m[1] ?? "");
+        if (isValidCredentialName(cleaned)) {
+          candidates.push(cleaned);
+        }
+      }
+    }
+
+    for (const name of candidates) {
       const key = name.toLowerCase();
-      if (!name || seen.has(key)) continue;
+      if (seen.has(key)) continue;
       seen.add(key);
       const deadline =
         clause.match(OFFER_DEADLINE_FR_RE)?.[1]?.trim() ??
         clause.match(OFFER_DEADLINE_EN_RE)?.[1]?.trim() ??
         "";
-      const regInsufficient =
-        REGISTRATION_INSUFFICIENT_RE.test(clause) ||
-        REGISTRATION_INSUFFICIENT_RE.test(nextClause) ||
-        globalRegInsufficient;
+      const deadlineIso = parseLooseDateToIso(deadline) ?? undefined;
+      // Scope registrationInsufficient strictly to this clause OR the immediately following
+      // sentence ONLY when that following sentence does not introduce a different credential.
+      const nextAppliesHere =
+        REGISTRATION_INSUFFICIENT_RE.test(nextClause) && !clauseNamesAnyCredential(nextClause);
+      const regInsufficient = REGISTRATION_INSUFFICIENT_RE.test(clause) || nextAppliesHere;
+
       found.push({
         name,
         deadline,
+        deadlineIso,
         sourceQuote: clause.slice(0, 240),
         registrationInsufficient: regInsufficient,
       });

@@ -8,6 +8,7 @@ import { QrCode } from "@/components/qr-code";
 import { linkedinHref, shortLink, toHref } from "@/lib/links";
 import { sortByRecent } from "@/lib/career/chronology";
 import { normalizeCvDate } from "@/lib/career/date-format";
+import { translateGeneralSkillLabel } from "@/lib/career/skill-labels";
 import { stripInvisibleControlChars } from "@/lib/text-safe";
 import { translate, type Locale } from "@/lib/i18n";
 import type { Profile, Experience, Education, Skill, Credential, Hobby } from "@/lib/career/types";
@@ -175,7 +176,7 @@ export function ResumeDocument({
   for (const skill of skills) {
     const rawCategory = clean(skill.category).trim();
     const isGeneric = !rawCategory || rawCategory.toLocaleLowerCase() === defaultSkillsHeading.toLocaleLowerCase();
-    const skillName = clean(skill.name);
+    const skillName = translateGeneralSkillLabel(clean(skill.name), locale);
     if (isGeneric) {
       uncategorizedSkills.push(skillName);
     } else {

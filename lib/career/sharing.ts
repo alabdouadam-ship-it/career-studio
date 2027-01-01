@@ -4,6 +4,7 @@ import type { CareerData } from "./types.ts";
 import type { TailoredCv } from "../ai/schemas.ts";
 import { sortByRecent } from "./chronology.ts";
 import { fingerprint } from "./ids.ts";
+import { translateGeneralSkillLabel } from "./skill-labels.ts";
 
 const text = (max: number) => z.string().max(max);
 const id = text(40);
@@ -88,7 +89,7 @@ export function buildSharedCv(data: CareerData, options: ShareOptions, display: 
     profile,
     experiences: options.experiences ? experiences.map((item, i) => ({ ...item, id: "e" + i })) : [],
     education: options.education ? data.education.map((item, i) => ({ ...item, id: "d" + i })) : [],
-    skills: options.skills ? skills.map((item, i) => ({ ...item, id: "s" + i })) : [],
+    skills: options.skills ? skills.map((item, i) => ({ ...item, id: "s" + i, name: translateGeneralSkillLabel(item.name, display.locale) })) : [],
     credentials: options.credentials ? data.credentials.map((item, i) => ({ ...item, id: "c" + i })) : [],
     hobbies: options.hobbies ? data.hobbies.filter((item) => item.showOnCv).map((item, i) => ({ ...item, id: "h" + i })) : [],
   });
