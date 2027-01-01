@@ -25,12 +25,13 @@ test("budget rejection prevents provider calls and fallback attempts",async()=>{
  {beforeAttempt:async()=>{throw new AIError("user_budget","Quota",429);}}),AIError);
  assert.equal(calls,0);
 });
+const draftLetterJson = JSON.stringify({ letterText: "Draft", confirmations: [] });
 const fixtures: Array<{ provider: Provider; response: object; endpoint: string }> = [
-  { provider: "openai", endpoint: "https://api.openai.com/v1/responses", response: { status: "completed", output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: "Draft" }] }] } },
-  { provider: "anthropic", endpoint: "https://api.anthropic.com/v1/messages", response: { stop_reason: "end_turn", content: [{ type: "thinking", text: "hidden" }, { type: "text", text: "Draft" }] } },
-  { provider: "openrouter", endpoint: "https://openrouter.ai/api/v1/chat/completions", response: { choices: [{ finish_reason: "stop", message: { content: "Draft" } }] } },
-  { provider: "gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent", response: { candidates: [{ finishReason: "STOP", content: { parts: [{ thought: true, text: "hidden" }, { text: "Draft" }] } }] } },
-  { provider: "compatible", endpoint: "https://provider.example/v1/chat/completions", response: { choices: [{ finish_reason: "stop", message: { content: "Draft" } }] } },
+  { provider: "openai", endpoint: "https://api.openai.com/v1/responses", response: { status: "completed", output: [{ type: "reasoning" }, { type: "message", content: [{ type: "output_text", text: draftLetterJson }] }] } },
+  { provider: "anthropic", endpoint: "https://api.anthropic.com/v1/messages", response: { stop_reason: "end_turn", content: [{ type: "thinking", text: "hidden" }, { type: "text", text: draftLetterJson }] } },
+  { provider: "openrouter", endpoint: "https://openrouter.ai/api/v1/chat/completions", response: { choices: [{ finish_reason: "stop", message: { content: draftLetterJson } }] } },
+  { provider: "gemini", endpoint: "https://generativelanguage.googleapis.com/v1beta/models/test-model:generateContent", response: { candidates: [{ finishReason: "STOP", content: { parts: [{ thought: true, text: "hidden" }, { text: draftLetterJson }] } }] } },
+  { provider: "compatible", endpoint: "https://provider.example/v1/chat/completions", response: { choices: [{ finish_reason: "stop", message: { content: draftLetterJson } }] } },
 ];
 function config(provider: Provider): AIConfig {
   return { provider, model: "test-model", apiKey: "test-secret", maxTokens: 4096, timeoutMs: 1000, baseUrl: "https://provider.example/v1" };
@@ -56,7 +57,7 @@ for (const fixture of fixtures) {
       if (fixture.provider === "openai") assert.equal(body.store, false);
       return Response.json(fixture.response);
     };
-    assert.deepEqual(await runAI(request, config(fixture.provider), transport), { text: "Draft" });
+    assert.deepEqual(await runAI(request, config(fixture.provider), transport), { text: draftLetterJson });
   });
 }
 test("configuration requires explicit provider/model and corresponding key", () => {
@@ -156,7 +157,7 @@ test("application names are validated JSON; quotes are stripped and empty names 
 test("an overloaded or rate-limited model is retried, then the fallback models are used", async () => {
   const noWait = async () => undefined;
   const base: AIConfig = { provider: "gemini", model: "main", apiKey: "k", maxTokens: 1024, timeoutMs: 5000, fallbackModels: ["lite"] };
-  const ok = Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "Draft" }] } }] });
+  const ok = Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: draftLetterJson }] } }] });
   const run = async (answer: (model: string, calls: number) => Response) => {
     const models: string[] = [];
     const transport: typeof fetch = async (url) => {
@@ -170,12 +171,12 @@ test("an overloaded or rate-limited model is retried, then the fallback models a
   const overloaded = () => Response.json({ error: { code: 503, status: "UNAVAILABLE", message: "high demand" } }, { status: 503 });
   // Overloaded twice, then fine: the same model is kept.
   let outcome = await run((_model, calls) => (calls < 3 ? overloaded() : ok.clone()));
-  assert.deepEqual(outcome.result, { text: "Draft" });
+  assert.deepEqual(outcome.result, { text: draftLetterJson });
   assert.deepEqual(outcome.models, ["main", "main", "main"]);
   // A daily quota goes straight to the fallback model.
   const daily = () => Response.json({ error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Quota exceeded", details: [{ violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] }] } }, { status: 429 });
   outcome = await run((model) => (model === "main" ? daily() : ok.clone()));
-  assert.deepEqual(outcome.result, { text: "Draft" });
+  assert.deepEqual(outcome.result, { text: draftLetterJson });
   assert.deepEqual(outcome.models, ["main", "lite"]);
   // Everything used up: the error says so, with a short status for the user and details for the log.
   outcome = await run(() => daily());
@@ -339,13 +340,17 @@ test("Gemini uses JSON mode and task-appropriate temperature", async () => {
     config("gemini"),
     capture(JSON.stringify({ title: "Lead", summary: "Summary", experiences: [], skills: [] })),
   );
-  await runAI({ task: "generate_letter", context: "Confirmed: engineer at Acme." }, config("gemini"), capture("Dear Hiring Manager,\n\nLetter body."));
+  await runAI(
+    { task: "generate_letter", context: "Confirmed: engineer at Acme." },
+    config("gemini"),
+    capture(JSON.stringify({ letterText: "Dear Hiring Team,\n\nLetter body.", confirmations: [] })),
+  );
 
   assert.equal(seen[0].generationConfig.responseMimeType, "application/json");
   assert.equal(seen[0].generationConfig.temperature, 0.15);
   assert.equal(seen[1].generationConfig.responseMimeType, "application/json");
   assert.equal(seen[1].generationConfig.temperature, 0.4);
-  assert.equal(seen[2].generationConfig.responseMimeType, undefined);
+  assert.equal(seen[2].generationConfig.responseMimeType, "application/json");
   assert.equal(seen[2].generationConfig.temperature, 0.4);
 });
 
@@ -378,8 +383,9 @@ test("upgraded core prompts retain required safeguards and add quality guidance"
   assert.match(cv, /ATS keywords/i);
 
   const letter = buildPrompt({ task: "generate_letter", language: "fr", context: "{}" }).system;
-  assert.match(letter, /three focused body paragraphs/i);
-  assert.match(letter, /\[À confirmer : question\]/);
+  assert.match(letter, /two to four focused short body paragraphs/i);
+  assert.match(letter, /confirmations\[\]/);
+  assert.match(letter, /Never place confirmation questions/i);
 
   const interview = buildPrompt({ task: "prepare_interview", language: "en", context: "{}" }).system;
   assert.match(interview, /STAR structure/);

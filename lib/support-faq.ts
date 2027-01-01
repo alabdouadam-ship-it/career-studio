@@ -1,3 +1,4 @@
+import { DOCUMENT_LANGUAGES, DOCUMENT_LANGUAGE_NAMES } from "./career/applications.ts";
 import { EDGE_STORE_URL, extensionInstallGuide, extensionKnowledgeLine } from "./extensions.ts";
 
 export type SupportFaqCategory =
@@ -170,8 +171,8 @@ export const SUPPORT_FAQ_ITEMS: SupportFaqItem[] = [
       en: "Could the AI invent fake experience on my CV?",
     },
     a: {
-      fr: "Non. Career Studio est conçu pour rester strictement fidèle à votre profil : l’IA ne fabrique ni diplômes, ni entreprises, ni chiffres. Lorsqu’une information demandée par une offre manque dans votre profil, elle vous le signale comme point à confirmer plutôt que d’inventer.",
-      en: "No. Career Studio is built to stay strictly truthful to your profile: the AI never invents degrees, employers, or metrics. When an offer asks for a detail missing from your profile, it flags it as a confirmation question rather than making it up.",
+      fr: "Career Studio demande à l’IA de s’appuyer uniquement sur votre profil et de signaler les informations manquantes comme points à confirmer. Comme tout outil d’IA peut encore commettre une erreur ou mal interpréter une nuance, vérifiez toujours vos noms, dates, chiffres, diplômes et réalisations avant d’envoyer un document.",
+      en: "Career Studio instructs the AI to rely only on your profile and to flag missing details as confirmation questions. Because AI can still make mistakes or misread nuance, always review names, dates, numbers, qualifications, and achievements before sending a document.",
     },
     keywords: [
       "inventer",
@@ -180,10 +181,55 @@ export const SUPPORT_FAQ_ITEMS: SupportFaqItem[] = [
       "verite",
       "fiable",
       "truthful",
+      "verifier",
+      "relire",
+      "review",
       "cv",
       "ia",
       "ai",
       "experiences",
+      "مراجعة",
+      "المراجعة",
+      "أرقام",
+      "الأرقام",
+      "شهادات",
+      "الشهادات",
+      "دقة",
+      "اختراع",
+    ],
+  },
+  {
+    id: "supported-languages",
+    category: "ai_cv",
+    q: {
+      fr: "Dans quelles langues puis-je générer mon CV et ma lettre ?",
+      en: "Which languages are supported for generating my CV and cover letter?",
+    },
+    a: {
+      fr: `La génération IA de CV et de lettres de motivation est actuellement disponible uniquement en ${DOCUMENT_LANGUAGES.map((code) => DOCUMENT_LANGUAGE_NAMES[code]).join(" et ")}. Vous pouvez toutefois dicter une expérience ou discuter avec cet assistant dans d’autres langues (par exemple en arabe).`,
+      en: `AI CV and cover letter generation currently supports ${DOCUMENT_LANGUAGES.map((code) => DOCUMENT_LANGUAGE_NAMES[code]).join(" and ")} only. You can still dictate an experience or chat with this assistant in other languages (such as Arabic).`,
+    },
+    keywords: [
+      "langue",
+      "langues",
+      "language",
+      "languages",
+      "arabe",
+      "arabic",
+      "francais",
+      "french",
+      "anglais",
+      "english",
+      "cv",
+      "lettre",
+      "letter",
+      "عربي",
+      "عربية",
+      "العربية",
+      "لغة",
+      "لغات",
+      "سيرة",
+      "خطاب",
     ],
   },
   {
@@ -387,6 +433,7 @@ export function normalizeSupportText(value: string): string {
     .toLowerCase()
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[أإآ]/g, "ا")
     .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
     .trim();
 }
@@ -487,16 +534,22 @@ export function buildSupportKnowledgePrompt(
   const faqSnippets = (related.length ? related : SUPPORT_FAQ_ITEMS.slice(0, 6))
     .map((item) => `- Q: ${item.q[locale]}\n  A: ${item.a[locale]}`)
     .join("\n");
+  const supportedDocumentLanguages = DOCUMENT_LANGUAGES.map(
+    (code) => DOCUMENT_LANGUAGE_NAMES[code],
+  ).join(", ");
 
   return [
     "You are the friendly, concise Career Studio Help Center assistant.",
     "Reply in the exact same language the user writes in (French, English, Arabic, etc.).",
-    "Answer ONLY using verified Career Studio facts below. Never invent prices, discounts, features, or promises.",
+    "Answer ONLY using verified Career Studio facts below. Never invent prices, discounts, features, UI buttons, screen steps, or promises.",
+    "If you cannot confirm a specific button label, setting, or workflow from the facts below, say clearly that you cannot confirm it rather than guessing.",
+    "If the user points out a mistake in an earlier answer, acknowledge the specific inaccurate point directly before giving the corrected fact.",
     "Core verified facts:",
     "- Always free (even with 0 points): career profile editing, manual CV/letter editing, unlimited ATS PDF/Word exports, application tracking, public showcase sharing.",
     "- Welcome points: granted on sign-up, valid 90 days, plus 30 free voice recording minutes.",
     "- Purchased point packs: one-time secure payment via Stripe (no subscription), valid 365 days by default (or custom promo validity shown on the pack card), plus +1 free voice minute per 10 purchased points.",
-    "- AI truthfulness: Career Studio never invents degrees, employers, or metrics; missing items are flagged as confirmation questions.",
+    `- Supported CV & cover letter generation languages: ${supportedDocumentLanguages} only. Do NOT claim that AI CV or cover letter generation supports Arabic or other unlisted languages. Voice input and this help chat can handle other languages (including Arabic), but generated CV and letter documents currently output only in ${supportedDocumentLanguages}.`,
+    "- AI truthfulness & human review: Career Studio instructs the AI to rely only on supplied profile facts and to flag missing details as confirmation questions, but AI can still make mistakes or misread nuance. Never guarantee that AI output is error-free or safe to send without reading it; always advise reviewing names, dates, numbers, qualifications, and achievements before sending.",
     extensionKnowledgeLine(),
     "- Privacy & GDPR: private by default; self-service JSON export and account deletion at /privacy/rights; Google OAuth sign-in.",
     "- Purchase receipts are emailed automatically from noreply@careerstudio.botsify.app.",

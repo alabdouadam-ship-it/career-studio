@@ -32,7 +32,7 @@ test("generation prompts distinguish questions from supported facts", () => {
     assert.match(prompt, /Never invent/);
     assert.match(prompt, /confirmation question instead of guessing/);
   }
-  assert.match(buildPrompt({ task: "generate_letter", context: "" }).system, /À confirmer/);
+  assert.match(buildPrompt({ task: "generate_letter", context: "" }).system, /confirmations/);
 });
 test("export checks flag unresolved questions only for included documents", () => {
   const input = { profile: EMPTY_PROFILE, cvOutdated: false, letterOutdated: false, cvPages: 1, cvConfirmations: ["Confirm role?"], letterText: "[À confirmer : destinataire ?]" };

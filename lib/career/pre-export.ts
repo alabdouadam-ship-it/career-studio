@@ -78,7 +78,7 @@ export function letterRecipientWarnings(input: { letterText: string; company: st
 }
 
 export function preExportWarnings(input: {
-  mode: ExportMode; profile: Profile; cvOutdated: boolean; letterOutdated: boolean; cvPages: number | null; letterText: string; cvConfirmations?: string[];
+  mode: ExportMode; profile: Profile; cvOutdated: boolean; letterOutdated: boolean; cvPages: number | null; letterText: string; cvConfirmations?: string[]; letterConfirmations?: string[];
   /** Company of the selected offer, companies of the owner's other applications, and past employers from the profile. */
   company?: string; otherCompanies?: string[]; employers?: string[];
   hiddenContactFields?: string[];
@@ -151,7 +151,10 @@ export function preExportWarnings(input: {
     else if (input.checkCvLength !== false && input.cvPages !== null && input.cvPages > 2) warnings.push({ id: "cv-length", message: "Your CV exceeds the suggested two A4 pages.", action: "cv", pages: input.cvPages });
   }
   if (input.mode !== "cv") {
-    if (confirmationMarkers(input.letterText).length) warnings.push({ id: "letter-confirmations", message: "Your letter still contains information to confirm. Resolve the marked questions before sending it.", action: "letter", detail: { label: "Information to confirm: ", value: confirmationMarkers(input.letterText).join(" · ") } });
+    const letterConfirmList = Array.from(
+      new Set([...(input.letterConfirmations ?? []), ...confirmationMarkers(input.letterText)].map((item) => item.trim()).filter(Boolean)),
+    );
+    if (letterConfirmList.length) warnings.push({ id: "letter-confirmations", message: "Your letter still contains information to confirm. Resolve the marked questions before sending it.", action: "letter", detail: { label: "Information to confirm: ", value: letterConfirmList.join(" · ") } });
     if (input.letterOutdated) warnings.push({ id: "letter-outdated", message: "Your profile, job details, or instructions changed after this letter was generated.", action: "letter" });
     warnings.push(...letterRecipientWarnings({ letterText: input.letterText, company: input.company ?? "", otherCompanies: input.otherCompanies ?? [], employers: input.employers ?? [] }));
     if (input.letterText.trim().split(/\s+/u).filter(Boolean).length > 450) warnings.push({ id: "letter-length", message: "Your letter exceeds the suggested 450 words.", action: "letter" });

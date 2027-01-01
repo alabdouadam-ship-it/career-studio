@@ -485,19 +485,19 @@ export function VoiceExperienceDialog({
   const field = (label: string, value: string) => (
     <div className="voice-field">
       <dt>{t(label)}</dt>
-      <dd>{value.trim() || <span className="voice-missing">{t("Not mentioned")}</span>}</dd>
+      <dd dir="auto">{value.trim() || <span className="voice-missing">{t("Not mentioned")}</span>}</dd>
     </div>
   );
   const sourceButtons = (
     <>
       {settings.enabled && (
         <button className="button button-primary" disabled={!canRecord || busy || startingRecording} onClick={() => void startRecording()} type="button">
-          <Mic size={16} /> {t(phase === "transcript" && transcript.trim() ? "Record more" : audio ? "New recording" : "Start recording")}<PointCost action="transcribe" />
+          <Mic size={16} /> {t(phase === "transcript" && transcript.trim() ? "Record more" : audio ? "New recording" : "Start recording")}<PointCost action="transcribe" pending={busy} />
         </button>
       )}
       {settings.enabled && (
         <button className="button button-outline" disabled={busy} onClick={() => fileInput.current?.click()} type="button">
-          <Upload size={16} /> {t("Use a saved recording")}<PointCost action="transcribe" />
+          <Upload size={16} /> {t("Use a saved recording")}<PointCost action="transcribe" pending={busy} />
         </button>
       )}
     </>
@@ -613,6 +613,7 @@ export function VoiceExperienceDialog({
               <span className="field-label">{t("Your description")}</span>
               <textarea
                 autoFocus
+                dir="auto"
                 disabled={busy}
                 maxLength={MAX_TRANSCRIPT_LENGTH}
                 onChange={(event) => setTranscript(event.target.value)}
@@ -624,7 +625,7 @@ export function VoiceExperienceDialog({
             </label>
             {originalTranscript && <details>
               <summary>{t("Original transcription")}</summary>
-              <p className="voice-original">{originalTranscript}</p>
+              <p className="voice-original" dir="auto">{originalTranscript}</p>
               <button className="button button-outline small-button" disabled={busy} onClick={() => setTranscript(originalTranscript)} type="button">{t("Use this text instead")}</button>
             </details>}
             <AiConfirmationNotice points={transcriptQuestions} />
@@ -634,7 +635,7 @@ export function VoiceExperienceDialog({
               {textEntry ? <button className="button button-primary" disabled={!transcript.trim() || busy || transcript.trim().length > textEntry.maxLength} onClick={() => { textEntry.onApply(transcript.trim()); reset(); onClose(); }} type="button"><Check size={16}/>{textEntry.applyLabel ?? t("Add to my vision")}</button> : <button className="button button-primary" disabled={!transcript.trim() || busy} onClick={() => void propose()} type="button">
                 {phase === "structuring" ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}
                 {phase === "structuring" ? t("Organizing with AI…") : t("Propose the experience")}
-                <PointCost action={previousProposal?.context === JSON.stringify({ transcript: transcript.trim(), profileSkills }) && previousProposal.language === locale ? "regenerate_experience" : "structure_experience"} />
+                <PointCost action={previousProposal?.context === JSON.stringify({ transcript: transcript.trim(), profileSkills }) && previousProposal.language === locale ? "regenerate_experience" : "structure_experience"} pending={phase === "structuring"} />
               </button>}
               {sourceButtons}
             </div>
@@ -667,7 +668,7 @@ export function VoiceExperienceDialog({
                       onChange={(event) => setChosen((current) => (event.target.checked ? [...current, name] : current.filter((item) => item !== name)))}
                       type="checkbox"
                     />
-                    <span>
+                    <span dir="auto">
                       {name}
                       <small>{t(inProfile ? "Already in your profile" : "New: added to your profile when you save")}</small>
                     </span>

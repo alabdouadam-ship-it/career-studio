@@ -137,6 +137,19 @@ export function parseJSONObject(raw: string): unknown {
   try { return JSON.parse(unfenced.slice(start, end + 1)); } catch { return undefined; }
 }
 
+export const generatedLetterSchema = z.object({
+  letterText: z.string().trim().min(1).max(30000),
+  confirmations: optionalList(z.string().trim().min(1).max(500), 10).optional().default([]),
+});
+export type GeneratedLetter = z.infer<typeof generatedLetterSchema>;
+
+export function parseGeneratedLetter(raw: string): GeneratedLetter | null {
+  const parsed = parseJSONObject(raw);
+  if (!parsed) return null;
+  const result = generatedLetterSchema.safeParse(parsed);
+  return result.success ? result.data : null;
+}
+
 export const interviewPreparationSchema = z.object({
   introduction: z.string().trim().min(1).max(2000),
   questions: z.array(z.object({ question: z.string().min(1).max(500), evidence: z.string().max(1500), guidance: z.string().min(1).max(1500) })).min(1).max(8),

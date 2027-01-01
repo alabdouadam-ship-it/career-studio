@@ -79,12 +79,12 @@ test("runAI fails over bidirectionally (1 -> 2 and 2 -> 1) and stops cleanly if 
       const k = (init?.headers as Record<string, string>)["x-goog-api-key"];
       usedKeys1.push(k);
       if (k === "key-1") return new Response(JSON.stringify({ error: { status: "RESOURCE_EXHAUSTED" } }), { status: 429 });
-      return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "From key 2" }] } }] });
+      return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ letterText: "From key 2", confirmations: [] }) }] } }] });
     },
     noWait,
     { onKeyFailover: (info) => { events1.push({ fromSlot: info.fromSlot, toSlot: info.toSlot, code: info.code }); } },
   );
-  assert.equal(res1.text, "From key 2");
+  assert.equal(JSON.parse(res1.text).letterText, "From key 2");
   assert.deepEqual(usedKeys1, ["key-1", "key-2"]);
   assert.deepEqual(events1, [{ fromSlot: "primary", toSlot: "secondary", code: "busy" }]);
 
@@ -104,12 +104,12 @@ test("runAI fails over bidirectionally (1 -> 2 and 2 -> 1) and stops cleanly if 
       const k = (init?.headers as Record<string, string>)["x-goog-api-key"];
       usedKeys2.push(k);
       if (k === "key-2") return new Response(JSON.stringify({ error: { status: "PERMISSION_DENIED" } }), { status: 403 });
-      return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: "From key 1" }] } }] });
+      return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify({ letterText: "From key 1", confirmations: [] }) }] } }] });
     },
     noWait,
     { onKeyFailover: (info) => { events2.push({ fromSlot: info.fromSlot, toSlot: info.toSlot, code: info.code }); } },
   );
-  assert.equal(res2.text, "From key 1");
+  assert.equal(JSON.parse(res2.text).letterText, "From key 1");
   assert.deepEqual(usedKeys2, ["key-2", "key-1"]);
   assert.deepEqual(events2, [{ fromSlot: "secondary", toSlot: "primary", code: "provider_access" }]);
 

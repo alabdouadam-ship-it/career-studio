@@ -31,48 +31,48 @@ const EN_MONTHS = [
 ] as const;
 
 const FR_TO_EN_MONTHS: Array<[RegExp, string]> = [
-  [/\bjanvier\b|\bjanv\.?|\bjan\./gi, "Jan"],
-  [/\bf[ée]vrier\b|\bf[ée]vr\.?|\bf[ée]v\./gi, "Feb"],
+  [/\bjanvier\b|\bjanv\.?(?![A-Za-zÀ-ÿ])|\bjan\.(?![A-Za-zÀ-ÿ])/gi, "Jan"],
+  [/\bf[ée]vrier\b|\bf[ée]vr\.?(?![A-Za-zÀ-ÿ])|\bf[ée]v\.(?![A-Za-zÀ-ÿ])/gi, "Feb"],
   [/\bmars\b/gi, "Mar"],
-  [/\bavril\b|\bavr\.?/gi, "Apr"],
-  [/\bmai\.?/gi, "May"],
+  [/\bavril\b|\bavr\.?(?![A-Za-zÀ-ÿ])/gi, "Apr"],
+  [/\bmai\.?(?![A-Za-zÀ-ÿ])/gi, "May"],
   [/\bjuin\b/gi, "Jun"],
-  [/\bjuillet\b|\bjuil\.?/gi, "Jul"],
+  [/\bjuillet\b|\bjuil\.?(?![A-Za-zÀ-ÿ])/gi, "Jul"],
   [/\bao[ûu]t\b/gi, "Aug"],
-  [/\bseptembre\b|\bsept\.?/gi, "Sep"],
-  [/\boctobre\b|\boct\./gi, "Oct"],
-  [/\bnovembre\b|\bnov\./gi, "Nov"],
-  [/\bd[ée]cembre\b|\bd[ée]c\.?/gi, "Dec"],
+  [/\bseptembre\b|\bsept\.?(?![A-Za-zÀ-ÿ])/gi, "Sep"],
+  [/\boctobre\b|\boct\.(?![A-Za-zÀ-ÿ])/gi, "Oct"],
+  [/\bnovembre\b|\bnov\.(?![A-Za-zÀ-ÿ])/gi, "Nov"],
+  [/\bd[ée]cembre\b|\bd[ée]c\.?(?![A-Za-zÀ-ÿ])/gi, "Dec"],
 ];
 
 const EN_TO_FR_MONTHS: Array<[RegExp, string]> = [
-  [/\bjanuary\b|\bjan\.?\b/gi, "Janv."],
-  [/\bfebruary\b|\bfeb\.?\b/gi, "Févr."],
-  [/\bmarch\b|\bmar\.?\b/gi, "Mars"],
-  [/\bapril\b|\bapr\.?\b/gi, "Avr."],
+  [/\bjanuary\b|\bjan\.?(?![A-Za-zÀ-ÿ])/gi, "Janv."],
+  [/\bfebruary\b|\bfeb\.?(?![A-Za-zÀ-ÿ])/gi, "Févr."],
+  [/\bmarch\b|\bmar\.?(?![A-Za-zÀ-ÿ])/gi, "Mars"],
+  [/\bapril\b|\bapr\.?(?![A-Za-zÀ-ÿ])/gi, "Avr."],
   [/\bmay\b/gi, "Mai"],
-  [/\bjune\b|\bjun\.?\b/gi, "Juin"],
-  [/\bjuly\b|\bjul\.?\b/gi, "Juil."],
-  [/\baugust\b|\baug\.?\b/gi, "Août"],
-  [/\bseptember\b|\bsep\.?\b|\bsept\.?\b/gi, "Sept."],
-  [/\boctober\b|\boct\.?\b/gi, "Oct."],
-  [/\bnovember\b|\bnov\.?\b/gi, "Nov."],
-  [/\bdecember\b|\bdec\.?\b/gi, "Déc."],
+  [/\bjune\b|\bjun\.?(?![A-Za-zÀ-ÿ])/gi, "Juin"],
+  [/\bjuly\b|\bjul\.?(?![A-Za-zÀ-ÿ])/gi, "Juil."],
+  [/\baugust\b|\baug\.?(?![A-Za-zÀ-ÿ])/gi, "Août"],
+  [/\bseptember\b|\bsept?\.?(?![A-Za-zÀ-ÿ])/gi, "Sept."],
+  [/\boctober\b|\boct\.?(?![A-Za-zÀ-ÿ])/gi, "Oct."],
+  [/\bnovember\b|\bnov\.?(?![A-Za-zÀ-ÿ])/gi, "Nov."],
+  [/\bdecember\b|\bdec\.?(?![A-Za-zÀ-ÿ])/gi, "Déc."],
 ];
 
 const FR_FULL_TO_SHORT: Array<[RegExp, string]> = [
-  [/\bjanvier\b|\bjanv\.?/gi, "Janv."],
-  [/\bf[ée]vrier\b|\bf[ée]vr\.?|\bf[ée]v\./gi, "Févr."],
+  [/\bjanvier\b|\bjanv\.?(?![A-Za-zÀ-ÿ])/gi, "Janv."],
+  [/\bf[ée]vrier\b|\bf[ée]vr\.?(?![A-Za-zÀ-ÿ])|\bf[ée]v\.(?![A-Za-zÀ-ÿ])/gi, "Févr."],
   [/\bmars\b/gi, "Mars"],
-  [/\bavril\b|\bavr\.?/gi, "Avr."],
+  [/\bavril\b|\bavr\.?(?![A-Za-zÀ-ÿ])/gi, "Avr."],
   [/\bmai\b/gi, "Mai"],
   [/\bjuin\b/gi, "Juin"],
-  [/\bjuillet\b|\bjuil\.?/gi, "Juil."],
+  [/\bjuillet\b|\bjuil\.?(?![A-Za-zÀ-ÿ])/gi, "Juil."],
   [/\bao[ûu]t\b/gi, "Août"],
-  [/\bseptembre\b|\bsept\.?/gi, "Sept."],
-  [/\boctobre\b|\boct\.?/gi, "Oct."],
-  [/\bnovembre\b|\bnov\.?/gi, "Nov."],
-  [/\bd[ée]cembre\b|\bd[ée]c\.?/gi, "Déc."],
+  [/\bseptembre\b|\bsept\.?(?![A-Za-zÀ-ÿ])/gi, "Sept."],
+  [/\boctobre\b|\boct\.?(?![A-Za-zÀ-ÿ])/gi, "Oct."],
+  [/\bnovembre\b|\bnov\.?(?![A-Za-zÀ-ÿ])/gi, "Nov."],
+  [/\bd[ée]cembre\b|\bd[ée]c\.?(?![A-Za-zÀ-ÿ])/gi, "Déc."],
 ];
 
 function formatMonthYear(monthIndex: number, year: string, locale: Locale): string {
@@ -118,6 +118,10 @@ export function normalizeCvDate(value: string, locale: Locale): string {
   for (const [pattern, replacement] of rules) {
     out = out.replace(pattern, replacement);
   }
-  out = out.replace(/([A-Za-zÀ-ÿ])\.(\d{4})/g, "$1. $2").replace(/\s{2,}/g, " ").trim();
+  out = out
+    .replace(/([A-Za-zÀ-ÿ])\.{2,}/g, "$1.")
+    .replace(/([A-Za-zÀ-ÿ])\.(\d{4})/g, "$1. $2")
+    .replace(/\s{2,}/g, " ")
+    .trim();
   return out;
 }

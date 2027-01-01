@@ -22,7 +22,7 @@ test("simultaneous account requests retain independent trusted funding contexts"
 test("text retries report the actual fallback model to financial admission",async()=>{
   const models:string[]=[];let requests=0;
   await runAI({task:"generate_letter",context:"Factual experience"},{provider:"gemini",model:"first",fallbackModels:["second"],apiKey:"fake",maxTokens:256,timeoutMs:1000},async()=>{
-    requests++;return requests===1?Response.json({}, {status:404}):Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:"Letter"}]}}]});
+    requests++;return requests===1?Response.json({}, {status:404}):Response.json({candidates:[{finishReason:"STOP",content:{parts:[{text:JSON.stringify({letterText:"Letter",confirmations:[]})}]}}]});
   },async()=>{},{beforeAttempt:async model=>{models.push(model);}});
   assert.deepEqual(models,["first","second"]);
 });
