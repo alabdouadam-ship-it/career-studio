@@ -11,6 +11,7 @@ import { authorizePoints, pointsFailure } from "@/lib/points/client";
 import { VoicePointPrice, PointCost } from "@/components/points-wallet";
 import { AiConfirmationNotice } from "@/components/ai-confirmation-notice";
 import { voiceExperienceSchema, contextualTranscriptSchema, type VoiceExperience } from "@/lib/ai/schemas";
+import { normalizeVoiceExperienceDates } from "@/lib/career/voice-dates";
 import { parseExperienceSkills } from "@/lib/experience-skills";
 import { acceptedAudioType, AUDIO_EXTENSIONS, MAX_TRANSCRIPT_LENGTH, type VoiceSettings } from "@/lib/voice/settings";
 
@@ -447,7 +448,8 @@ export function VoiceExperienceDialog({
       },controller.signal,locale,previous?.context === context && previous.language === locale ? previous.id : undefined);
       if (result.operationId) setPreviousProposal({ context, language: locale, id: result.operationId });
       if(controller.signal.aborted)return;
-      const next = voiceExperienceSchema.parse(JSON.parse(result.text));
+      const parsed = voiceExperienceSchema.parse(JSON.parse(result.text));
+      const next = normalizeVoiceExperienceDates(parsed, transcript.trim(), locale);
       if (![next.role, next.company, next.description, ...next.skills].some((value) => value.trim())) {
         throw new Error("No experience details were found in this description. Add more detail and try again.");
       }

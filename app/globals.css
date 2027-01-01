@@ -5986,6 +5986,7 @@ html[data-ui-theme="dark"] .points-pack-card .points-pack-validity {
   flex-shrink: 0;
 }
 .help-chat-messages {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -6067,6 +6068,21 @@ html[data-ui-theme="dark"] .points-pack-card .points-pack-validity {
 @keyframes help-dot {
   0%, 80%, 100% { opacity: 0.3; transform: scale(0.8); }
   40% { opacity: 1; transform: scale(1.1); }
+}
+.help-starter-details {
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  padding-top: 8px;
+}
+.help-starter-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--muted-foreground);
+  list-style: revert;
+  padding: 4px 2px;
+}
+.help-starter-details .help-starter-chips {
+  margin-top: 8px;
 }
 .help-starter-chips {
   display: flex;
@@ -7610,6 +7626,21 @@ html:not([data-ui-theme="dark"]) :where(.career-app, .privacy-page, .points-page
 .history-open-primary {
   flex-shrink: 0;
   max-width: 100%;
+  font-size: 13px !important;
+  min-height: 44px;
+  padding: 8px 14px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.history-actions .button {
+  font-size: 13px !important;
+  min-height: 44px;
+  padding: 8px 12px;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  height: auto;
 }
 
 .application-next-action {
@@ -7628,15 +7659,42 @@ html:not([data-ui-theme="dark"]) :where(.career-app, .privacy-page, .points-page
 
 .application-next-action .button {
   max-width: 100%;
+  font-size: 13px !important;
   white-space: normal;
+  overflow-wrap: anywhere;
   height: auto;
-  min-height: 40px;
+  min-height: 44px;
+  padding: 8px 12px;
 }
 
 .studio-export-trigger {
   font-size: 13.5px !important;
   min-height: 44px;
   padding: 8px 14px;
+}
+
+.ai-confirmation-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-confirmation-jump {
+  font-size: 12.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.match-offer-deadline {
+  color: var(--foreground);
+}
+
+.match-app-reminder {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--muted-foreground);
 }
 
 .ai-confirmation-disclaimer summary {

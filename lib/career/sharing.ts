@@ -35,6 +35,11 @@ export const sharedCvSchema = z.object({
 export type SharedCv = z.infer<typeof sharedCvSchema>;
 export const SHARE_FIELDS = ["drivingLicense", "email", "phone", "location", "website", "linkedin", "summary", "experiences", "education", "skills", "credentials", "hobbies"] as const;
 export type ShareOptions = Record<(typeof SHARE_FIELDS)[number], boolean>;
+/**
+ * Backward-compatible "recruiter" preset kept for existing tests and explicit recruiter shares.
+ * New share links created in the UI default to `SAFE_DEFAULT_SHARE_OPTIONS` (`SHARE_PRESETS.minimal`),
+ * which hides email, phone, location, website, LinkedIn, and driving license by default.
+ */
 export const DEFAULT_SHARE_OPTIONS: ShareOptions = { drivingLicense: false, email: true, phone: false, location: true, website: true, linkedin: true, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: false };
 
 export const SHARE_PRESETS: Record<"minimal" | "recruiter" | "complete", ShareOptions> = {
@@ -42,6 +47,9 @@ export const SHARE_PRESETS: Record<"minimal" | "recruiter" | "complete", ShareOp
   recruiter: { ...DEFAULT_SHARE_OPTIONS },
   complete: { drivingLicense: true, email: true, phone: true, location: true, website: true, linkedin: true, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: true },
 };
+
+/** Default privacy-minimized preset for newly created share links. */
+export const SAFE_DEFAULT_SHARE_OPTIONS: ShareOptions = SHARE_PRESETS.minimal;
 
 const FREE_TEXT_EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
 const FREE_TEXT_PHONE_RE = /(?<!\w)(?:\+\d{1,3}[\s().-]?|0\d[\s().-]?)(?:\d[\s().-]?){7,13}\d(?!\w)/;

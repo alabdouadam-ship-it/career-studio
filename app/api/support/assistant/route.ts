@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
-import { checkOrigin } from "@/lib/points/server";
+import { checkOrigin, wallet } from "@/lib/points/server";
 import { applyActiveGeminiKey } from "@/lib/ai/key-failover";
-import { buildSupportKnowledgePrompt, matchSupportFaq } from "@/lib/support-faq";
+import { buildSupportKnowledgePrompt, matchSupportFaq, type SupportLivePricing } from "@/lib/support-faq";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "private, no-store" };
@@ -139,6 +139,19 @@ export async function POST(request: Request) {
     }
 
     const match = matchSupportFaq(message, locale);
+    let livePricing: SupportLivePricing | undefined;
+    try {
+      const w = await wallet(data.user.id);
+      if (w && typeof w === "object" && w.prices && typeof w.prices === "object") {
+        const remainingSeconds = Number(w.voiceFree?.remainingSeconds ?? 0);
+        livePricing = {
+          prices: w.prices,
+          freeVoiceMinutes: remainingSeconds > 0 ? Math.ceil(remainingSeconds / 60) : 0,
+        };
+      }
+    } catch {
+      // Points lookup is optional for support; never fail the assistant if unavailable.
+    }
     const keyConfig = await applyActiveGeminiKey<{
       provider: string;
       apiKey: string;
@@ -147,7 +160,7 @@ export async function POST(request: Request) {
     const model = process.env.AI_FAST_MODEL?.trim() || "gemini-3.1-flash-lite";
 
     if (keyConfig.apiKey) {
-      const systemPrompt = buildSupportKnowledgePrompt(locale, match.related);
+      const systemPrompt = buildSupportKnowledgePrompt(locale, match.related, livePricing);
       try {
         let aiRes = await callGeminiSupport(keyConfig.apiKey, model, systemPrompt, history, message);
         if (!aiRes.ok && keyConfig.fallbackApiKey && [401, 403, 429, 503].includes(aiRes.status)) {

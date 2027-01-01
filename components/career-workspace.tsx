@@ -5969,6 +5969,14 @@ function CreateDocumentsView({
                 onResolve={(point) => {
                   if (letterConfirmations.includes(point)) onResolveLetterConfirmation(point);
                 }}
+                jumpLabel={locale === "fr" ? "Aller au texte de la lettre" : "Jump to letter text"}
+                onJumpToEditor={generated ? () => {
+                  const editor = document.querySelector<HTMLTextAreaElement>('[data-letter-editor="true"]');
+                  if (editor) {
+                    editor.scrollIntoView({ behavior: "smooth", block: "start" });
+                    editor.focus({ preventScroll: true });
+                  }
+                } : undefined}
               />
               {generated ? (
                 <div className="letter-editor">
@@ -6810,17 +6818,27 @@ function JobMatchReport({
             <div className="match-mandatory-group">
               <strong>
                 {locale === "fr"
-                  ? `⚠️ ${requiredChecks.length} condition${requiredChecks.length > 1 ? "s" : ""} obligatoire${requiredChecks.length > 1 ? "s" : ""} non documentée${requiredChecks.length > 1 ? "s" : ""} (à confirmer avant de postuler) :`
-                  : `⚠️ ${requiredChecks.length} undocumented mandatory requirement${requiredChecks.length > 1 ? "s" : ""} (confirm before applying):`}
+                  ? `⚠️ ${requiredChecks.length} condition${requiredChecks.length > 1 ? "s" : ""} obligatoire${requiredChecks.length > 1 ? "s" : ""} non documentée${requiredChecks.length > 1 ? "s" : ""} dans votre profil :`
+                  : `⚠️ ${requiredChecks.length} mandatory requirement${requiredChecks.length > 1 ? "s" : ""} not documented in your profile:`}
               </strong>
               <ul>
                 {requiredChecks.slice(0, 4).map((item, idx) => (
                   <li key={"req-chk-" + idx}>
                     <strong>{item.point}</strong>
-                    {item.sourceQuote ? <> — <em>« {item.sourceQuote} »</em></> : null}
+                    {item.sourceQuote ? (
+                      <span className="match-offer-deadline">
+                        {" "}— {locale === "fr" ? "Exigence de l’offre : " : "Offer requirement: "}
+                        <em>« {item.sourceQuote} »</em>
+                      </span>
+                    ) : null}
                   </li>
                 ))}
               </ul>
+              <p className="match-app-reminder">
+                {locale === "fr"
+                  ? "Rappel Career Studio : vérifiez que vous remplissez l’échéance indiquée dans l’offre avant d’envoyer votre candidature."
+                  : "Career Studio reminder: verify you meet the deadline stated in the offer before applying."}
+              </p>
             </div>
           )}
           {preferredChecks.length > 0 && (

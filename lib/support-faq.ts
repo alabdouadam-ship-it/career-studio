@@ -1,5 +1,11 @@
 import { DOCUMENT_LANGUAGES, DOCUMENT_LANGUAGE_NAMES } from "./career/applications.ts";
 import { EDGE_STORE_URL, extensionInstallGuide, extensionKnowledgeLine } from "./extensions.ts";
+import type { PointAction } from "./points/catalog.ts";
+
+export type SupportLivePricing = {
+  prices: Partial<Record<PointAction, number>>;
+  freeVoiceMinutes?: number;
+};
 
 export type SupportFaqCategory =
   | "all"
@@ -527,9 +533,30 @@ export function matchSupportFaq(
   };
 }
 
+export function formatLivePricingContext(livePricing?: SupportLivePricing): string {
+  if (!livePricing?.prices) return "";
+  const p = livePricing.prices;
+  const rows: string[] = [];
+  if (typeof p.analyze_job === "number") rows.push(`analyze a job offer (analyze_job): ${p.analyze_job} points`);
+  if (typeof p.rewrite_cv === "number") rows.push(`generate/tailor a CV (rewrite_cv): ${p.rewrite_cv} points`);
+  if (typeof p.generate_letter === "number") rows.push(`generate a cover letter (generate_letter): ${p.generate_letter} points`);
+  if (typeof p.prepare_interview === "number") rows.push(`interview preparation (prepare_interview): ${p.prepare_interview} points`);
+  if (typeof p.extract_profile === "number") rows.push(`extract profile from CV (extract_profile): ${p.extract_profile} points`);
+  if (typeof p.structure_experience === "number") rows.push(`structure experience from text/voice (structure_experience): ${p.structure_experience} points`);
+  if (typeof p.review_experience === "number") rows.push(`review an experience with AI (review_experience): ${p.review_experience} points`);
+  if (typeof p.transcribe === "number") rows.push(`audio transcription after free minutes (transcribe): ${p.transcribe} points`);
+  if (!rows.length) return "";
+  const voiceNote =
+    typeof livePricing.freeVoiceMinutes === "number" && livePricing.freeVoiceMinutes > 0
+      ? ` Free voice minutes currently available: ${livePricing.freeVoiceMinutes} min.`
+      : "";
+  return `- Current verified point costs for this account: ${rows.join("; ")}.${voiceNote} Always note that exact costs can vary by account or active promotion and are always displayed before confirmation.`;
+}
+
 export function buildSupportKnowledgePrompt(
   locale: "fr" | "en",
   related: SupportFaqItem[],
+  livePricing?: SupportLivePricing,
 ): string {
   const faqSnippets = (related.length ? related : SUPPORT_FAQ_ITEMS.slice(0, 6))
     .map((item) => `- Q: ${item.q[locale]}\n  A: ${item.a[locale]}`)
@@ -537,6 +564,7 @@ export function buildSupportKnowledgePrompt(
   const supportedDocumentLanguages = DOCUMENT_LANGUAGES.map(
     (code) => DOCUMENT_LANGUAGE_NAMES[code],
   ).join(", ");
+  const livePricingLine = formatLivePricingContext(livePricing);
 
   return [
     "You are the friendly, concise Career Studio Help Center assistant.",
@@ -548,6 +576,7 @@ export function buildSupportKnowledgePrompt(
     "- Always free (even with 0 points): career profile editing, manual CV/letter editing, unlimited ATS PDF/Word exports, application tracking, public showcase sharing.",
     "- Welcome points: granted on sign-up, valid 90 days, plus 30 free voice recording minutes.",
     "- Purchased point packs: one-time secure payment via Stripe (no subscription), valid 365 days by default (or custom promo validity shown on the pack card), plus +1 free voice minute per 10 purchased points.",
+    ...(livePricingLine ? [livePricingLine] : []),
     `- Supported CV & cover letter generation languages: ${supportedDocumentLanguages} only. Do NOT claim that AI CV or cover letter generation supports Arabic or other unlisted languages. Voice input and this help chat can handle other languages (including Arabic), but generated CV and letter documents currently output only in ${supportedDocumentLanguages}.`,
     "- AI truthfulness & human review: Career Studio instructs the AI to rely only on supplied profile facts and to flag missing details as confirmation questions, but AI can still make mistakes or misread nuance. Never guarantee that AI output is error-free or safe to send without reading it; always advise reviewing names, dates, numbers, qualifications, and achievements before sending.",
     extensionKnowledgeLine(),

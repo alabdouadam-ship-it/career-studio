@@ -63,7 +63,10 @@ export function SupportHelpCenter({
   const [messages, setMessages] = useState<ChatMessage[]>([greetingMessage]);
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null);
+  const latestAssistantRef = useRef<HTMLDivElement | null>(null);
+  const latestMessageRef = useRef<HTMLDivElement | null>(null);
+  const userScrolledUpRef = useRef(false);
   const faqRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
@@ -107,8 +110,17 @@ export function SupportHelpCenter({
   }, [chatOpen]);
 
   useEffect(() => {
-    if (chatOpen && messages.length > 1) {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (!chatOpen || messages.length <= 1 || userScrolledUpRef.current) return;
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const last = messages[messages.length - 1];
+    if (last?.role === "assistant" && latestAssistantRef.current) {
+      // Align the top of the latest assistant reply cleanly below the chat header.
+      const targetTop = Math.max(0, latestAssistantRef.current.offsetTop - 8);
+      container.scrollTo({ top: targetTop, behavior: "smooth" });
+    } else if (latestMessageRef.current) {
+      const targetTop = Math.max(0, latestMessageRef.current.offsetTop - 8);
+      container.scrollTo({ top: targetTop, behavior: "smooth" });
     }
   }, [messages, chatBusy, chatOpen]);
 
@@ -141,6 +153,7 @@ export function SupportHelpCenter({
       .slice(-6)
       .map((m) => ({ role: m.role, text: m.text }));
 
+    userScrolledUpRef.current = false;
     setMessages((prev) => [...prev, userMsg]);
     if (!rawQuestion) setChatInput("");
     setChatBusy(true);
@@ -418,15 +431,29 @@ export function SupportHelpCenter({
             </div>
           </header>
 
-          <div className="help-chat-messages" role="log" aria-live="polite">
-            {displayedMessages.map((msg) => {
+          <div
+            ref={messagesContainerRef}
+            className="help-chat-messages"
+            role="log"
+            aria-live="polite"
+            onScroll={() => {
+              const container = messagesContainerRef.current;
+              if (!container) return;
+              userScrolledUpRef.current =
+                container.scrollHeight - container.scrollTop - container.clientHeight > 48;
+            }}
+          >
+            {displayedMessages.map((msg, msgIndex) => {
               const relatedItems = (msg.relatedFaqIds ?? [])
                 .map((id) => SUPPORT_FAQ_ITEMS.find((i) => i.id === id))
                 .filter((i): i is SupportFaqItem => Boolean(i));
+              const isLast = msgIndex === displayedMessages.length - 1;
+              const isLatestAssistant = isLast && msg.role === "assistant";
 
               return (
                 <div
                   key={msg.id}
+                  ref={isLatestAssistant ? latestAssistantRef : isLast ? latestMessageRef : undefined}
                   className={`help-bubble ${msg.role === "user" ? "help-bubble-user" : "help-bubble-bot"}`}
                 >
                   {msg.text.split(/\n+/).filter(Boolean).map((para, idx) => (
@@ -460,20 +487,38 @@ export function SupportHelpCenter({
               </div>
             )}
 
-            <div className="help-starter-chips">
-              {SUPPORT_QUICK_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt.en}
-                  type="button"
-                  className="help-starter-chip"
-                  disabled={chatBusy}
-                  onClick={() => void sendChat(prompt[lang])}
-                >
-                  {prompt[lang]}
-                </button>
-              ))}
-            </div>
-            <div ref={messagesEndRef} />
+            {displayedMessages.length <= 1 ? (
+              <div className="help-starter-chips">
+                {SUPPORT_QUICK_PROMPTS.map((prompt) => (
+                  <button
+                    key={prompt.en}
+                    type="button"
+                    className="help-starter-chip"
+                    disabled={chatBusy}
+                    onClick={() => void sendChat(prompt[lang])}
+                  >
+                    {prompt[lang]}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <details className="help-starter-details">
+                <summary>{t("Questions suggérées", "Suggested questions")}</summary>
+                <div className="help-starter-chips">
+                  {SUPPORT_QUICK_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt.en}
+                      type="button"
+                      className="help-starter-chip"
+                      disabled={chatBusy}
+                      onClick={() => void sendChat(prompt[lang])}
+                    >
+                      {prompt[lang]}
+                    </button>
+                  ))}
+                </div>
+              </details>
+            )}
           </div>
 
           <form

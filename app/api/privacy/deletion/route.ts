@@ -1,7 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
-import { checkOrigin } from "@/lib/points/server";
+import { checkOrigin, pointsDb } from "@/lib/points/server";
 import { notifyAdminEmail } from "@/lib/email";
-import { deliverDeletionAdminAlert } from "@/lib/privacy/deletion-alert";
+import { createSupabaseDeletionAlertStore, deliverDeletionAdminAlert } from "@/lib/privacy/deletion-alert";
 import { z } from "zod";
 const headers = { "Cache-Control": "private, no-store" };
 export async function GET() {
@@ -22,6 +22,8 @@ export async function POST(request: Request) {
   const mode = process.env.ACCOUNT_PURGE_ENABLED === "true" ? data?.mode : "simulation";
   let notification: { delivered: boolean } | undefined;
   if (!error) {
+    let store;
+    try { store = createSupabaseDeletionAlertStore(pointsDb()); } catch { store = undefined; }
     const alert = await deliverDeletionAdminAlert({
       action: parsed.data.action,
       userId: userRes.data.user.id,
@@ -29,6 +31,7 @@ export async function POST(request: Request) {
       mode: mode ?? "simulation",
       scheduledFor: typeof data?.scheduled_for === "string" ? data.scheduled_for : null,
       send: notifyAdminEmail,
+      store,
     });
     notification = { delivered: alert.delivered };
   }

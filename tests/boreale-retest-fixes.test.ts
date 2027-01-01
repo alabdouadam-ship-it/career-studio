@@ -96,8 +96,8 @@ test("P1-01, P1-04, P2-01: AI prompts enforce evidence/frequency/reach guardrail
   assert.match(letter, /Vary the opening angle/i);
 
   const voice = buildPrompt({ task: "structure_experience", context: "{}" }).system;
-  assert.match(voice, /Distinguish 'worked in 2022'/i);
-  assert.match(voice, /Never treat an unknown end date as ongoing/i);
+  assert.match(voice, /A known working year alone NEVER establishes a start date or an end date/i);
+  assert.match(voice, /Never treat an empty or unknown end date as ongoing/i);
   assert.match(voice, /redundant Arabic synonym doublets/i);
 
   const supportPrompt = buildSupportKnowledgePrompt("fr", []);
