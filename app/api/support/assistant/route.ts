@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkOrigin, wallet } from "@/lib/points/server";
 import { applyActiveGeminiKey } from "@/lib/ai/key-failover";
-import { buildSupportKnowledgePrompt, formatDirectPricingReply, matchSupportFaq, type SupportLivePricing } from "@/lib/support-faq";
+import { buildSupportKnowledgePrompt, formatDirectPricingReply, isPurePricingQuestion, matchSupportFaq, type SupportLivePricing } from "@/lib/support-faq";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "private, no-store" };
@@ -161,6 +161,22 @@ export async function POST(request: Request) {
     } catch {
       // Points lookup is optional for support; never fail the assistant if unavailable.
     }
+    if (isPurePricingQuestion(message) && livePricing) {
+      const directReply = formatDirectPricingReply(message, locale, livePricing);
+      if (directReply) {
+        return Response.json(
+          {
+            ok: true,
+            reply: directReply,
+            relatedFaqIds: ["welcome-points", "packs-stripe"],
+            suggestTicket: false,
+            source: "pricing" as const,
+          },
+          { headers },
+        );
+      }
+    }
+
     const keyConfig = await applyActiveGeminiKey<{
       provider: string;
       apiKey: string;

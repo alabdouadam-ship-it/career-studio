@@ -553,14 +553,26 @@ export function formatLivePricingContext(livePricing?: SupportLivePricing): stri
   return `- Current verified point costs for this account: ${rows.join("; ")}.${voiceNote} Always note that exact costs can vary by account or active promotion and are always displayed before confirmation.`;
 }
 
+const PURE_PRICING_ASK_RE = /(?:نقط|تكلف|كلف|سعر|أسعار|point|pts|cost|price|combien|co[ûu]te|tarif)/i;
+const NON_PRICING_TOPIC_RE =
+  /(?:تضمن|اختلاق|أرقام|شهادات|دقة|مراجعة|محتوى|لغة|لغات|عربي|عربية|فرنسي|إنجليزي|امتداد|إضافة|extension|chrome|edge|firefox|rgpd|gdpr|supprim|delete|rembours|refund|double|erreur|bug|hallucination|truthful|language|languages|arabic|privacy|vitrine|showcase|calendrier|calendar|stripe|pack|validit)/i;
+
+/**
+ * Returns true when the user is asking ONLY about point costs/pricing (e.g.
+ * "كم نقطة يكلف تحليل عرض واحد؟") without mixing unrelated topics.
+ */
+export function isPurePricingQuestion(message: string): boolean {
+  const trimmed = message.trim();
+  return PURE_PRICING_ASK_RE.test(trimmed) && !NON_PRICING_TOPIC_RE.test(trimmed);
+}
+
 export function formatDirectPricingReply(
   message: string,
   locale: "fr" | "en",
   livePricing?: SupportLivePricing,
 ): string | null {
   if (!livePricing?.prices) return null;
-  const asksPricing = /(?:نقط|تكلف|كلف|سعر|point|pts|cost|price|combien|co[ûu]te|tarif)/i.test(message);
-  if (!asksPricing) return null;
+  if (!PURE_PRICING_ASK_RE.test(message)) return null;
   const p = livePricing.prices;
   const hasAnalyze = typeof p.analyze_job === "number";
   const hasCv = typeof p.rewrite_cv === "number";
@@ -573,29 +585,29 @@ export function formatDirectPricingReply(
     if (asksBundle && hasAnalyze && hasCv && hasLetter) {
       const docs = p.rewrite_cv! + p.generate_letter!;
       const total = p.analyze_job! + docs;
-      return `تحليل العرض يكلف ${p.analyze_job} نقاط، وتوليد السيرة (${p.rewrite_cv}) والخطاب (${p.generate_letter}) يكلفان ${docs} نقطة معًا. الإجمالي ${total} نقطة وفق السعر المعروض لحسابك.`;
+      return `تحليل العرض ${p.analyze_job} نقاط، والسيرة والخطاب معًا ${docs}. الإجمالي ${total} نقطة حسب سعر حسابك الحالي.`;
     }
     if (hasAnalyze) {
-      return `تحليل عرض واحد يكلف ${p.analyze_job} نقاط وفق السعر المعروض لحسابك (يظهر السعر دائمًا قبل التأكيد).`;
+      return `تحليل عرض واحد يكلف ${p.analyze_job} نقاط حسب سعر حسابك الحالي.`;
     }
   }
   if (locale === "fr") {
     if (asksBundle && hasAnalyze && hasCv && hasLetter) {
       const docs = p.rewrite_cv! + p.generate_letter!;
       const total = p.analyze_job! + docs;
-      return `L’analyse d’une offre coûte ${p.analyze_job} points, et le CV (${p.rewrite_cv}) + la lettre (${p.generate_letter}) coûtent ${docs} points ensemble, soit ${total} points au total selon le tarif de votre compte.`;
+      return `L’analyse d’une offre coûte ${p.analyze_job} points, et le CV + la lettre ensemble ${docs} points. Total : ${total} points selon le tarif actuel de votre compte.`;
     }
     if (hasAnalyze) {
-      return `L’analyse d’une offre coûte ${p.analyze_job} points selon le tarif de votre compte (toujours affiché avant confirmation).`;
+      return `L’analyse d’une offre coûte ${p.analyze_job} points selon le tarif actuel de votre compte.`;
     }
   }
   if (asksBundle && hasAnalyze && hasCv && hasLetter) {
     const docs = p.rewrite_cv! + p.generate_letter!;
     const total = p.analyze_job! + docs;
-    return `Analyzing an offer costs ${p.analyze_job} points, and generating the CV (${p.rewrite_cv}) + cover letter (${p.generate_letter}) costs ${docs} points together (${total} points total for your account).`;
+    return `Analyzing an offer costs ${p.analyze_job} points, and CV + cover letter together cost ${docs} points (${total} points total at your current account rate).`;
   }
   return hasAnalyze
-    ? `Analyzing one job offer costs ${p.analyze_job} points for your account (always shown before confirmation).`
+    ? `Analyzing one job offer costs ${p.analyze_job} points at your current account rate.`
     : null;
 }
 
@@ -615,7 +627,7 @@ export function buildSupportKnowledgePrompt(
   return [
     "You are the friendly, concise Career Studio Help Center assistant.",
     "Reply in the exact same language the user writes in (French, English, Arabic, etc.). When replying in Arabic, use natural terminology ('خطاب التقديم' rather than 'خطاب التغطية'), proper masculine agreement ('المحتوى الذي ينتجه الذكاء الاصطناعي', never 'تنتجه الذكاء الاصطناعي'), and separate advice into crisp paragraphs.",
-    "Answer ONLY what the user actually asked concisely. When the user asks solely about point costs or pricing, give the direct per-action cost and total for their account without appending unrelated paragraphs about supported document languages.",
+    "Answer ONLY what the user actually asked concisely. When the user asks solely about point costs or pricing, give the direct per-action cost and total for their account in 1–2 short sentences with NO unrelated paragraphs about supported document languages or generic AI-review disclaimers.",
     "Answer ONLY using verified Career Studio facts below. Never invent prices, discounts, features, UI buttons, screen steps, or promises.",
     "If you cannot confirm a specific button label, setting, or workflow from the facts below, say clearly that you cannot confirm it rather than guessing.",
     "If the user points out a mistake in an earlier answer, acknowledge the specific inaccurate point directly before giving the corrected fact.",
@@ -625,7 +637,7 @@ export function buildSupportKnowledgePrompt(
     "- Purchased point packs: one-time secure payment via Stripe (no subscription), valid 365 days by default (or custom promo validity shown on the pack card), plus +1 free voice minute per 10 purchased points.",
     ...(livePricingLine ? [livePricingLine] : []),
     `- Supported CV & cover letter generation languages: ${supportedDocumentLanguages} only. Do NOT claim that AI CV or cover letter generation supports Arabic or other unlisted languages. Voice input and this help chat can handle other languages (including Arabic), but generated CV and letter documents currently output only in ${supportedDocumentLanguages}.`,
-    "- AI truthfulness & human review: Career Studio instructs the AI to rely only on supplied profile facts and to flag missing details as confirmation questions, but AI can still make mistakes or misread nuance. Never guarantee that AI output is error-free or safe to send without reading it; always advise reviewing names, dates, numbers, qualifications, and achievements before sending.",
+    "- AI truthfulness & human review (include when the user asks about AI accuracy, truthfulness, or document reliability): Career Studio instructs the AI to rely only on supplied profile facts and to flag missing details as confirmation questions, but AI can still make mistakes or misread nuance. Never guarantee that AI output is error-free or safe to send without reading it; always advise reviewing names, dates, numbers, qualifications, and achievements before sending.",
     extensionKnowledgeLine(),
     "- Privacy & GDPR: private by default; self-service JSON export and account deletion at /privacy/rights; Google OAuth sign-in.",
     "- Purchase receipts are emailed automatically from noreply@careerstudio.botsify.app.",

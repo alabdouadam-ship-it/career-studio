@@ -17,6 +17,7 @@ export async function sendEmail(args: {
   text: string;
   html?: string;
   replyTo?: string;
+  idempotencyKey?: string;
 }): Promise<EmailResult> {
   const apiKey = await getRuntimeSecret("RESEND_API_KEY");
   if (!apiKey) return { ok: false, reason: "resend_not_configured" };
@@ -35,12 +36,16 @@ export async function sendEmail(args: {
   if (args.replyTo?.trim()) payload.reply_to = args.replyTo.trim();
 
   try {
+    const reqHeaders: Record<string, string> = {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+    };
+    if (args.idempotencyKey?.trim()) {
+      reqHeaders["Idempotency-Key"] = args.idempotencyKey.trim().slice(0, 256);
+    }
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
+      headers: reqHeaders,
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(8000),
       cache: "no-store",
@@ -60,6 +65,7 @@ export async function notifyAdminEmail(args: {
   body: string;
   ctaPath?: string;
   ctaLabel?: string;
+  idempotencyKey?: string;
 }): Promise<EmailResult> {
   const adminEmail = process.env.ADMIN_ALERT_EMAIL?.trim() || "";
   if (!adminEmail) return { ok: false, reason: "admin_email_not_configured" };
@@ -76,5 +82,6 @@ export async function notifyAdminEmail(args: {
     subject: args.subject,
     text: ctaUrl ? `${args.body}\n\n${ctaUrl}` : args.body,
     html,
+    idempotencyKey: args.idempotencyKey,
   });
 }

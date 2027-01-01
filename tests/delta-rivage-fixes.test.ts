@@ -170,9 +170,9 @@ function createMemoryAlertStore(activeState: Map<string, { revision: number; can
     },
     async isRequestStillCurrent(entry) {
       const state = activeState.get(entry.userId);
-      if (!state || state.revision !== entry.revision) return false;
-      if (entry.action === "request" && state.cancelled) return false;
-      return true;
+      if (!state || state.revision !== entry.revision) return "stale";
+      if (entry.action === "request" && state.cancelled) return "stale";
+      return "current";
     },
   };
   return { store, rows };

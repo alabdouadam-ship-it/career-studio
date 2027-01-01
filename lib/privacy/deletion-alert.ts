@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { redactForLog, safeLogError } from "../safe-log.ts";
 
 export type DeletionNotifyPayload = {
@@ -5,6 +6,7 @@ export type DeletionNotifyPayload = {
   body: string;
   ctaPath: string;
   ctaLabel: string;
+  idempotencyKey: string;
 };
 
 export type DeletionNotifySender = (
@@ -17,7 +19,14 @@ export type DeletionNotifyResult = {
   reason?: string;
 };
 
-export type DeletionAlertStatus = "pending" | "delivered" | "failed" | "superseded";
+export type DeletionAlertStatus =
+  | "pending"
+  | "processing"
+  | "delivered"
+  | "failed"
+  | "superseded";
+
+export type RequestCurrentness = "current" | "stale" | "unavailable";
 
 export type DeletionAlertRecord = {
   userId: string;
@@ -28,6 +37,9 @@ export type DeletionAlertRecord = {
   status: DeletionAlertStatus;
   attempts: number;
   lastError?: string | null;
+  leaseOwner?: string | null;
+  leaseToken?: string | null;
+  leaseExpiresAt?: string | null;
 };
 
 export type DeletionAlertStore = {
@@ -43,26 +55,42 @@ export type DeletionAlertStore = {
     revision: number;
     action: "request" | "cancel";
     attempts: number;
-  }) => Promise<void>;
+    leaseToken?: string;
+  }) => Promise<boolean | void>;
   markFailed: (entry: {
     userId: string;
     revision: number;
     action: "request" | "cancel";
     attempts: number;
     reason: string;
-  }) => Promise<void>;
+    leaseToken?: string;
+  }) => Promise<boolean | void>;
   markSuperseded: (entry: {
     userId: string;
     revision: number;
     action: "request" | "cancel";
-  }) => Promise<void>;
+    leaseToken?: string;
+  }) => Promise<boolean | void>;
   listPendingOrFailed: (limit: number) => Promise<DeletionAlertRecord[]>;
-  isRequestStillCurrent: (entry: Pick<DeletionAlertRecord, "userId" | "revision" | "action">) => Promise<boolean>;
   /**
-   * Optional atomic claim guard preventing two concurrent retry workers from
-   * dispatching duplicate emails for the same outbox row.
+   * 3-state check:
+   * - "current": request still matches (userId, revision, action).
+   * - "stale": proven cancelled or superseded by a newer revision.
+   * - "unavailable": transient read/DB error — MUST NOT supersede the alert.
    */
-  claimForRetry?: (entry: Pick<DeletionAlertRecord, "userId" | "revision" | "action">) => Promise<boolean>;
+  isRequestStillCurrent: (
+    entry: Pick<DeletionAlertRecord, "userId" | "revision" | "action">,
+  ) => Promise<RequestCurrentness>;
+  /**
+   * Atomic lease claim transitioning eligible rows to 'processing' with a unique
+   * fencing token and expiry so concurrent workers cannot double-send.
+   */
+  claimForRetry?: (
+    entry: Pick<DeletionAlertRecord, "userId" | "revision" | "action">,
+    owner: string,
+    leaseToken: string,
+    leaseSeconds?: number,
+  ) => Promise<boolean>;
 };
 
 const NON_TRANSIENT_REASONS = new Set([
@@ -97,12 +125,13 @@ function buildDeletionNotifyPayload(args: {
       .join("\n"),
     ctaPath: "/admin/purge",
     ctaLabel: "Ouvrir Rétention & Purge",
+    idempotencyKey: `deletion-alert:${args.userId}:${args.revision}:${args.action}`,
   };
 }
 
 /**
  * Bounded, retryable admin alert for GDPR deletion request/cancellation.
- * Persists pending/delivered/failed status in `DeletionAlertStore` when provided.
+ * Persists pending/processing/delivered/failed status in `DeletionAlertStore` when provided.
  * Never throws and never alters the committed user request if mail fails;
  * database `account_deletion_requests` remains the primary source of truth.
  */
@@ -115,11 +144,15 @@ export async function deliverDeletionAdminAlert(args: {
   send: DeletionNotifySender;
   store?: DeletionAlertStore;
   logger?: (tag: string, fields: Record<string, unknown>) => void;
+  /** When invoked by retryPendingDeletionAlerts after claiming a lease. */
+  leaseToken?: string;
+  skipRecordPending?: boolean;
 }): Promise<DeletionNotifyResult> {
   const log = args.logger ?? safeLogError;
   const payload = buildDeletionNotifyPayload(args);
+  let activeLeaseToken = args.leaseToken;
 
-  if (args.store) {
+  if (args.store && !args.skipRecordPending) {
     try {
       await args.store.recordPending({
         userId: args.userId,
@@ -137,6 +170,20 @@ export async function deliverDeletionAdminAlert(args: {
         userRef: args.userId.slice(0, 8),
       });
     }
+    if (!activeLeaseToken && args.store.claimForRetry) {
+      const candidateToken = randomUUID();
+      try {
+        const claimed = await args.store.claimForRetry(
+          { userId: args.userId, revision: args.revision, action: args.action },
+          "direct-request",
+          candidateToken,
+          120,
+        );
+        if (claimed) activeLeaseToken = candidateToken;
+      } catch {
+        // Proceed best-effort if lease RPC is unavailable before migration.
+      }
+    }
   }
 
   let attempts = 0;
@@ -153,13 +200,13 @@ export async function deliverDeletionAdminAlert(args: {
               revision: args.revision,
               action: args.action,
               attempts,
+              leaseToken: activeLeaseToken,
             })
             .catch(() => {});
         }
         return { delivered: true, attempts };
       }
       lastReason = res.reason || "send_failed";
-      // Non-transient configuration errors do not benefit from immediate retry.
       if (NON_TRANSIENT_REASONS.has(lastReason)) {
         break;
       }
@@ -177,6 +224,7 @@ export async function deliverDeletionAdminAlert(args: {
         action: args.action,
         attempts,
         reason: safeReason,
+        leaseToken: activeLeaseToken,
       })
       .catch(() => {});
   }
@@ -194,30 +242,54 @@ export async function deliverDeletionAdminAlert(args: {
 }
 
 /**
- * Retries pending or failed deletion admin alerts from the durable outbox.
- * Supersedes stale alerts (for example a deletion "request" that was subsequently
- * cancelled or replaced by a newer revision) so cancelled requests are never processed
- * as active deletion alerts, and prevents duplicate sends for delivered/superseded rows.
+ * Retries pending, failed, or lease-expired deletion admin alerts from the durable outbox.
+ * - Uses an atomic lease (`claimForRetry`) with fencing token so concurrent workers never double-send.
+ * - Distinguishes "current", "stale", and "unavailable" when checking `account_deletion_requests`:
+ *   transient read errors NEVER supersede valid alerts.
  */
 export async function retryPendingDeletionAlerts(args: {
   store: DeletionAlertStore;
   send: DeletionNotifySender;
   logger?: (tag: string, fields: Record<string, unknown>) => void;
   limit?: number;
-}): Promise<{ checked: number; delivered: number; failed: number; superseded: number }> {
+  workerOwner?: string;
+  leaseSeconds?: number;
+}): Promise<{
+  checked: number;
+  delivered: number;
+  failed: number;
+  superseded: number;
+  unavailable: number;
+}> {
+  const log = args.logger ?? safeLogError;
+  const owner = args.workerOwner ?? `retry-${randomUUID().slice(0, 8)}`;
   const rows = await args.store.listPendingOrFailed(args.limit ?? 25);
   let delivered = 0;
   let failed = 0;
   let superseded = 0;
+  let unavailable = 0;
 
   for (const row of rows) {
     if (row.status === "delivered" || row.status === "superseded") continue;
-    const stillCurrent = await args.store.isRequestStillCurrent({
+
+    const currentness = await args.store.isRequestStillCurrent({
       userId: row.userId,
       revision: row.revision,
       action: row.action,
     });
-    if (!stillCurrent) {
+
+    if (currentness === "unavailable") {
+      unavailable += 1;
+      log("PRIVACY_DELETION_ALERT_CHECK", {
+        action: row.action,
+        revision: row.revision,
+        status: "unavailable",
+        userRef: row.userId.slice(0, 8),
+      });
+      continue;
+    }
+
+    if (currentness === "stale") {
       await args.store.markSuperseded({
         userId: row.userId,
         revision: row.revision,
@@ -227,12 +299,15 @@ export async function retryPendingDeletionAlerts(args: {
       continue;
     }
 
+    let leaseToken: string | undefined;
     if (args.store.claimForRetry) {
-      const claimed = await args.store.claimForRetry({
-        userId: row.userId,
-        revision: row.revision,
-        action: row.action,
-      });
+      leaseToken = randomUUID();
+      const claimed = await args.store.claimForRetry(
+        { userId: row.userId, revision: row.revision, action: row.action },
+        owner,
+        leaseToken,
+        args.leaseSeconds ?? 120,
+      );
       if (!claimed) continue;
     }
 
@@ -244,27 +319,48 @@ export async function retryPendingDeletionAlerts(args: {
       scheduledFor: row.scheduledFor ?? null,
       send: args.send,
       store: args.store,
-      logger: args.logger,
+      logger: log,
+      leaseToken,
+      skipRecordPending: true,
     });
     if (res.delivered) delivered += 1;
     else failed += 1;
   }
 
-  return { checked: rows.length, delivered, failed, superseded };
+  return { checked: rows.length, delivered, failed, superseded, unavailable };
 }
 
 type SupabaseLikeClient = {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   from: (table: string) => any;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  rpc?: (fn: string, params?: Record<string, unknown>) => any;
 };
 
 /**
  * Supabase service-role backed durable store for `public.deletion_admin_alerts`.
- * Degrades cleanly if the outbox migration has not been applied yet.
+ * Uses atomic lease RPCs (`upsert_deletion_admin_alert_pending`,
+ * `claim_deletion_admin_alert`, `finish_deletion_admin_alert`) and degrades
+ * cleanly if migrations have not been applied yet.
  */
 export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): DeletionAlertStore {
   return {
     async recordPending(entry) {
+      if (typeof db.rpc === "function") {
+        const { error } = await db.rpc("upsert_deletion_admin_alert_pending", {
+          p_user_id: entry.userId,
+          p_revision: entry.revision,
+          p_action: entry.action,
+          p_mode: entry.mode,
+          p_scheduled_for: entry.scheduledFor ?? null,
+        });
+        if (!error) return;
+        if (error.code === "42P01") return;
+        if (error.code !== "42883" && error.code !== "PGRST202") {
+          throw new Error(error.message || "alert_upsert_failed");
+        }
+      }
+      // Fallback when lease RPC is not yet deployed.
       const now = new Date().toISOString();
       if (entry.action === "cancel") {
         await db
@@ -272,7 +368,7 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
           .update({ status: "superseded", updated_at: now })
           .eq("user_id", entry.userId)
           .lt("revision", entry.revision)
-          .in("status", ["pending", "failed"]);
+          .in("status", ["pending", "failed", "processing"]);
       }
       const { error } = await db.from("deletion_admin_alerts").upsert(
         {
@@ -289,6 +385,19 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
       if (error && error.code !== "42P01") throw new Error(error.message || "alert_upsert_failed");
     },
     async markDelivered(entry) {
+      if (entry.leaseToken && typeof db.rpc === "function") {
+        const { data, error } = await db.rpc("finish_deletion_admin_alert", {
+          p_user_id: entry.userId,
+          p_revision: entry.revision,
+          p_action: entry.action,
+          p_token: entry.leaseToken,
+          p_status: "delivered",
+          p_attempts: entry.attempts,
+          p_last_error: null,
+        });
+        if (!error) return Boolean(data);
+        if (error.code !== "42883" && error.code !== "PGRST202") return false;
+      }
       const now = new Date().toISOString();
       await db
         .from("deletion_admin_alerts")
@@ -302,35 +411,60 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
         .eq("user_id", entry.userId)
         .eq("revision", entry.revision)
         .eq("action", entry.action);
+      return true;
     },
     async markFailed(entry) {
+      const safeReason = redactForLog(entry.reason, 120);
+      if (entry.leaseToken && typeof db.rpc === "function") {
+        const { data, error } = await db.rpc("finish_deletion_admin_alert", {
+          p_user_id: entry.userId,
+          p_revision: entry.revision,
+          p_action: entry.action,
+          p_token: entry.leaseToken,
+          p_status: "failed",
+          p_attempts: entry.attempts,
+          p_last_error: safeReason,
+        });
+        if (!error) return Boolean(data);
+        if (error.code !== "42883" && error.code !== "PGRST202") return false;
+      }
       const now = new Date().toISOString();
       await db
         .from("deletion_admin_alerts")
         .update({
           status: "failed",
           attempts: entry.attempts,
-          last_error: redactForLog(entry.reason, 120),
+          last_error: safeReason,
           updated_at: now,
         })
         .eq("user_id", entry.userId)
         .eq("revision", entry.revision)
         .eq("action", entry.action);
+      return true;
     },
     async markSuperseded(entry) {
       const now = new Date().toISOString();
       await db
         .from("deletion_admin_alerts")
-        .update({ status: "superseded", updated_at: now })
+        .update({
+          status: "superseded",
+          lease_owner: null,
+          lease_token: null,
+          lease_expires_at: null,
+          updated_at: now,
+        })
         .eq("user_id", entry.userId)
         .eq("revision", entry.revision)
-        .eq("action", entry.action);
+        .eq("action", entry.action)
+        .in("status", ["pending", "failed", "processing"]);
+      return true;
     },
     async listPendingOrFailed(limit) {
+      const now = new Date().toISOString();
       const { data, error } = await db
         .from("deletion_admin_alerts")
-        .select("user_id,revision,action,mode,scheduled_for,status,attempts,last_error")
-        .in("status", ["pending", "failed"])
+        .select("user_id,revision,action,mode,scheduled_for,status,attempts,last_error,lease_owner,lease_token,lease_expires_at")
+        .or(`status.in.(pending,failed),and(status.eq.processing,lease_expires_at.lt.${now})`)
         .order("updated_at", { ascending: true })
         .limit(limit);
       if (error || !Array.isArray(data)) return [];
@@ -343,6 +477,9 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
         status: (row.status as DeletionAlertStatus) ?? "pending",
         attempts: Number(row.attempts ?? 0),
         lastError: typeof row.last_error === "string" ? row.last_error : null,
+        leaseOwner: typeof row.lease_owner === "string" ? row.lease_owner : null,
+        leaseToken: typeof row.lease_token === "string" ? row.lease_token : null,
+        leaseExpiresAt: typeof row.lease_expires_at === "string" ? row.lease_expires_at : null,
       }));
     },
     async isRequestStillCurrent(entry) {
@@ -351,24 +488,26 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
         .select("revision,cancelled_at")
         .eq("user_id", entry.userId)
         .maybeSingle();
-      if (error || !data) return false;
+      if (error) return "unavailable";
+      if (!data) return "stale";
       const currentRevision = Number(data.revision ?? 0);
       const isCancelled = Boolean(data.cancelled_at);
-      if (currentRevision !== entry.revision) return false;
-      if (entry.action === "request" && isCancelled) return false;
-      return true;
+      if (currentRevision !== entry.revision) return "stale";
+      if (entry.action === "request" && isCancelled) return "stale";
+      return "current";
     },
-    async claimForRetry(entry) {
-      const now = new Date().toISOString();
-      const { data, error } = await db
-        .from("deletion_admin_alerts")
-        .update({ status: "pending", updated_at: now })
-        .eq("user_id", entry.userId)
-        .eq("revision", entry.revision)
-        .eq("action", entry.action)
-        .in("status", ["pending", "failed"])
-        .select("id");
-      return !error && Array.isArray(data) && data.length > 0;
+    async claimForRetry(entry, owner, leaseToken, leaseSeconds = 120) {
+      if (typeof db.rpc !== "function") return false;
+      const { data, error } = await db.rpc("claim_deletion_admin_alert", {
+        p_user_id: entry.userId,
+        p_revision: entry.revision,
+        p_action: entry.action,
+        p_owner: owner,
+        p_token: leaseToken,
+        p_lease_seconds: leaseSeconds,
+      });
+      if (error) return false;
+      return data === true;
     },
   };
 }

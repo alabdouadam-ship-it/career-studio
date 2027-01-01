@@ -3,7 +3,7 @@ import { CandidateContextHelp } from "./candidate-context-help";
 import { WorkspaceCommandPalette } from "@/components/workspace-command-palette";
 import { loadSecondaryData } from "@/app/actions/workspace-secondary";
 import { DrivingLicenceControl } from "./driving-licence-control";
-import { buildLetterWordBlocks } from "@/lib/word-export";
+import { buildLetterWordBlocks, detectLetterHeaderPresence, type LetterHeaderOptions } from "@/lib/word-export";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
 import { useConfirmAction } from "@/components/confirm-action";
@@ -109,6 +109,7 @@ import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from 
 import { requestAI } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, parseGeneratedLetter, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
 import { normalizeEligibilityConfirmations } from "@/lib/ai/eligibility";
+import { formatFrenchOrdinalDate, preserveSummaryComparators } from "@/lib/ai/content-guard";
 import { extractDocumentText } from "@/lib/document-text";
 import { safeSlice, stripInvisibleControlChars } from "@/lib/text-safe";
 
@@ -1090,7 +1091,8 @@ export default function CareerWorkspace({
   const [historyAnalyzedOnly, setHistoryAnalyzedOnly] = useState(false);
   const [printMode, setPrintMode] = useState<PrintMode>("both");
   const [printMounted, setPrintMounted] = useState(false);
-  const [exportCheck, setExportCheck] = useState<{ mode: PrintMode; format: "pdf" | "word"; checking: boolean; warnings: ExportWarning[]; unsavedLocalExport?: string; onConfirmWord?: () => Promise<void> } | null>(null);
+  const [exportCheck, setExportCheck] = useState<{ mode: PrintMode; format: "pdf" | "word"; checking: boolean; warnings: ExportWarning[]; unsavedLocalExport?: string; missingLetterContact?: Array<"email" | "phone" | "location">; onConfirmWord?: (headerOptions?: LetterHeaderOptions) => Promise<void> } | null>(null);
+  const [letterWordHeaderOpts, setLetterWordHeaderOpts] = useState<LetterHeaderOptions>({ includeEmail: true, includePhone: true, includeLocation: true });
   const exportBusy = useRef(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -2170,6 +2172,7 @@ export default function CareerWorkspace({
           // A new version keeps the experience order the user chose.
           next = {
             ...next,
+            summary: preserveSummaryComparators(next.summary, workspace.experiences),
             confirmations: normalizeEligibilityConfirmations(next.confirmations, application.jobOffer, documentLanguage),
             experienceOrder: cvOrder,
           };
@@ -2199,7 +2202,7 @@ export default function CareerWorkspace({
         if (!parsed) {
           notices.push("letter:AI returned an unusable response. Please try again.");
         } else {
-          const text = parsed.letterText;
+          const text = documentLanguage === "fr" ? formatFrenchOrdinalDate(parsed.letterText) : parsed.letterText;
           const normalizedConfirmations = normalizeEligibilityConfirmations(parsed.confirmations, application.jobOffer, documentLanguage);
           const method = "ai" as const;
           setLetterDraft(text);
@@ -2577,7 +2580,7 @@ export default function CareerWorkspace({
     } finally { exportBusy.current = false; }
   }
 
-  async function requestWordExport(mode: "cv" | "letter", executeDownload: () => Promise<void>) {
+  async function requestWordExport(mode: "cv" | "letter", executeDownload: (headerOptions?: LetterHeaderOptions) => Promise<void>) {
     if (exportBusy.current) return;
     exportBusy.current = true;
     try {
@@ -2605,7 +2608,14 @@ export default function CareerWorkspace({
         experiences: workspace.experiences,
         education: workspace.education,
       });
-      if (!shouldOpenExportDialog({ warningsCount: warnings.length, localSaveFailed: Boolean(localSaveFailed) })) {
+      const missingLetterContact =
+        mode === "letter"
+          ? detectLetterHeaderPresence(freshApp.letterText || letterDraft, workspace.profile).missingContactFields
+          : [];
+      if (missingLetterContact.length > 0) {
+        setLetterWordHeaderOpts({ includeEmail: true, includePhone: true, includeLocation: true });
+      }
+      if (!shouldOpenExportDialog({ warningsCount: warnings.length, localSaveFailed: Boolean(localSaveFailed) }) && missingLetterContact.length === 0) {
         if (refreshed) {
           await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
         }
@@ -2618,9 +2628,10 @@ export default function CareerWorkspace({
         format: "word",
         checking: false,
         warnings,
+        missingLetterContact,
         unsavedLocalExport: localSaveFailed ? t(saveError || "Your application could not be saved. Please try again.") : undefined,
-        onConfirmWord: async () => {
-          await executeDownload();
+        onConfirmWord: async (headerOptions?: LetterHeaderOptions) => {
+          await executeDownload(headerOptions);
           trackProductEvent("document_exported", { format: "word", mode });
         },
       });
@@ -4442,6 +4453,47 @@ export default function CareerWorkspace({
               </div>
             )}
             <DocumentChecklist warnings={exportCheck?.warnings ?? []} onFix={fixExportWarning} />
+            {exportCheck?.format === "word" && exportCheck.missingLetterContact && exportCheck.missingLetterContact.length > 0 && (
+              <fieldset className="export-letter-contact-opts" style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "10px 12px", marginTop: 10 }}>
+                <legend style={{ fontSize: 12.5, fontWeight: 600, padding: "0 4px" }}>
+                  {locale === "fr"
+                    ? "Coordonnées du profil absentes de la lettre (ajoutées à l’en-tête Word) :"
+                    : "Profile contact details missing from the letter (added to Word header):"}
+                </legend>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", fontSize: 13 }}>
+                  {exportCheck.missingLetterContact.includes("email") && (
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={letterWordHeaderOpts.includeEmail !== false}
+                        onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includeEmail: e.target.checked }))}
+                      />
+                      <span>{locale === "fr" ? "E-mail" : "Email"}</span>
+                    </label>
+                  )}
+                  {exportCheck.missingLetterContact.includes("phone") && (
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={letterWordHeaderOpts.includePhone !== false}
+                        onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includePhone: e.target.checked }))}
+                      />
+                      <span>{locale === "fr" ? "Téléphone" : "Phone"}</span>
+                    </label>
+                  )}
+                  {exportCheck.missingLetterContact.includes("location") && (
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <input
+                        type="checkbox"
+                        checked={letterWordHeaderOpts.includeLocation !== false}
+                        onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includeLocation: e.target.checked }))}
+                      />
+                      <span>{locale === "fr" ? "Localisation" : "Location"}</span>
+                    </label>
+                  )}
+                </div>
+              </fieldset>
+            )}
             {exportCheck?.format !== "word" && (
               <>
                 <p className="export-print-guidance" role="note">
@@ -4459,8 +4511,9 @@ export default function CareerWorkspace({
                   className="button button-primary"
                   onClick={() => {
                     const run = exportCheck.onConfirmWord;
+                    const opts = exportCheck.mode === "letter" ? letterWordHeaderOpts : undefined;
                     setExportCheck(null);
-                    if (run) void run();
+                    if (run) void run(opts);
                   }}
                 >
                   {exportCheck.unsavedLocalExport
@@ -5485,7 +5538,7 @@ function CreateDocumentsView({
   onLetterChange: (value: string) => void;
   onOutputTabChange: (value: OutputTab) => void;
   onPrint: (mode: PrintMode) => void;
-  onWordCheck: (mode: "cv" | "letter", executeDownload: () => Promise<void>) => void;
+  onWordCheck: (mode: "cv" | "letter", executeDownload: (headerOptions?: LetterHeaderOptions) => Promise<void>) => void;
   onShare: () => void;
 }) {
   const { t, locale } = usePreferences();
@@ -5502,12 +5555,12 @@ function CreateDocumentsView({
   const [wordBusy, setWordBusy] = useState(false);
   function triggerWordExport() {
     if (wordBusy || busy) return;
-    onWordCheck(outputTab, async () => {
+    onWordCheck(outputTab, async (headerOptions?: LetterHeaderOptions) => {
       setWordBusy(true);
       try {
         const content = outputTab === "cv"
           ? wordCvPreview.current?.querySelector<HTMLElement>(".resume-paper") ?? null
-          : buildLetterWordBlocks(latestLetterDraft.current, profile);
+          : buildLetterWordBlocks(latestLetterDraft.current, profile, headerOptions);
         if (!content) throw new Error("NO_PREVIEW");
         const { documentBlocks, makeWordDocument } = await import("@/lib/word-export");
         const blob = await makeWordDocument(Array.isArray(content) ? content : documentBlocks(content), documentLanguage ?? locale);

@@ -83,10 +83,13 @@ test("P1-PRIVACY: resolveFailedAlertsStatus distinguishes real 0 from read error
     async markFailed() { row.status = "failed"; },
     async markSuperseded() { row.status = "superseded"; },
     async listPendingOrFailed() { return row.status === "failed" || row.status === "pending" ? [{ ...row }] : []; },
-    async isRequestStillCurrent() { return true; },
-    async claimForRetry() {
-      if (claimedOnce) return false;
+    async isRequestStillCurrent() { return "current"; },
+    async claimForRetry(_entry, owner, token) {
+      if (row.status === "processing" || claimedOnce) return false;
       claimedOnce = true;
+      row.status = "processing";
+      row.leaseOwner = owner;
+      row.leaseToken = token;
       return true;
     },
   };
