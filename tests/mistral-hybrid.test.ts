@@ -114,17 +114,21 @@ test("resolveFallbackConfig resolves Gemini cross-provider fallback and shouldFa
     GEMINI_API_KEY: "g-key",
   };
 
-  const coreFallback = resolveFallbackConfig(env, "rewrite_cv");
-  assert.ok(coreFallback);
-  assert.equal(coreFallback.provider, "gemini");
-  assert.equal(coreFallback.model, "gemini-3.8-flash");
-  assert.deepEqual(coreFallback.fallbackModels, ["gemini-3.1-flash-lite"]);
+  for (const coreTask of ["analyze_job", "rewrite_cv", "generate_letter", "prepare_interview", "review_experience"] as const) {
+    const coreFallback = resolveFallbackConfig(env, coreTask);
+    assert.ok(coreFallback);
+    assert.equal(coreFallback.provider, "gemini");
+    assert.equal(coreFallback.model, "gemini-3.8-flash");
+    assert.deepEqual(coreFallback.fallbackModels, ["gemini-3.1-flash-lite"]);
+  }
 
-  const fastFallback = resolveFallbackConfig(env, "name_application");
-  assert.ok(fastFallback);
-  assert.equal(fastFallback.provider, "gemini");
-  assert.equal(fastFallback.model, "gemini-3.1-flash-lite");
-  assert.deepEqual(fastFallback.fallbackModels, ["gemini-3.8-flash"]);
+  for (const nanoTask of ["extract_profile", "structure_experience", "name_application", "contextualize_transcript"] as const) {
+    const fastFallback = resolveFallbackConfig(env, nanoTask);
+    assert.ok(fastFallback);
+    assert.equal(fastFallback.provider, "gemini");
+    assert.equal(fastFallback.model, "gemini-3.1-flash-lite");
+    assert.deepEqual(fastFallback.fallbackModels, ["gemini-3.8-flash"]);
+  }
 
   assert.equal(resolveFallbackConfig({ ...env, AI_FALLBACK_PROVIDER: "" }, "rewrite_cv"), null);
   assert.equal(resolveFallbackConfig({ ...env, GEMINI_API_KEY: "" }, "rewrite_cv"), null);

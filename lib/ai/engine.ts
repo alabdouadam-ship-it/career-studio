@@ -128,12 +128,20 @@ export function resolveFallbackConfig(env: Record<string, string | undefined>, t
   if (!fallbackProvider || fallbackProvider === env.AI_PROVIDER?.trim()) return null;
   const fallbackModel = env.AI_FALLBACK_PROVIDER_MODEL?.trim() || env.AI_FALLBACK_MODEL?.trim();
   if (!fallbackModel) return null;
+  const fallbackFastModel = env.AI_FALLBACK_PROVIDER_FAST_MODEL?.trim() || "";
+  const primaryFastSet = env.AI_PROVIDER?.trim() === "mistral" ? MISTRAL_FAST_TASKS : FAST_TASKS;
+  const forceFallbackFast = Boolean(task && primaryFastSet.has(task) && fallbackFastModel);
+  const secondaryList = [fallbackModel, ...modelList(env.AI_FALLBACK_PROVIDER_FALLBACK_MODEL)]
+    .filter((name, idx, arr) => name && name !== fallbackFastModel && arr.indexOf(name) === idx)
+    .join(", ");
   const fallbackEnv: Record<string, string | undefined> = {
     ...env,
     AI_PROVIDER: fallbackProvider,
-    AI_MODEL: fallbackModel,
-    AI_FAST_MODEL: env.AI_FALLBACK_PROVIDER_FAST_MODEL?.trim() || "",
-    AI_FALLBACK_MODEL: env.AI_FALLBACK_PROVIDER_FALLBACK_MODEL?.trim() || "",
+    AI_MODEL: forceFallbackFast ? fallbackFastModel : fallbackModel,
+    AI_FAST_MODEL: forceFallbackFast ? "" : fallbackFastModel,
+    AI_FALLBACK_MODEL: forceFallbackFast
+      ? secondaryList
+      : (env.AI_FALLBACK_PROVIDER_FALLBACK_MODEL?.trim() || ""),
   };
   try {
     return resolveConfig(fallbackEnv, task);
