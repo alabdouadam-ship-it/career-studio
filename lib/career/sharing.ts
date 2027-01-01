@@ -37,6 +37,29 @@ export const SHARE_FIELDS = ["drivingLicense", "email", "phone", "location", "we
 export type ShareOptions = Record<(typeof SHARE_FIELDS)[number], boolean>;
 export const DEFAULT_SHARE_OPTIONS: ShareOptions = { drivingLicense: false, email: true, phone: false, location: true, website: true, linkedin: true, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: false };
 
+export const SHARE_PRESETS: Record<"minimal" | "recruiter" | "complete", ShareOptions> = {
+  minimal: { drivingLicense: false, email: false, phone: false, location: true, website: false, linkedin: false, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: false },
+  recruiter: { ...DEFAULT_SHARE_OPTIONS },
+  complete: { drivingLicense: true, email: true, phone: true, location: true, website: true, linkedin: true, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: true },
+};
+
+const FREE_TEXT_EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+const FREE_TEXT_PHONE_RE = /(?<!\w)(?:\+\d{1,3}[\s().-]?|0\d[\s().-]?)(?:\d[\s().-]?){7,13}\d(?!\w)/;
+
+/** Detects email addresses or phone numbers embedded inside free text even when those structured contact fields are hidden. */
+export function detectFreeTextContactDetails(snapshot: SharedCv, options: ShareOptions): Array<"email" | "phone"> {
+  const corpus = [
+    snapshot.profile.summary,
+    snapshot.letter,
+    ...snapshot.experiences.map((item) => item.description),
+    ...snapshot.education.map((item) => item.details),
+  ].join("\n");
+  const found: Array<"email" | "phone"> = [];
+  if (!options.email && FREE_TEXT_EMAIL_RE.test(corpus)) found.push("email");
+  if (!options.phone && FREE_TEXT_PHONE_RE.test(corpus)) found.push("phone");
+  return found;
+}
+
 /** Only fields actually rendered in the CV can enter a public snapshot. */
 export function buildSharedCv(data: CareerData, options: ShareOptions, display: { cvLayout?: CvLayout; locale: "fr" | "en"; theme: string; structure: string; linkedinQr: boolean }, tailored: TailoredCv | null, documentMode: "cv" | "letter" | "both" = "cv", letter = ""): SharedCv {
   let profile = { ...data.profile };

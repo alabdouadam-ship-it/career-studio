@@ -43,3 +43,30 @@ export function careerFacts(data: CareerData) {
 export function legacyCareerFacts(data: CareerData) {
   return { profile: data.profile, experiences: data.experiences.filter(item=>item.showOnCv!==false), education: data.education, skills: data.skills, credentials: data.credentials, hobbies: data.hobbies };
 }
+
+export type MinimizedAiTask =
+  | "analyze_job"
+  | "rewrite_cv"
+  | "generate_letter"
+  | "prepare_interview"
+  | "review_experience"
+  | "name_application";
+
+/**
+ * Data-minimized payload sent to external AI providers (GDPR Art. 5(1)(c)):
+ * never sends personal contact details (email, phone, website, LinkedIn) to LLMs.
+ * Keeps `careerFacts()` unchanged for local draft fingerprint compatibility.
+ */
+export function minimizedCareerFacts(data: CareerData, task: MinimizedAiTask) {
+  const full = careerFacts(data);
+  const keepName = task === "generate_letter" || task === "rewrite_cv";
+  return {
+    ...full,
+    profile: {
+      ...(keepName ? { name: full.profile.name } : {}),
+      title: full.profile.title,
+      location: full.profile.location,
+      summary: full.profile.summary,
+    },
+  };
+}

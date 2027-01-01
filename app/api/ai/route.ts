@@ -6,6 +6,7 @@ import { paidOperation, hashInput, pointFailure, PointsError, pointsDb, pointsEn
 import type { PointAction } from "@/lib/points/catalog";
 import {accountKind} from "@/lib/account-kind";
 import { recordProductEvent } from "@/lib/telemetry";
+import { redactForLog } from "@/lib/safe-log";
 
 export const runtime = "nodejs";
 
@@ -83,8 +84,8 @@ export async function POST(request: Request) {
     }
     if(request.signal.aborted)return json({error:{code:"cancelled",message:"Request cancelled."}},499);
     if (error instanceof AIError) {
-      // The provider's own reason, for the site owner; the browser gets a short status only.
-      if (error.log) console.error("AI request failed: " + error.log);
+      // The provider's own reason, redacted for the site owner; the browser gets a short status only.
+      if (error.log) console.error("AI request failed: " + redactForLog(error.log));
       return json({ error: { code: error.code, message: error.message, detail: error.detail || undefined } }, error.status);
     }
     return json({ error: { code: "unavailable", message: "AI is temporarily unavailable. Please try again." } }, 503);

@@ -11,6 +11,7 @@ import {accountKind} from "@/lib/account-kind";
 import { contextualTranscriptSchema } from "@/lib/ai/schemas";
 import { routedAudio, routingEnabled, pooledVoiceLimits } from "@/lib/ai/routing-server";
 import { applyActiveGeminiKey, getRuntimeAiEnv, handleGeminiKeyFailover } from "@/lib/ai/key-failover";
+import { redactForLog } from "@/lib/safe-log";
 
 export const runtime = "nodejs";
 
@@ -193,11 +194,11 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof PointsError) return pointFailure(error);
     if (error instanceof TranscriptionError || error instanceof AIError) {
-      // The provider's own reason, for the site owner. Never the audio or the key.
-      if (error.log) console.error("Transcription failed: " + error.log);
+      // The provider's own reason, redacted for the site owner. Never the audio or the key.
+      if (error.log) console.error("Transcription failed: " + redactForLog(error.log));
       return json({ error: { code: error.code, message: error.message, detail: error.detail || undefined } }, error.status);
     }
-    console.error("Transcription failed:", error instanceof Error ? error.name + ": " + error.message : "unknown error");
+    console.error("Transcription failed:", error instanceof Error ? redactForLog(error.name + ": " + error.message) : "unknown error");
     return fail("unavailable", "Voice entry is temporarily unavailable. Please try again.", 503);
   } finally {
     // The recording is not kept after the request.

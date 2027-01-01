@@ -1,6 +1,8 @@
 // Reads a provider's error answer (Gemini, OpenAI, Anthropic, OpenRouter...) into
-// a short summary that is safe to show, and a longer one for the server log.
+// a short summary that is safe to show, and a redacted one for the server log.
 // Never includes the request, the audio, or keys.
+
+import { redactForLog } from "../safe-log.ts";
 
 export type ProviderFailure = {
   /** e.g. "HTTP 429 RESOURCE_EXHAUSTED", shown to the user. */
@@ -21,7 +23,7 @@ export async function readProviderFailure(response: Response): Promise<ProviderF
     };
     const word = [body.error?.status, body.error?.code, body.error?.type].find((value) => typeof value === "string");
     reason = typeof word === "string" ? word.replace(/[^\w.-]/g, "").slice(0, 40) : "";
-    message = typeof body.error?.message === "string" ? body.error.message.replace(/\s+/g, " ").slice(0, 400) : "";
+    message = typeof body.error?.message === "string" ? redactForLog(body.error.message, 220) : "";
     perDay = (body.error?.details ?? []).some((detail) => (detail.violations ?? []).some((violation) => typeof violation.quotaId === "string" && /PerDay/i.test(violation.quotaId)));
   } catch { /* not JSON */ }
   return { detail: `HTTP ${response.status}${reason ? " " + reason : ""}${perDay ? " (daily quota)" : ""}`, message, perDay };

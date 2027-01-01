@@ -10,7 +10,7 @@ import { AiConfirmationNotice } from "@/components/ai-confirmation-notice";
 import { confirmationMarkers } from "@/lib/ai/confirmations";
 import { SharedDocuments } from "@/components/shared-documents";
 import { usePreferences } from "@/components/preferences";
-import { buildSharedCv, DEFAULT_SHARE_OPTIONS, SHARE_FIELDS, shareStatus, usesApplication, type CvShare, type SharedCv, type ShareSettings } from "@/lib/career/sharing";
+import { buildSharedCv, DEFAULT_SHARE_OPTIONS, detectFreeTextContactDetails, SHARE_FIELDS, SHARE_PRESETS, shareStatus, usesApplication, type CvShare, type SharedCv, type ShareSettings } from "@/lib/career/sharing";
 import { CV_STRUCTURES, CV_THEMES, DOCUMENT_LANGUAGE_NAMES, type DocumentLanguage, type Application, type ApplicationSummary } from "@/lib/career/applications";
 import { loadApplication } from "@/app/actions/applications";
 import { applicationLabel } from "@/lib/career/applications";
@@ -98,6 +98,10 @@ export function CvSharing({ presentation = "dialog", initialMode = "create", sou
     try { return buildSharedCv(data, settings.options, settings.display, settings.kind === "tailored" ? tailored : null, settings.documentMode, letter); }
     catch { return null; }
   }, [data, settings, tailored, letter]);
+  const freeTextContacts = useMemo(
+    () => (snapshot ? detectFreeTextContactDetails(snapshot, settings.options) : []),
+    [snapshot, settings.options],
+  );
   // Each link compared with what its own settings produce from the current documents.
   const statuses = useMemo(() => new Map(shares.map((share) => [share.id, shareStatus(share, { data, applicationId, tailored, letter })])), [shares, data, applicationId, tailored, letter]);
   useEffect(() => {
@@ -184,8 +188,18 @@ export function CvSharing({ presentation = "dialog", initialMode = "create", sou
         {documentMode !== "cv" && <p className="field-help">{t("The letter from the current application will be shared. Check its recipient and content in the preview.")}</p>}
         {documentMode !== "letter" && <label className="form-field"><span>{t("CV version")}</span><select value={kind} onChange={(event) => setKind(event.target.value)}><option value="general">{t("General CV")}</option>{tailored && <option value="tailored">{t("Tailored CV")}</option>}</select></label>}
         <label className="form-field"><span>{t("Name of this shared version")}</span><input maxLength={120} value={label} onChange={(event) => setLabel(event.target.value)} /></label>
+        <div className="calendar-actions" role="group" aria-label={t("Privacy presets")}>
+          <button type="button" className="button button-outline small-button" onClick={() => setOptions(SHARE_PRESETS.minimal)}>{t("Minimal (no contact)")}</button>
+          <button type="button" className="button button-outline small-button" onClick={() => setOptions(SHARE_PRESETS.recruiter)}>{t("Recruiter")}</button>
+          <button type="button" className="button button-outline small-button" onClick={() => setOptions(SHARE_PRESETS.complete)}>{t("Complete")}</button>
+        </div>
         <fieldset className="share-checkboxes"><legend>{t("Information included in the shared documents")}</legend>{SHARE_FIELDS.filter((field) => documentMode !== "letter" || ["email", "phone", "location"].includes(field)).map((field) => <label key={field}><input type="checkbox" checked={options[field]} onChange={(event) => setOptions({ ...options, [field]: event.target.checked })} /> {t(labels[field])}</label>)}</fieldset>
       </fieldset>
+      {freeTextContacts.length > 0 && (
+        <p className="inline-error" role="alert">
+          {t("Hidden contact details appear inside your free text (summary, experience, or letter): ") + freeTextContacts.map((item) => t(item === "email" ? "Email" : "Phone")).join(", ") + "."}
+        </p>
+      )}
       {language !== locale && <p className="field-help">{t("Document language: ")}<span lang={language}>{DOCUMENT_LANGUAGE_NAMES[language]}</span></p>}
       {documentMode !== "letter" && kind === "tailored" && source.id === sourceApplication.id && outdated && <p className="inline-error">{t("This tailored CV is outdated. Review it before sharing.")}</p>}
       {documentMode !== "cv" && source.id === sourceApplication.id && letterOutdated && <p className="inline-error">{t("This letter is outdated. Review it before sharing.")}</p>}
