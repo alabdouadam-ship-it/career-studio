@@ -8,7 +8,7 @@ import { prepareLetterForExport } from "@/lib/career/letter-header";
 import { buildExportFileBase } from "@/lib/career/export-filename";
 import { formatGenerationFailureNotice } from "@/lib/career/generation-feedback";
 import { inspectOfferInput } from "@/lib/career/offer-sanity";
-import { verifyExpectedPrices } from "@/lib/points/client";
+import { authorizePointsBatch } from "@/lib/points/client";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
 import { useConfirmAction } from "@/components/confirm-action";
@@ -2198,52 +2198,48 @@ export default function CareerWorkspace({
     setGenerationNotices((current) =>
       current.filter((notice) => !docs.includes(notice.doc)),
     );
-    if (billing?.expectedPrices) {
-      try {
-        await verifyExpectedPrices(
-          docs.map((doc) => ({
-            action: doc === "cv" ? "rewrite_cv" : "generate_letter",
-            expectedPrice: billing.expectedPrices?.[doc],
-          })),
-          locale,
-          { expectedUserId: billing.expectedUserId },
-        );
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "The price changed. Start again to confirm the new price.";
-        setGenerationNotices((current) => [
-          ...current,
-          {
-            id: newId(),
-            doc: docs[0],
-            hadExisting: docs[0] === "cv" ? hadExistingCv : hadExistingLetter,
-            otherDocSucceeded: false,
-            rawReason: message,
-          },
-        ]);
-        setGenerating([]);
-        setStudioStep("review");
-        return;
-      }
+    const cvRequest = tailorCv
+      ? { task: "rewrite_cv" as const, context: JSON.stringify({ ...cvFacts, ...job }), language: documentLanguage, instructions: cvInstructions.trim() || undefined }
+      : null;
+    const letterRequest = docs.includes("letter")
+      ? { task: "generate_letter" as const, context: JSON.stringify({ language: documentLanguage, ...letterFacts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined }
+      : null;
+
+    let batchGrants: Record<string, { headers: Record<string, string>; complete: () => void }> = {};
+    try {
+      const batchItems = [
+        ...(cvRequest
+          ? [{ key: "cv", action: "rewrite_cv" as const, fingerprint: JSON.stringify(cvRequest), expectedPrice: billing?.expectedPrices?.cv }]
+          : []),
+        ...(letterRequest
+          ? [{ key: "letter", action: "generate_letter" as const, fingerprint: JSON.stringify(letterRequest), expectedPrice: billing?.expectedPrices?.letter }]
+          : []),
+      ];
+      batchGrants = await authorizePointsBatch(batchItems, locale, { expectedUserId: billing?.expectedUserId });
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "The price changed. Start again to confirm the new price.";
+      setGenerationNotices((current) => [
+        ...current,
+        {
+          id: newId(),
+          doc: docs[0],
+          hadExisting: docs[0] === "cv" ? hadExistingCv : hadExistingLetter,
+          otherDocSucceeded: false,
+          rawReason: message,
+        },
+      ]);
+      setGenerating([]);
+      setStudioStep("review");
+      return;
     }
+
     const [cvResult, letterResult] = await Promise.allSettled([
-      tailorCv
-        ? requestAI(
-            { task: "rewrite_cv", context: JSON.stringify({ ...cvFacts, ...job }), language: documentLanguage, instructions: cvInstructions.trim() || undefined },
-            undefined,
-            locale,
-            undefined,
-            billing ? { expectedPrice: billing.expectedPrices?.cv, expectedUserId: billing.expectedUserId } : undefined,
-          )
+      cvRequest
+        ? requestAI(cvRequest, undefined, locale, undefined, { preAuthorized: batchGrants.cv })
         : Promise.resolve(null),
-      docs.includes("letter")
-        ? requestAI(
-            { task: "generate_letter", context: JSON.stringify({ language: documentLanguage, ...letterFacts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined },
-            undefined,
-            locale,
-            undefined,
-            billing ? { expectedPrice: billing.expectedPrices?.letter, expectedUserId: billing.expectedUserId } : undefined,
-          )
+      letterRequest
+        ? requestAI(letterRequest, undefined, locale, undefined, { preAuthorized: batchGrants.letter })
         : Promise.resolve(null),
     ]);
     let cvErrorReason: string | null = null;

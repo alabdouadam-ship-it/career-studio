@@ -6,33 +6,16 @@ import Link from "next/link";
 import { usePreferences } from "@/components/preferences";
 import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
 import { isValidActionPrice } from "@/lib/points/client";
+import { StaleWalletResponseError, walletCache } from "@/lib/points/wallet-cache";
 import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
 
-let cachedWallet: { userId: string; wallet: Wallet } | null = null;
-let walletRequest: Promise<Wallet> | null = null;
-
-/** Clears the in-memory wallet cache (called on sign-out or session invalidation). */
+/** Clears the in-memory wallet cache and aborts any in-flight request (called on sign-out or session invalidation). */
 export function clearWalletCache() {
-  cachedWallet = null;
-  walletRequest = null;
+  walletCache.clear();
 }
 
 function fetchWallet() {
-  walletRequest ??= fetch("/api/points", { cache: "no-store" })
-    .then(async (response) => {
-      if (response.status === 401 || response.status === 403) {
-        clearWalletCache();
-        throw new Error();
-      }
-      if (!response.ok) throw new Error();
-      const wallet = (await response.json()) as Wallet;
-      cachedWallet = { userId: wallet.userId, wallet };
-      return wallet;
-    })
-    .finally(() => {
-      walletRequest = null;
-    });
-  return walletRequest;
+  return walletCache.fetchLatest();
 }
 
 const POINTS_SYNC_CHANNEL = "career-points-sync";
@@ -52,16 +35,36 @@ function broadcastPointsUpdated() {
 }
 
 function useWallet() {
-  const [data, setData] = useState<Wallet | null>(() => cachedWallet?.wallet ?? null);
+  const [data, setData] = useState<Wallet | null>(() => walletCache.getCached());
   const [error, setError] = useState(false);
   const refresh = useCallback(async () => {
+    const reqEpoch = walletCache.getEpoch();
     try {
-      setData(await fetchWallet()); setError(false);
-    } catch { setError(true); }
+      const value = await fetchWallet();
+      if (walletCache.getEpoch() === reqEpoch) {
+        setData(value);
+        setError(false);
+      }
+    } catch (err) {
+      if (err instanceof StaleWalletResponseError || walletCache.getEpoch() !== reqEpoch) return;
+      setError(true);
+    }
   }, []);
   useEffect(() => {
     let mounted = true;
-    void fetchWallet().then(value=>{if(mounted){setData(value);setError(false);}},()=>{if(mounted)setError(true);});
+    const reqEpoch = walletCache.getEpoch();
+    void fetchWallet().then(
+      (value) => {
+        if (mounted && walletCache.getEpoch() === reqEpoch) {
+          setData(value);
+          setError(false);
+        }
+      },
+      (err) => {
+        if (err instanceof StaleWalletResponseError || walletCache.getEpoch() !== reqEpoch) return;
+        if (mounted) setError(true);
+      },
+    );
     const onLocalUpdate = () => {
       void refresh();
       broadcastPointsUpdated();

@@ -37,10 +37,115 @@ export function pointsFailure(code: string, locale: string, amounts?: { balance:
   return new Error(pointsMessage(code, locale));
 }
 
+export type AuthorizedPointsGrant = {
+  headers: Record<string, string>;
+  complete: () => void;
+};
+
 export type AuthorizePointsOptions = {
   expectedPrice?: number;
   expectedUserId?: string;
+  preAuthorized?: AuthorizedPointsGrant;
 };
+
+/**
+ * Atomically validates and pre-authorizes a batch of paid AI actions (e.g. CV + Letter)
+ * against a SINGLE live wallet snapshot BEFORE any `/api/ai` request is sent:
+ * - If ANY item's price changed from `expectedPrice`, or combined balance is insufficient,
+ *   throws BEFORE committing ANY pending operation or returning ANY grant.
+ * - Eliminates the race window between a separate price check and per-doc authorization.
+ */
+export async function authorizePointsBatch(
+  items: Array<{
+    key: string;
+    action: PointAction;
+    fingerprint: string;
+    expectedPrice?: number;
+  }>,
+  locale: string,
+  options?: { expectedUserId?: string; signal?: AbortSignal },
+): Promise<Record<string, AuthorizedPointsGrant>> {
+  const status = await fetch("/api/points/status", { signal: options?.signal, cache: "no-store" });
+  if (!status.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  if (!(await status.json()).enabled) {
+    return Object.fromEntries(items.map((item) => [item.key, { headers: {}, complete: () => {} }]));
+  }
+  const response = await fetch("/api/points", { signal: options?.signal, cache: "no-store" });
+  if (!response.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  const wallet = (await response.json()) as Wallet;
+  if (options?.expectedUserId && wallet.userId !== options.expectedUserId) {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
+    throw new Error(pointsMessage("points_price_changed", locale));
+  }
+
+  // Phase 1: Validate EVERY item and combined balance BEFORE mutating pending state.
+  const prepared: Array<{
+    itemKey: string;
+    storageKey: string;
+    previous?: { id: string; price: number };
+    price: number;
+  }> = [];
+  let totalNewPrice = 0;
+
+  for (const item of items) {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(item.action + item.fingerprint));
+    const storageKey =
+      "career-points:" +
+      wallet.userId +
+      ":" +
+      Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    let previous = pending.get(storageKey);
+    try {
+      previous ??= JSON.parse(sessionStorage.getItem(storageKey) || "null") ?? undefined;
+    } catch {
+      /* storage unavailable */
+    }
+    const currentPrice = effectiveActionPrice(item.action, wallet);
+    if (!previous && (!Number.isSafeInteger(currentPrice) || currentPrice < 0)) {
+      throw new Error(pointsMessage("points_unavailable", locale));
+    }
+    if (!previous && typeof item.expectedPrice === "number" && currentPrice !== item.expectedPrice) {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
+      throw new Error(formatPriceChangedMessage(item.expectedPrice, currentPrice, locale));
+    }
+    const price = previous?.price ?? currentPrice;
+    if (!Number.isSafeInteger(price) || price < 0) {
+      throw new Error(pointsMessage("points_unavailable", locale));
+    }
+    if (!previous && price > 0) totalNewPrice += price;
+    prepared.push({ itemKey: item.key, storageKey, previous, price });
+  }
+
+  if (totalNewPrice > 0 && wallet.balance < totalNewPrice) {
+    throw pointsFailure("points_insufficient", locale, { balance: wallet.balance, price: totalNewPrice });
+  }
+  options?.signal?.throwIfAborted();
+
+  // Phase 2: All checks passed — commit all pending operations atomically.
+  const grants: Record<string, AuthorizedPointsGrant> = {};
+  for (const entry of prepared) {
+    const operation = entry.previous ?? { id: crypto.randomUUID(), price: entry.price };
+    pending.set(entry.storageKey, operation);
+    try {
+      sessionStorage.setItem(entry.storageKey, JSON.stringify(operation));
+    } catch {
+      /* memory still prevents double debit */
+    }
+    grants[entry.itemKey] = {
+      headers: { "X-Points-Operation": operation.id, "X-Points-Price": String(operation.price) },
+      complete: () => {
+        pending.delete(entry.storageKey);
+        try {
+          sessionStorage.removeItem(entry.storageKey);
+        } catch {
+          /* storage unavailable */
+        }
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
+      },
+    };
+  }
+  return grants;
+}
 
 /**
  * Verifies one or more displayed action prices against the live wallet BEFORE

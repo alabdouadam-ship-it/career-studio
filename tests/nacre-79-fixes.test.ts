@@ -149,12 +149,12 @@ describe("P1-01 — Displayed-price binding, action price validation, and sessio
 
   it("scopes wallet cache by userId and clears cache on sign-out", () => {
     const walletSrc = readFileSync(resolve(process.cwd(), "components/points-wallet.tsx"), "utf8");
-    assert.ok(walletSrc.includes("let cachedWallet: { userId: string; wallet: Wallet } | null = null;"));
+    assert.ok(walletSrc.includes("walletCache"));
     assert.ok(walletSrc.includes("export function clearWalletCache()"));
 
     const workspaceSrc = readFileSync(resolve(process.cwd(), "components/career-workspace.tsx"), "utf8");
     assert.ok(workspaceSrc.includes("clearWalletCache();"));
-    assert.ok(workspaceSrc.includes("verifyExpectedPrices("));
+    assert.ok(workspaceSrc.includes("authorizePointsBatch("));
     assert.ok(workspaceSrc.includes("pricing.isActionReady("));
   });
 });
@@ -271,13 +271,13 @@ describe("P2-03 — Pre-charge sanity check for non-job-offer inputs", () => {
 });
 
 describe("Section 4 — English prose polish, single-employer attribution, and simulated partial generation", () => {
-  it("polishes 'Orange par Ausy', 'During my mission with', and 'I supervised data quality criteria'", () => {
+  it("polishes 'Orange par Ausy' and 'During my mission with' without altering 'supervised data quality criteria'", () => {
     const polished = polishEnglishWording(
-      "During my mission with Orange par Ausy, I supervised data quality criteria.",
+      "During my mission with Orange par Ausy, I supervised data quality criteria established by the client.",
     );
     assert.equal(
       polished,
-      "While working with Orange through Ausy, I worked with teams to define data quality criteria.",
+      "While working with Orange through Ausy, I supervised data quality criteria established by the client.",
     );
   });
 

@@ -26,7 +26,8 @@ export async function requestAI(
   const billing =
     action === "name_application"
       ? { headers: {}, complete: () => {} }
-      : await authorizePoints(action, JSON.stringify(request), locale, signal, billingOptions);
+      : billingOptions?.preAuthorized ??
+        (await authorizePoints(action, JSON.stringify(request), locale, signal, billingOptions));
   const response = await fetch("/api/ai", {
     method: "POST",
     headers: {

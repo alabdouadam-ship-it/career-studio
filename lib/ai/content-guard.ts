@@ -318,6 +318,5 @@ export function polishEnglishWording(text: string): string {
     .replace(/\bevolutive maintenance\b/gi, "feature enhancements and maintenance")
     .replace(/\bcall detail records collection\b/gi, "the collection of call detail records")
     .replace(/\b([A-ZÀ-Ÿ][A-Za-zÀ-ÿ0-9&.-]+)\s+par\s+([A-ZÀ-Ÿ][A-Za-zÀ-ÿ0-9&.-]+)\b/g, "$1 through $2")
-    .replace(/\bDuring my mission with\b/gi, "While working with")
-    .replace(/\bI supervised data quality criteria\b/gi, "I worked with teams to define data quality criteria");
+    .replace(/\bDuring my mission with\b/gi, "While working with");
 }

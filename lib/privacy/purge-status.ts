@@ -1,5 +1,8 @@
 import { redactForLog, safeLogError } from "../safe-log.ts";
 
+/** Maximum number of deletion admin alerts processed in a single manual retry/backfill batch. */
+export const RETRY_ALERTS_BATCH_LIMIT = 25;
+
 export type PurgeDisabledReason =
   | "none"
   | "service_flag_off"

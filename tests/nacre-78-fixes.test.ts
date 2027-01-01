@@ -322,7 +322,7 @@ describe("P2-02 — Natural English wording polish and single-employer tool gene
 describe("P2-03 — Pricing load gate on paid buttons and partial failure notices", () => {
   it("gates paid AI buttons on useWalletPricingReady and caches wallet in points-wallet.tsx", () => {
     const walletSrc = readFileSync(resolve(process.cwd(), "components/points-wallet.tsx"), "utf8");
-    assert.ok(walletSrc.includes("let cachedWallet:"));
+    assert.ok(walletSrc.includes("walletCache"));
     assert.ok(walletSrc.includes("export function useWalletPricingReady("));
 
     const workspaceSrc = readFileSync(resolve(process.cwd(), "components/career-workspace.tsx"), "utf8");

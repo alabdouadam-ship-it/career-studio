@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { usePreferences } from "./preferences";
 import { useConfirmAction } from "./confirm-action";
+import { RETRY_ALERTS_BATCH_LIMIT } from "@/lib/privacy/purge-status";
 
 type Preview = {
   enabled: boolean;
@@ -87,12 +88,19 @@ export function PurgePreview() {
         : data?.failedAlerts?.status === "ok"
           ? data.failedAlerts.count
           : 0;
+    const batchCount = Math.min(retryableCount, RETRY_ALERTS_BATCH_LIMIT);
     const ok = await confirm({
       title: t("Relancer l’envoi des alertes en file ?", "Retry sending queued alerts?"),
-      subject: t(
-        `${retryableCount} alerte(s) en attente/échec ou à verrou expiré`,
-        `${retryableCount} pending/failed or expired-lease alert(s)`,
-      ),
+      subject:
+        retryableCount > RETRY_ALERTS_BATCH_LIMIT
+          ? t(
+              `${batchCount} alerte(s) traitée(s) dans ce lot (sur ${retryableCount} en file, limite ${RETRY_ALERTS_BATCH_LIMIT}/lot)`,
+              `${batchCount} alert(s) processed in this batch (of ${retryableCount} queued, max ${RETRY_ALERTS_BATCH_LIMIT}/batch)`,
+            )
+          : t(
+              `${batchCount} alerte(s) en attente/échec ou à verrou expiré`,
+              `${batchCount} pending/failed or expired-lease alert(s)`,
+            ),
       description: t(
         "Seules les alertes déjà présentes dans la file seront relancées. Les événements manquants ne sont pas envoyés sans synchronisation préalable.",
         "Only alerts already present in the outbox will be retried. Missing events are not sent without explicit backfill first.",
