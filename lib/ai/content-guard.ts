@@ -265,9 +265,9 @@ const CROSS_PROJECT_GENERALIZER_RE =
 export function findUnsupportedCrossProjectClaims(
   text: string,
   experiences: Array<{ role?: string; company?: string; description: string }>,
-): Array<{ tools: string[]; phrase: string; sentence: string }> {
+): Array<{ tools: string[]; phrase: string; sentence: string; supportingEmployer?: string }> {
   if (experiences.length < 2) return [];
-  const findings: Array<{ tools: string[]; phrase: string; sentence: string }> = [];
+  const findings: Array<{ tools: string[]; phrase: string; sentence: string; supportingEmployer?: string }> = [];
   const sentences = text
     .split(/(?<=[.!?\n])\s+/)
     .map((s) => s.trim())
@@ -277,18 +277,28 @@ export function findUnsupportedCrossProjectClaims(
     const genMatch = sentence.match(CROSS_PROJECT_GENERALIZER_RE);
     if (!genMatch) continue;
     const overstatedTools: string[] = [];
+    const supportingCompanies = new Set<string>();
     for (const tool of AUDIT_TOOLS) {
       const toolRe = new RegExp(`(?<![a-z0-9])${escapeRegex(tool)}(?![a-z0-9])`, "i");
       if (!toolRe.test(sentence)) continue;
-      const matchingCount = experiences.filter((exp) =>
+      const matchingExps = experiences.filter((exp) =>
         toolRe.test(`${exp.role ?? ""} ${exp.description}`),
-      ).length;
-      if (matchingCount < 2) {
+      );
+      if (matchingExps.length < 2) {
         overstatedTools.push(tool);
+        if (matchingExps.length === 1 && matchingExps[0].company?.trim()) {
+          supportingCompanies.add(matchingExps[0].company.trim());
+        } else {
+          supportingCompanies.add("__none__");
+        }
       }
     }
     if (overstatedTools.length > 0) {
-      findings.push({ tools: overstatedTools, phrase: genMatch[1], sentence });
+      const supportingEmployer =
+        supportingCompanies.size === 1 && !supportingCompanies.has("__none__")
+          ? Array.from(supportingCompanies)[0]
+          : undefined;
+      findings.push({ tools: overstatedTools, phrase: genMatch[1], sentence, supportingEmployer });
     }
   }
   return findings;
@@ -306,5 +316,8 @@ export function polishEnglishWording(text: string): string {
     .replace(/\ba solution utilized by\b/gi, "software used by")
     .replace(/\bsolution utilized by\b/gi, "software used by")
     .replace(/\bevolutive maintenance\b/gi, "feature enhancements and maintenance")
-    .replace(/\bcall detail records collection\b/gi, "the collection of call detail records");
+    .replace(/\bcall detail records collection\b/gi, "the collection of call detail records")
+    .replace(/\b([A-ZÀ-Ÿ][A-Za-zÀ-ÿ0-9&.-]+)\s+par\s+([A-ZÀ-Ÿ][A-Za-zÀ-ÿ0-9&.-]+)\b/g, "$1 through $2")
+    .replace(/\bDuring my mission with\b/gi, "While working with")
+    .replace(/\bI supervised data quality criteria\b/gi, "I worked with teams to define data quality criteria");
 }

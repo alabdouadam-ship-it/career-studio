@@ -1,5 +1,21 @@
 import { effectiveActionPrice, type PointAction, type Wallet } from "./catalog.ts";
 
+export function isValidActionPrice(
+  action: PointAction,
+  wallet: Pick<Wallet, "enabled" | "prices" | "voiceFree"> | null | undefined,
+): boolean {
+  if (!wallet) return false;
+  if (!wallet.enabled) return true;
+  const price = effectiveActionPrice(action, wallet);
+  return Number.isSafeInteger(price) && price >= 0;
+}
+
+export function formatPriceChangedMessage(oldPrice: number, newPrice: number, locale: string): string {
+  return locale === "en"
+    ? `The price changed (${oldPrice} → ${newPrice} pts). Review the new price and click again to confirm.`
+    : `Le tarif a changé (${oldPrice} → ${newPrice} pts). Vérifiez le nouveau prix puis relancez la demande.`;
+}
+
 export function pointsMessage(code: string, locale: string) {
   const messages: Record<string, [string,string]> = {
     points_unavailable: ["Le service de points est indisponible. Aucun nouvel appel IA n’a été lancé.", "Points are unavailable. No new AI request was started."],
@@ -20,7 +36,54 @@ export function pointsFailure(code: string, locale: string, amounts?: { balance:
   }
   return new Error(pointsMessage(code, locale));
 }
-export async function authorizePoints(action: PointAction, fingerprint: string, locale: string, signal?: AbortSignal) {
+
+export type AuthorizePointsOptions = {
+  expectedPrice?: number;
+  expectedUserId?: string;
+};
+
+/**
+ * Verifies one or more displayed action prices against the live wallet BEFORE
+ * launching any paid AI call (prevents partial dispatch when one of two
+ * documents changed price between render and click).
+ */
+export async function verifyExpectedPrices(
+  items: Array<{ action: PointAction; expectedPrice?: number }>,
+  locale: string,
+  options?: { expectedUserId?: string; signal?: AbortSignal },
+): Promise<{ enabled: boolean; userId?: string; prices: Partial<Record<PointAction, number>> }> {
+  const status = await fetch("/api/points/status", { signal: options?.signal, cache: "no-store" });
+  if (!status.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  if (!(await status.json()).enabled) return { enabled: false, prices: {} };
+  const response = await fetch("/api/points", { signal: options?.signal, cache: "no-store" });
+  if (!response.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  const wallet = (await response.json()) as Wallet;
+  if (options?.expectedUserId && wallet.userId !== options.expectedUserId) {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
+    throw new Error(pointsMessage("points_price_changed", locale));
+  }
+  const prices: Partial<Record<PointAction, number>> = {};
+  for (const item of items) {
+    if (!isValidActionPrice(item.action, wallet)) {
+      throw new Error(pointsMessage("points_unavailable", locale));
+    }
+    const currentPrice = effectiveActionPrice(item.action, wallet);
+    prices[item.action] = currentPrice;
+    if (typeof item.expectedPrice === "number" && currentPrice !== item.expectedPrice) {
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
+      throw new Error(formatPriceChangedMessage(item.expectedPrice, currentPrice, locale));
+    }
+  }
+  return { enabled: true, userId: wallet.userId, prices };
+}
+
+export async function authorizePoints(
+  action: PointAction,
+  fingerprint: string,
+  locale: string,
+  signal?: AbortSignal,
+  options?: AuthorizePointsOptions,
+) {
   const status = await fetch("/api/points/status", { signal, cache: "no-store" });
   if (!status.ok) throw new Error(pointsMessage("points_unavailable", locale));
   if (!(await status.json()).enabled) return { headers: {} as Record<string,string>, complete: () => {} };
@@ -28,11 +91,23 @@ export async function authorizePoints(action: PointAction, fingerprint: string, 
   const response = await fetch("/api/points", { signal, cache: "no-store" });
   if (!response.ok) throw new Error(pointsMessage("points_unavailable", locale));
   const wallet = await response.json() as Wallet;
+  if (options?.expectedUserId && wallet.userId !== options.expectedUserId) {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
+    throw new Error(pointsMessage("points_price_changed", locale));
+  }
   const key = "career-points:" + wallet.userId + ":" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
   let previous = pending.get(key);
   // Keep an operation identifier across reloads, but never store input text here.
   try { previous ??= JSON.parse(sessionStorage.getItem(key) || "null") ?? undefined; } catch { /* storage unavailable */ }
-  const price = previous?.price ?? effectiveActionPrice(action, wallet);
+  const currentPrice = effectiveActionPrice(action, wallet);
+  if (!previous && (!Number.isSafeInteger(currentPrice) || currentPrice < 0)) {
+    throw new Error(pointsMessage("points_unavailable", locale));
+  }
+  if (!previous && typeof options?.expectedPrice === "number" && currentPrice !== options.expectedPrice) {
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
+    throw new Error(formatPriceChangedMessage(options.expectedPrice, currentPrice, locale));
+  }
+  const price = previous?.price ?? currentPrice;
   if (!Number.isSafeInteger(price) || price < 0) throw new Error(pointsMessage("points_unavailable", locale));
   if (!previous && price > 0) {
     if (wallet.balance < price) throw pointsFailure("points_insufficient", locale, { balance: wallet.balance, price });
@@ -46,7 +121,7 @@ export async function authorizePoints(action: PointAction, fingerprint: string, 
     complete: () => {
       pending.delete(key);
       try { sessionStorage.removeItem(key); } catch { /* storage unavailable */ }
-      window.dispatchEvent(new Event("points-updated"));
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
     },
   };
 }

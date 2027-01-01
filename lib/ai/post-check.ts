@@ -181,7 +181,13 @@ export function postCheckGeneratedLetter(args: {
       .replace(/\bsyst[ée]matiquement\s+/i, "")
       .replace(/\s{2,}/g, " ")
       .trim();
-    const fixedSentence = softened ? softened[0].toUpperCase() + softened.slice(1) : claim.sentence;
+    const baseSentence = softened ? softened[0].toUpperCase() + softened.slice(1) : claim.sentence;
+    const fixedSentence =
+      claim.supportingEmployer && baseSentence
+        ? args.documentLanguage === "fr"
+          ? `Chez ${claim.supportingEmployer}, ${baseSentence[0].toLowerCase()}${baseSentence.slice(1)}`
+          : `At ${claim.supportingEmployer}, ${baseSentence.startsWith("I ") ? baseSentence : baseSentence[0].toLowerCase() + baseSentence.slice(1)}`
+        : baseSentence;
     if (fixedSentence !== claim.sentence && text.includes(claim.sentence)) {
       text = text.replace(claim.sentence, fixedSentence);
       const toolList = claim.tools.join(", ");

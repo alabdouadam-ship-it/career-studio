@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import { usePreferences } from "./preferences";
 import { useConfirmAction } from "./confirm-action";
@@ -43,6 +43,12 @@ export function PurgePreview() {
   const [error, setError] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [auditState, setAuditState] = useState<{
+    status: "idle" | "checking" | "done" | "error";
+    checkedAt?: string;
+    lastSuccessAt?: string;
+  }>({ status: "idle" });
+  const auditRequestedRef = useRef(false);
 
   async function reconcileAlertsOnly() {
     if (busy) return;
@@ -75,6 +81,27 @@ export function PurgePreview() {
 
   async function retryAlerts() {
     if (busy) return;
+    const retryableCount =
+      data?.alertHealth?.status === "ok"
+        ? data.alertHealth.pendingOrFailed + data.alertHealth.expiredProcessing
+        : data?.failedAlerts?.status === "ok"
+          ? data.failedAlerts.count
+          : 0;
+    const ok = await confirm({
+      title: t("Relancer l’envoi des alertes en file ?", "Retry sending queued alerts?"),
+      subject: t(
+        `${retryableCount} alerte(s) en attente/échec ou à verrou expiré`,
+        `${retryableCount} pending/failed or expired-lease alert(s)`,
+      ),
+      description: t(
+        "Seules les alertes déjà présentes dans la file seront relancées. Les événements manquants ne sont pas envoyés sans synchronisation préalable.",
+        "Only alerts already present in the outbox will be retried. Missing events are not sent without explicit backfill first.",
+      ),
+      action: t("Envoyer maintenant", "Send now"),
+      destructive: false,
+    });
+    if (!ok) return;
+
     setBusy(true);
     setNotice("");
     try {
@@ -83,16 +110,37 @@ export function PurgePreview() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "retry" }),
       });
-      if (!r.ok) {
-        setNotice(t("Impossible de relancer les alertes e-mail.", "Could not retry email alerts."));
-      } else {
-        const res = (await r.json()) as { delivered?: number; failed?: number; superseded?: number; reconciled?: number };
+      const res = (await r.json().catch(() => null)) as {
+        delivered?: number;
+        failed?: number;
+        superseded?: number;
+        unavailable?: number;
+        listFailed?: boolean;
+        reconcileFailed?: boolean;
+      } | null;
+      if (!r.ok || res?.listFailed) {
         setNotice(
-          t(
-            `Relance terminée : ${res.reconciled ?? 0} récupérée(s), ${res.delivered ?? 0} envoyée(s), ${res.failed ?? 0} en échec, ${res.superseded ?? 0} obsolète(s).`,
-            `Retry finished: ${res.reconciled ?? 0} backfilled, ${res.delivered ?? 0} delivered, ${res.failed ?? 0} failed, ${res.superseded ?? 0} superseded.`,
-          ),
+          res?.listFailed
+            ? t(
+                "Échec de lecture de la file d’alertes : aucun e-mail n’a été envoyé. Réessayez ou vérifiez les journaux serveur.",
+                "Failed to read the alert queue: no emails were sent. Retry or check server logs.",
+              )
+            : t("Impossible de relancer les alertes e-mail.", "Could not retry email alerts."),
         );
+      } else {
+        const unavailableCount = res?.unavailable ?? 0;
+        const base = t(
+          `Relance terminée : ${res?.delivered ?? 0} envoyée(s), ${res?.failed ?? 0} en échec, ${res?.superseded ?? 0} obsolète(s)`,
+          `Retry finished: ${res?.delivered ?? 0} delivered, ${res?.failed ?? 0} failed, ${res?.superseded ?? 0} superseded`,
+        );
+        const extra =
+          unavailableCount > 0 || res?.reconcileFailed
+            ? t(
+                `, ${unavailableCount} indisponible(s) (vérification partielle).`,
+                `, ${unavailableCount} unavailable (partial check).`,
+              )
+            : ".";
+        setNotice(base + extra);
       }
       setRevision((v) => v + 1);
     } catch {
@@ -111,10 +159,24 @@ export function PurgePreview() {
         if (!c.signal.aborted) {
           setData(d);
           setError(false);
+          const wasAudit = auditRequestedRef.current;
+          auditRequestedRef.current = false;
+          setAuditState({
+            status: wasAudit ? "done" : "idle",
+            checkedAt: d.asOf,
+            lastSuccessAt: d.asOf,
+          });
         }
       })
       .catch(() => {
-        if (!c.signal.aborted) setError(true);
+        if (!c.signal.aborted) {
+          setError(true);
+          const wasAudit = auditRequestedRef.current;
+          auditRequestedRef.current = false;
+          if (wasAudit) {
+            setAuditState((prev) => ({ status: "error", lastSuccessAt: prev.lastSuccessAt }));
+          }
+        }
       });
     return () => c.abort();
   }, [page, revision]);
@@ -231,13 +293,16 @@ export function PurgePreview() {
               <button
                 type="button"
                 className="button button-outline small-button"
-                disabled={busy}
+                disabled={busy || auditState.status === "checking"}
                 onClick={() => {
-                  setNotice(t("Vérification de la file d’alertes en cours…", "Auditing alert queue…"));
+                  auditRequestedRef.current = true;
+                  setAuditState((prev) => ({ status: "checking", lastSuccessAt: prev.lastSuccessAt }));
                   setRevision((v) => v + 1);
                 }}
               >
-                {t("Vérifier la file (sans envoi)", "Audit alert queue (no send)")}
+                {auditState.status === "checking"
+                  ? t("Vérification en cours…", "Auditing…")
+                  : t("Vérifier la file (sans envoi)", "Audit alert queue (no send)")}
               </button>
               {data.alertHealth?.status === "ok" && data.alertHealth.missingAlerts > 0 && (
                 <button
@@ -249,12 +314,28 @@ export function PurgePreview() {
                   {t("Synchroniser les manquants (sans envoi)", "Backfill missing (no send)")}
                 </button>
               )}
-              {data.failedAlerts.status === "ok" && data.failedAlerts.count > 0 && (
+              {((data.alertHealth?.status === "ok" && (data.alertHealth.pendingOrFailed + data.alertHealth.expiredProcessing) > 0) ||
+                (!data.alertHealth && data.failedAlerts.status === "ok" && data.failedAlerts.count > 0)) && (
                 <button type="button" className="button button-outline small-button" disabled={busy} onClick={() => void retryAlerts()}>
                   {t("Réessayer l’envoi (manuel)", "Retry sending (manual)")}
                 </button>
               )}
             </div>
+            {auditState.status !== "idle" && (
+              <small role="status" style={{ opacity: 0.85 }}>
+                {auditState.status === "checking"
+                  ? t("Vérification de la file d’alertes en cours…", "Auditing alert queue…")
+                  : auditState.status === "done" && auditState.checkedAt
+                    ? t(
+                        `File vérifiée à ${new Date(auditState.checkedAt).toLocaleTimeString(locale)}.`,
+                        `Alert queue audited at ${new Date(auditState.checkedAt).toLocaleTimeString(locale)}.`,
+                      )
+                    : t(
+                        `Échec de la vérification de la file${auditState.lastSuccessAt ? ` (dernier succès : ${new Date(auditState.lastSuccessAt).toLocaleTimeString(locale)})` : ""}.`,
+                        `Alert queue audit failed${auditState.lastSuccessAt ? ` (last success: ${new Date(auditState.lastSuccessAt).toLocaleTimeString(locale)})` : ""}.`,
+                      )}
+              </small>
+            )}
           </div>
         </div>
       )}

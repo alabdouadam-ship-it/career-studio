@@ -31,11 +31,12 @@ export async function POST(request: Request) {
       store,
       send: notifyAdminEmail,
       limit: 25,
+      includeReconcile: false,
     });
     return Response.json(
       { mode, ...result },
       {
-        status: result.reconcileFailed && result.checked === 0 ? 503 : 200,
+        status: result.listFailed || (result.reconcileFailed && result.checked === 0) ? 503 : 200,
         headers: { "Cache-Control": "private, no-store" },
       },
     );

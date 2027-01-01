@@ -4,6 +4,7 @@
  * and `pdfjs-dist` across BOTH a short and a long synthetic candidate fixture.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -150,7 +151,10 @@ async function runCase(name, { profile, experiences, skills, letterText, headerO
   }
 
   const fullText = pageTexts.join("\n");
-  const cvNonWsChars = pageTexts.slice(0, -1).join("").replace(/\s+/g, "").length;
+  const cvRawJoined = pageTexts.slice(0, -1).join(" ");
+  const cvNonWsChars = cvRawJoined.replace(/\s+/g, "").length;
+  const cvNormalizedText = cvRawJoined.replace(/\s+/g, " ").trim();
+  const cvTextSha256 = createHash("sha256").update(cvNormalizedText, "utf8").digest("hex");
   const letterPageText = pageTexts[pageTexts.length - 1] ?? "";
   const isA4 = pageSummaries.every((s) => Math.abs(s.widthPt - 595) <= 4 && Math.abs(s.heightPt - 842) <= 4);
 
@@ -160,6 +164,7 @@ async function runCase(name, { profile, experiences, skills, letterText, headerO
     numPages: doc.numPages,
     cvPages: Math.max(0, doc.numPages - 1),
     cvNonWsChars,
+    cvTextSha256,
     a4Portrait: isA4,
     pages: pageSummaries,
     letterNameCount: (letterPageText.match(new RegExp(profile.name, "gi")) ?? []).length,
@@ -305,6 +310,7 @@ Camille Synth`;
     long11Normal.numPages >= 3 && // Multi-page CV (>=2 CV pages) + 1 letter page
     long11Compact.numPages < long11Normal.numPages && // Compact layout genuinely reduces page count
     long11Normal.cvNonWsChars === long11Compact.cvNonWsChars && // Exact zero text loss when compacting
+    long11Normal.cvTextSha256 === long11Compact.cvTextSha256 && // Exact normalized text & reading-order equality
     long11Normal.pages.every((p) => p.chars > 0) &&
     long11Compact.pages.every((p) => p.chars > 0) &&
     !long11Normal.leakedConfirmationsOrNotes &&

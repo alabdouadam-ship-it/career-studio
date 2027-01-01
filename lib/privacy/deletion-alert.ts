@@ -424,6 +424,8 @@ export async function retryPendingDeletionAlerts(args: {
   limit?: number;
   workerOwner?: string;
   leaseSeconds?: number;
+  /** Set false when manual sending must NOT silently backfill unreviewed historical missing events. */
+  includeReconcile?: boolean;
 }): Promise<{
   checked: number;
   delivered: number;
@@ -432,13 +434,37 @@ export async function retryPendingDeletionAlerts(args: {
   unavailable: number;
   reconciled: number;
   reconcileFailed: boolean;
+  listFailed: boolean;
 }> {
   const log = args.logger ?? safeLogError;
   const owner = args.workerOwner ?? `retry-${randomUUID().slice(0, 8)}`;
-  const reconcileOutcome = await runReconcileHook(args.store, args.limit ?? 25, log);
+  const shouldReconcile = args.includeReconcile !== false;
+  const reconcileOutcome = shouldReconcile
+    ? await runReconcileHook(args.store, args.limit ?? 25, log)
+    : ({ ok: true as const, reconciled: 0 });
   const reconciled = reconcileOutcome.ok ? reconcileOutcome.reconciled : 0;
   const reconcileFailed = !reconcileOutcome.ok;
-  const rows = await args.store.listPendingOrFailed(args.limit ?? 25);
+  let rows: DeletionAlertRecord[];
+  try {
+    rows = await args.store.listPendingOrFailed(args.limit ?? 25);
+    if (!Array.isArray(rows)) {
+      throw new Error("invalid_alert_list");
+    }
+  } catch (error) {
+    log("PRIVACY_DELETION_ALERT_LIST_ERROR", {
+      reason: redactForLog(error instanceof Error ? error.message : "list_error", 120),
+    });
+    return {
+      checked: 0,
+      delivered: 0,
+      failed: 0,
+      superseded: 0,
+      unavailable: (reconcileFailed ? 1 : 0) + 1,
+      reconciled,
+      reconcileFailed,
+      listFailed: true,
+    };
+  }
   let delivered = 0;
   let failed = 0;
   let superseded = 0;
@@ -517,7 +543,7 @@ export async function retryPendingDeletionAlerts(args: {
     else failed += 1;
   }
 
-  return { checked: rows.length, delivered, failed, superseded, unavailable, reconciled, reconcileFailed };
+  return { checked: rows.length, delivered, failed, superseded, unavailable, reconciled, reconcileFailed, listFailed: false };
 }
 
 type SupabaseLikeClient = {
@@ -608,7 +634,13 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
         .or(`status.in.(pending,failed),and(status.eq.processing,lease_expires_at.lt.${now})`)
         .order("updated_at", { ascending: true })
         .limit(limit);
-      if (error || !Array.isArray(data)) return [];
+      if (error || !Array.isArray(data)) {
+        const raw =
+          error && typeof error === "object" && "message" in error
+            ? String((error as { message?: unknown }).message || "alert_list_read_error")
+            : "invalid_alert_list_response";
+        throw new Error(redactForLog(raw, 120));
+      }
       return data.map((row: Record<string, unknown>) => ({
         userId: String(row.user_id),
         revision: Number(row.revision ?? 0),

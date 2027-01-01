@@ -7,6 +7,8 @@ import { buildLetterWordBlocks, detectLetterHeaderPresence, type LetterHeaderOpt
 import { prepareLetterForExport } from "@/lib/career/letter-header";
 import { buildExportFileBase } from "@/lib/career/export-filename";
 import { formatGenerationFailureNotice } from "@/lib/career/generation-feedback";
+import { inspectOfferInput } from "@/lib/career/offer-sanity";
+import { verifyExpectedPrices } from "@/lib/points/client";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
 import { useConfirmAction } from "@/components/confirm-action";
@@ -96,7 +98,7 @@ import {
 } from "@/components/ui/select";
 import { signOut } from "@/app/auth/actions";
 import { usePreferences, PreferenceControls, LanguageControls } from "@/components/preferences";
-import { PointsAvailabilityNotice, PointsBadge, PointsWallet, PointCost, useWalletPricingReady } from "@/components/points-wallet";
+import { clearWalletCache, PointsAvailabilityNotice, PointsBadge, PointsWallet, PointCost, useWalletPricingReady } from "@/components/points-wallet";
 import { WorkspaceSupport } from "./workspace-support";
 import { SupportNotifications } from "@/components/support-notifications";
 import { CareerCalendar } from "@/components/career-calendar";
@@ -1764,18 +1766,36 @@ export default function CareerWorkspace({
 
   // AI compares the profile with the offer by meaning, not shared words, and
   // returns a fit score, strengths, gaps, and an application recommendation.
-  async function analyzeMatch() {
+  async function analyzeMatch(billing?: { expectedPrice?: number; expectedUserId?: string }) {
     if (analyzingMatch || !jobOffer.trim()) return;
+    const sanity = inspectOfferInput(jobOffer, jobTitle, company);
+    if (sanity.suspicious) {
+      const warning =
+        locale === "fr"
+          ? sanity.reason === "ui_dump"
+            ? "Le texte collé ressemble à une page d’interface plutôt qu’à une offre d’emploi. Voulez-vous quand même lancer l’analyse payante ? (Annulez pour corriger le texte sans consommer de points.)"
+            : "Le texte collé ne contient pas les repères habituels d’une offre d’emploi (poste, missions, compétences). Voulez-vous quand même lancer l’analyse payante ? (Annulez pour vérifier le texte sans consommer de points.)"
+          : sanity.reason === "ui_dump"
+            ? "The pasted text looks like an interface page rather than a job offer. Continue with the paid analysis anyway? (Cancel to fix the text without spending points.)"
+            : "The pasted text lacks typical job-offer details (role, responsibilities, skills). Continue with the paid analysis anyway? (Cancel to review the text without spending points.)";
+      if (!window.confirm(warning)) return;
+    }
     const startKey = matchKey;
     const startApplication = currentApplication;
     setAnalyzingMatch(true);
     setJobMatchError("");
     try {
-      const result = await requestAI({
-        task: "analyze_job",
-        context: JSON.stringify({ ...minimizedCareerFacts(workspace, "analyze_job"), jobTitle, company, jobOffer }),
-        language: locale,
-      });
+      const result = await requestAI(
+        {
+          task: "analyze_job",
+          context: JSON.stringify({ ...minimizedCareerFacts(workspace, "analyze_job"), jobTitle, company, jobOffer }),
+          language: locale,
+        },
+        undefined,
+        locale,
+        undefined,
+        billing,
+      );
       const profileEvidenceText = [
         workspace.profile.summary,
         ...workspace.education.map((e) => `${e.qualification} ${e.institution} ${e.details}`),
@@ -2155,7 +2175,10 @@ export default function CareerWorkspace({
 
   // Generate a saved CV snapshot with or without an offer, honoring the owner
   // instructions. Provider failures fall back to confirmed profile facts.
-  async function generateDocuments(docs: GeneratedDoc[]) {
+  async function generateDocuments(
+    docs: GeneratedDoc[],
+    billing?: { expectedPrices?: Partial<Record<GeneratedDoc, number>>; expectedUserId?: string },
+  ) {
     if (!docs.length || generating.length) return;
     const replacing =
       (docs.includes("letter") && generated && Boolean(letterDraft.trim())) ||
@@ -2175,12 +2198,52 @@ export default function CareerWorkspace({
     setGenerationNotices((current) =>
       current.filter((notice) => !docs.includes(notice.doc)),
     );
+    if (billing?.expectedPrices) {
+      try {
+        await verifyExpectedPrices(
+          docs.map((doc) => ({
+            action: doc === "cv" ? "rewrite_cv" : "generate_letter",
+            expectedPrice: billing.expectedPrices?.[doc],
+          })),
+          locale,
+          { expectedUserId: billing.expectedUserId },
+        );
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "The price changed. Start again to confirm the new price.";
+        setGenerationNotices((current) => [
+          ...current,
+          {
+            id: newId(),
+            doc: docs[0],
+            hadExisting: docs[0] === "cv" ? hadExistingCv : hadExistingLetter,
+            otherDocSucceeded: false,
+            rawReason: message,
+          },
+        ]);
+        setGenerating([]);
+        setStudioStep("review");
+        return;
+      }
+    }
     const [cvResult, letterResult] = await Promise.allSettled([
       tailorCv
-        ? requestAI({ task: "rewrite_cv", context: JSON.stringify({ ...cvFacts, ...job }), language: documentLanguage, instructions: cvInstructions.trim() || undefined }, undefined, locale)
+        ? requestAI(
+            { task: "rewrite_cv", context: JSON.stringify({ ...cvFacts, ...job }), language: documentLanguage, instructions: cvInstructions.trim() || undefined },
+            undefined,
+            locale,
+            undefined,
+            billing ? { expectedPrice: billing.expectedPrices?.cv, expectedUserId: billing.expectedUserId } : undefined,
+          )
         : Promise.resolve(null),
       docs.includes("letter")
-        ? requestAI({ task: "generate_letter", context: JSON.stringify({ language: documentLanguage, ...letterFacts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined }, undefined, locale)
+        ? requestAI(
+            { task: "generate_letter", context: JSON.stringify({ language: documentLanguage, ...letterFacts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined },
+            undefined,
+            locale,
+            undefined,
+            billing ? { expectedPrice: billing.expectedPrices?.letter, expectedUserId: billing.expectedUserId } : undefined,
+          )
         : Promise.resolve(null),
     ]);
     let cvErrorReason: string | null = null;
@@ -2961,6 +3024,7 @@ export default function CareerWorkspace({
                       window.alert(t("Local copies could not be removed. Please try signing out again."));
                       return;
                     }
+                    clearWalletCache();
                     await signOut();
                   }}
                   onSubmit={(event) => {
@@ -5575,7 +5639,7 @@ function CreateDocumentsView({
   analyzingMatch: boolean;
   jobMatchError: string;
   isMatchOutdated: boolean;
-  onAnalyzeMatch: () => void;
+  onAnalyzeMatch: (billing?: { expectedPrice?: number; expectedUserId?: string }) => void;
   onPrepareInterview: () => void;
   applicationId: string;
   applicationName: string;
@@ -5626,7 +5690,10 @@ function CreateDocumentsView({
   onCvLayoutChange: (value: CvLayout | undefined) => void;
   onStructureChange: (value: string) => void;
   onShowLinkedinQrChange: (value: boolean) => void;
-  onGenerate: (docs: GeneratedDoc[]) => void;
+  onGenerate: (
+    docs: GeneratedDoc[],
+    billing?: { expectedPrices?: Partial<Record<GeneratedDoc, number>>; expectedUserId?: string },
+  ) => void;
   onDismissNotice: (notice: string) => void;
   onLetterChange: (value: string) => void;
   onOutputTabChange: (value: OutputTab) => void;
@@ -5637,6 +5704,19 @@ function CreateDocumentsView({
   const { t, locale } = usePreferences();
   const pricing = useWalletPricingReady();
   const paidActionBlocked = !pricing.ready;
+  const generateWithDisplayedPrice = (docs: GeneratedDoc[]) =>
+    onGenerate(docs, {
+      expectedPrices: {
+        cv: pricing.priceFor("rewrite_cv"),
+        letter: pricing.priceFor("generate_letter"),
+      },
+      expectedUserId: pricing.userId,
+    });
+  const analyzeWithDisplayedPrice = () =>
+    onAnalyzeMatch({
+      expectedPrice: pricing.priceFor("analyze_job"),
+      expectedUserId: pricing.userId,
+    });
   const wordCvPreview = useRef<HTMLDivElement>(null);
   const offerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const latestLetterDraft = useRef(letterDraft);
@@ -5763,13 +5843,13 @@ function CreateDocumentsView({
                     {t("Adapt my documents to this offer")} <ArrowRight size={16} />
                   </button>
                   {jobMatch?.verdict !== "not_recommended" && (
-                    <button className="button button-outline" disabled={paidActionBlocked} onClick={onPrepareInterview} type="button">
+                    <button className="button button-outline" disabled={paidActionBlocked || !pricing.isActionReady("prepare_interview")} onClick={onPrepareInterview} type="button">
                       <Sparkles size={16} />
                       {t("Prepare for interview")}
                       <PointCost action="prepare_interview" />
                     </button>
                   )}
-                  <button className={"button " + (isMatchOutdated ? "button-outline" : "button-quiet")} disabled={!canAnalyze || paidActionBlocked} onClick={onAnalyzeMatch} type="button">
+                  <button className={"button " + (isMatchOutdated ? "button-outline" : "button-quiet")} disabled={!canAnalyze || paidActionBlocked || !pricing.isActionReady("analyze_job")} onClick={analyzeWithDisplayedPrice} type="button">
                     {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                     {analyzingMatch ? t("Analyzing with AI…") : t("Analyze again")}
                     <PointCost action="analyze_job" pending={analyzingMatch} />
@@ -5777,7 +5857,7 @@ function CreateDocumentsView({
                 </>
               ) : (
                 <>
-                  <button className="button button-primary" disabled={!canAnalyze || paidActionBlocked} onClick={onAnalyzeMatch} type="button">
+                  <button className="button button-primary" disabled={!canAnalyze || paidActionBlocked || !pricing.isActionReady("analyze_job")} onClick={analyzeWithDisplayedPrice} type="button">
                     {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                     {analyzingMatch ? t("Analyzing with AI…") : t("Analyze the offer")}
                     <PointCost action="analyze_job" pending={analyzingMatch} />
@@ -5914,7 +5994,7 @@ function CreateDocumentsView({
                 <button className="button button-primary" onClick={() => onStepChange("review")} type="button">
                   {t("See my documents")} <ArrowRight size={16} />
                 </button>
-                <button className="button button-outline" disabled={!selectedDocs.length || busy || paidActionBlocked} onClick={() => onGenerate(selectedDocs)} type="button">
+                <button className="button button-outline" disabled={!selectedDocs.length || busy || paidActionBlocked || !pricing.isActionReady(selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter"))} onClick={() => generateWithDisplayedPrice(selectedDocs)} type="button">
                   <Sparkles size={16} />
                   {t("Regenerate")}
                   <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} />
@@ -5922,7 +6002,7 @@ function CreateDocumentsView({
               </>
             ) : (
               <>
-                <button className="button button-primary" disabled={!selectedDocs.length || busy || paidActionBlocked} onClick={() => onGenerate(selectedDocs)} type="button">
+                <button className="button button-primary" disabled={!selectedDocs.length || busy || paidActionBlocked || !pricing.isActionReady(selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter"))} onClick={() => generateWithDisplayedPrice(selectedDocs)} type="button">
                   {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                   {busy ? t("Generating with AI…") : t("Generate")}
                   <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} />
@@ -5945,7 +6025,7 @@ function CreateDocumentsView({
             <div className="studio-stale" role="status">
               <RotateCcw size={15} />
               <span><strong>{t("To review")}: {outdatedDocs.map(doc => t(doc === "cv" ? "CV" : "Letter")).join(" + ")}. </strong>{t(hasJobTarget ? "Your profile, the offer, your AI instructions or the document language changed since these documents were generated." : "Your profile, your AI instructions or the document language changed since these documents were generated.")}</span>
-              <button className="button button-outline small-button" disabled={busy || paidActionBlocked} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}<PointCost action={outdatedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} /></button>
+              <button className="button button-outline small-button" disabled={busy || paidActionBlocked || !pricing.isActionReady(outdatedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter"))} onClick={() => generateWithDisplayedPrice(outdatedDocs)} type="button">{t("Regenerate")}<PointCost action={outdatedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} /></button>
             </div>
           )}
           <div>
@@ -5954,8 +6034,8 @@ function CreateDocumentsView({
                 <strong>{info.headline}</strong> {info.detail}{" "}
                 <button
                   className="button button-outline small-button"
-                  disabled={busy || paidActionBlocked}
-                  onClick={() => onGenerate([info.doc])}
+                  disabled={busy || paidActionBlocked || !pricing.isActionReady(info.retryAction)}
+                  onClick={() => generateWithDisplayedPrice([info.doc])}
                   type="button"
                 >
                   {info.retryLabel}
@@ -6063,14 +6143,14 @@ function CreateDocumentsView({
                   )}
                   {outputTab === "cv" ? (
                     hasJobTarget && cvReady && !isCvOutdated && (
-                      <button className="button button-outline small-button" disabled={busy || paidActionBlocked} onClick={() => onGenerate(["cv"])} type="button">
+                      <button className="button button-outline small-button" disabled={busy || paidActionBlocked || !pricing.isActionReady("rewrite_cv")} onClick={() => generateWithDisplayedPrice(["cv"])} type="button">
                         {generating.includes("cv") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
                         {generating.includes("cv") ? t("Tailoring with AI…") : tailoredCv ? t("Regenerate") : t("Tailor with AI")}
                         <PointCost action="rewrite_cv" pending={generating.includes("cv")} />
                       </button>
                     )
                   ) : !isLetterOutdated && (
-                    <button className="button button-outline small-button" disabled={busy || !letterReady || paidActionBlocked} onClick={() => onGenerate(["letter"])} type="button">
+                    <button className="button button-outline small-button" disabled={busy || !letterReady || paidActionBlocked || !pricing.isActionReady("generate_letter")} onClick={() => generateWithDisplayedPrice(["letter"])} type="button">
                       {generating.includes("letter") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
                       {generating.includes("letter") ? t("Writing with AI…") : generated ? t("Regenerate") : t("Write with AI")}
                       <PointCost action="generate_letter" pending={generating.includes("letter")} />
@@ -6205,7 +6285,7 @@ function CreateDocumentsView({
                   <div className="letter-empty-icon"><Mail size={21} /></div>
                   <h3>{t("Your motivation letter")}</h3>
                   <p>{t("Generate a draft using your profile, job title, company, and the job offer.")}</p>
-                  <button className="button button-primary" disabled={busy || !letterReady || paidActionBlocked} onClick={() => onGenerate(["letter"])} type="button">
+                  <button className="button button-primary" disabled={busy || !letterReady || paidActionBlocked || !pricing.isActionReady("generate_letter")} onClick={() => generateWithDisplayedPrice(["letter"])} type="button">
                     {generating.includes("letter") ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
                     {generating.includes("letter") ? t("Writing with AI…") : t("Write with AI")}
                     <PointCost action="generate_letter" pending={generating.includes("letter")} />

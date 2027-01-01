@@ -5,16 +5,28 @@ import { CheckCircle2, Coins, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { usePreferences } from "@/components/preferences";
 import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
+import { isValidActionPrice } from "@/lib/points/client";
 import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
 
-let cachedWallet: Wallet | null = null;
+let cachedWallet: { userId: string; wallet: Wallet } | null = null;
 let walletRequest: Promise<Wallet> | null = null;
+
+/** Clears the in-memory wallet cache (called on sign-out or session invalidation). */
+export function clearWalletCache() {
+  cachedWallet = null;
+  walletRequest = null;
+}
+
 function fetchWallet() {
   walletRequest ??= fetch("/api/points", { cache: "no-store" })
     .then(async (response) => {
+      if (response.status === 401 || response.status === 403) {
+        clearWalletCache();
+        throw new Error();
+      }
       if (!response.ok) throw new Error();
       const wallet = (await response.json()) as Wallet;
-      cachedWallet = wallet;
+      cachedWallet = { userId: wallet.userId, wallet };
       return wallet;
     })
     .finally(() => {
@@ -40,7 +52,7 @@ function broadcastPointsUpdated() {
 }
 
 function useWallet() {
-  const [data, setData] = useState<Wallet | null>(() => cachedWallet);
+  const [data, setData] = useState<Wallet | null>(() => cachedWallet?.wallet ?? null);
   const [error, setError] = useState(false);
   const refresh = useCallback(async () => {
     try {
@@ -85,16 +97,37 @@ function useWallet() {
 }
 
 /**
- * Exposes whether wallet pricing has loaded cleanly so paid AI action buttons
- * stay disabled until the user can see the actual point cost (or a clear error).
+ * Exposes session-scoped wallet pricing readiness and per-action price validation
+ * so paid AI action buttons stay disabled until valid prices load AND pass the
+ * exact displayed price into authorization.
  */
-export function useWalletPricingReady() {
+export function useWalletPricingReady(actions?: PointAction | PointAction[]) {
   const { data, error, refresh } = useWallet();
+  const isActionReady = useCallback(
+    (target?: PointAction | PointAction[]): boolean => {
+      if (!data || error) return false;
+      if (!target) return true;
+      const list = Array.isArray(target) ? target : [target];
+      return list.every((action) => isValidActionPrice(action, data));
+    },
+    [data, error],
+  );
+  const priceFor = useCallback(
+    (action: PointAction): number | undefined => {
+      if (!data || error) return undefined;
+      if (!data.enabled) return 0;
+      return isValidActionPrice(action, data) ? effectiveActionPrice(action, data) : undefined;
+    },
+    [data, error],
+  );
   return {
-    ready: Boolean(data && !error),
+    ready: isActionReady(actions),
     loading: !data && !error,
     error,
     refresh,
+    userId: data?.userId,
+    priceFor,
+    isActionReady,
   };
 }
 
