@@ -22,6 +22,7 @@ export function pointsMessage(code: string, locale: string) {
     points_insufficient: ["Votre solde de points est insuffisant. Consultez Mes points.", "Insufficient points. Open My points."],
     points_running: ["Cette opération est encore en cours. Réessayez plus tard avec la même demande.", "This operation is still running. Retry the same request later."],
     points_price_changed: ["Le tarif a changé. Relancez la demande pour confirmer le nouveau prix.", "The price changed. Start again to confirm the new price."],
+    points_session_changed: ["Votre session a changé ou a expiré. Actualisez la page et reconnectez-vous avant de relancer la demande.", "Your session changed or expired. Refresh the page and sign in again before retrying."],
     points_recovery_pending: ["Le résultat est en cours de sauvegarde. Réessayez la même demande ou consultez Mes points.", "The result is being saved. Retry the same request or open My points."],
     points_cancelled: ["Opération annulée. Aucun point consommé.", "Cancelled. No points consumed."],
     points_result_deleted: ["Ce résultat a été supprimé avec les données du profil. Une nouvelle demande sera une nouvelle opération.", "This result was deleted with your profile data. A new request will be a new operation."],
@@ -75,7 +76,7 @@ export async function authorizePointsBatch(
   const wallet = (await response.json()) as Wallet;
   if (options?.expectedUserId && wallet.userId !== options.expectedUserId) {
     if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
-    throw new Error(pointsMessage("points_price_changed", locale));
+    throw new Error(pointsMessage("points_session_changed", locale));
   }
 
   // Phase 1: Validate EVERY item and combined balance BEFORE mutating pending state.
@@ -165,7 +166,7 @@ export async function verifyExpectedPrices(
   const wallet = (await response.json()) as Wallet;
   if (options?.expectedUserId && wallet.userId !== options.expectedUserId) {
     if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
-    throw new Error(pointsMessage("points_price_changed", locale));
+    throw new Error(pointsMessage("points_session_changed", locale));
   }
   const prices: Partial<Record<PointAction, number>> = {};
   for (const item of items) {
@@ -198,7 +199,7 @@ export async function authorizePoints(
   const wallet = await response.json() as Wallet;
   if (options?.expectedUserId && wallet.userId !== options.expectedUserId) {
     if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
-    throw new Error(pointsMessage("points_price_changed", locale));
+    throw new Error(pointsMessage("points_session_changed", locale));
   }
   const key = "career-points:" + wallet.userId + ":" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
   let previous = pending.get(key);

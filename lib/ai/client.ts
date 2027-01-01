@@ -1,6 +1,31 @@
-import type { AIRequest } from "./engine";
-import { translate, type Locale } from "../i18n";
-import { authorizePoints, pointsFailure, type AuthorizePointsOptions } from "../points/client";
+import type { AIRequest } from "./engine.ts";
+import { translate, type Locale } from "../i18n.ts";
+import { authorizePoints, pointsFailure, type AuthorizePointsOptions } from "../points/client.ts";
+
+export const MAX_AI_CONTEXT_CHARS = 60000;
+
+export function validateAIContextLength(
+  request: Pick<AIRequest, "context" | "language">,
+  messageLanguage?: Locale,
+): void {
+  if (request.context.trim().length > MAX_AI_CONTEXT_CHARS) {
+    throw new Error(
+      translate(
+        messageLanguage ?? request.language ?? "fr",
+        "The profile and offer exceed 60,000 characters. Shorten the supplied text before trying again.",
+      ),
+    );
+  }
+}
+
+export function validateAIRequestsBatch(
+  requests: Array<Pick<AIRequest, "context" | "language">>,
+  messageLanguage?: Locale,
+): void {
+  for (const request of requests) {
+    validateAIContextLength(request, messageLanguage);
+  }
+}
 
 // This is the only AI entry point the browser needs. No provider information.
 // Errors carry the translated message and, when known, a short status such as
@@ -13,14 +38,7 @@ export async function requestAI(
   regenerationOf?: string,
   billingOptions?: AuthorizePointsOptions,
 ): Promise<{ text: string; operationId?: string }> {
-  if (request.context.trim().length > 60000) {
-    throw new Error(
-      translate(
-        messageLanguage ?? request.language ?? "fr",
-        "The profile and offer exceed 60,000 characters. Shorten the supplied text before trying again.",
-      ),
-    );
-  }
+  validateAIContextLength(request, messageLanguage);
   const locale = messageLanguage ?? request.language ?? "fr";
   const action = request.task === "structure_experience" && regenerationOf ? "regenerate_experience" : request.task;
   const billing =

@@ -15,10 +15,25 @@ export class StaleWalletResponseError extends Error {
   }
 }
 
+export class WalletUnauthorizedError extends Error {
+  constructor() {
+    super("wallet_unauthorized");
+    this.name = "WalletUnauthorizedError";
+  }
+}
+
+export type WalletCacheEvent = {
+  kind: "cleared" | "unauthorized" | "updated";
+  epoch: number;
+  wallet: Wallet | null;
+};
+
 /**
- * Epoch-fenced, abort-aware wallet cache so a slow response from a previous
- * session (User A) or an older request can NEVER overwrite the cache after
- * `clear()` or after a newer response (User B) has landed.
+ * Epoch-fenced, abort-aware, subscribable wallet cache:
+ * - Stale responses (200, 401, 403, or 500) from a previous epoch (User A) are
+ *   discarded via `StaleWalletResponseError` without touching User B's cache or UI.
+ * - Active-session 401/403 immediately clears the cache AND notifies all mounted
+ *   subscribers (`kind: "unauthorized"`) so old balances/prices/buttons disappear at once.
  */
 export function createWalletCache(fetcher: WalletFetcher) {
   let cached: { userId: string; wallet: Wallet; epoch: number } | null = null;
@@ -31,8 +46,26 @@ export function createWalletCache(fetcher: WalletFetcher) {
     controller: AbortController;
     promise: Promise<Wallet>;
   } | null = null;
+  const listeners = new Set<(event: WalletCacheEvent) => void>();
 
-  function clear() {
+  function emit(event: WalletCacheEvent) {
+    for (const listener of listeners) {
+      try {
+        listener(event);
+      } catch {
+        /* ignore subscriber errors */
+      }
+    }
+  }
+
+  function subscribe(listener: (event: WalletCacheEvent) => void): () => void {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
+
+  function clearInternal(emitKind: "cleared" | "unauthorized") {
     epoch += 1;
     if (inFlight) {
       try {
@@ -43,6 +76,11 @@ export function createWalletCache(fetcher: WalletFetcher) {
       inFlight = null;
     }
     cached = null;
+    emit({ kind: emitKind, epoch, wallet: null });
+  }
+
+  function clear() {
+    clearInternal("cleared");
   }
 
   function getCached(): Wallet | null {
@@ -64,15 +102,20 @@ export function createWalletCache(fetcher: WalletFetcher) {
     const promise = fetcher(controller.signal)
       .then(async (response) => {
         if (response.status === 401 || response.status === 403) {
-          if (reqEpoch === epoch) clear();
-          throw new Error("wallet_unauthorized");
+          // Stale 401/403 from an earlier session MUST NOT wipe the newer active session.
+          if (reqEpoch !== epoch || controller.signal.aborted) {
+            throw new StaleWalletResponseError();
+          }
+          clearInternal("unauthorized");
+          throw new WalletUnauthorizedError();
         }
         if (!response.ok) {
+          if (reqEpoch !== epoch || controller.signal.aborted) {
+            throw new StaleWalletResponseError();
+          }
           throw new Error("wallet_fetch_failed");
         }
         const wallet = await response.json();
-        // Fence: discard any response from a cleared/previous epoch, aborted controller,
-        // or superseded request so stale User A data can NEVER overwrite User B.
         if (
           reqEpoch !== epoch ||
           controller.signal.aborted ||
@@ -82,6 +125,7 @@ export function createWalletCache(fetcher: WalletFetcher) {
         }
         latestAppliedRequestId = reqId;
         cached = { userId: wallet.userId, wallet, epoch: reqEpoch };
+        emit({ kind: "updated", epoch: reqEpoch, wallet });
         return wallet;
       })
       .finally(() => {
@@ -94,7 +138,7 @@ export function createWalletCache(fetcher: WalletFetcher) {
     return promise;
   }
 
-  return { clear, getCached, getEpoch, fetchLatest };
+  return { clear, getCached, getEpoch, fetchLatest, subscribe };
 }
 
 export const walletCache = createWalletCache((signal) =>

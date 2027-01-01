@@ -111,7 +111,7 @@ import { ApplicationNextAction } from "@/components/application-next-action";
 import { ApplicationTracker } from "@/components/application-tracker";
 import { loadTrackers } from "@/app/actions/tracker";
 import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from "@/lib/career/tracker";
-import { requestAI } from "@/lib/ai/client";
+import { requestAI, validateAIRequestsBatch } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, parseGeneratedLetter, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
 import { postCheckGeneratedCv, postCheckGeneratedLetter, postCheckJobMatch } from "@/lib/ai/post-check";
 import { extractDocumentText } from "@/lib/document-text";
@@ -2207,6 +2207,10 @@ export default function CareerWorkspace({
 
     let batchGrants: Record<string, { headers: Record<string, string>; complete: () => void }> = {};
     try {
+      validateAIRequestsBatch(
+        [cvRequest, letterRequest].filter((req): req is NonNullable<typeof req> => Boolean(req)),
+        locale,
+      );
       const batchItems = [
         ...(cvRequest
           ? [{ key: "cv", action: "rewrite_cv" as const, fingerprint: JSON.stringify(cvRequest), expectedPrice: billing?.expectedPrices?.cv }]

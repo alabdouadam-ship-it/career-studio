@@ -6,7 +6,7 @@ import Link from "next/link";
 import { usePreferences } from "@/components/preferences";
 import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
 import { isValidActionPrice } from "@/lib/points/client";
-import { StaleWalletResponseError, walletCache } from "@/lib/points/wallet-cache";
+import { StaleWalletResponseError, WalletUnauthorizedError, walletCache } from "@/lib/points/wallet-cache";
 import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
 
 /** Clears the in-memory wallet cache and aborts any in-flight request (called on sign-out or session invalidation). */
@@ -46,12 +46,31 @@ function useWallet() {
         setError(false);
       }
     } catch (err) {
+      if (err instanceof WalletUnauthorizedError) {
+        setData(null);
+        setError(true);
+        return;
+      }
       if (err instanceof StaleWalletResponseError || walletCache.getEpoch() !== reqEpoch) return;
+      setData(null);
       setError(true);
     }
   }, []);
   useEffect(() => {
     let mounted = true;
+    const unsubscribe = walletCache.subscribe((event) => {
+      if (!mounted) return;
+      if (event.kind === "updated") {
+        setData(event.wallet);
+        setError(false);
+      } else if (event.kind === "unauthorized") {
+        setData(null);
+        setError(true);
+      } else {
+        setData(null);
+        setError(false);
+      }
+    });
     const reqEpoch = walletCache.getEpoch();
     void fetchWallet().then(
       (value) => {
@@ -61,8 +80,15 @@ function useWallet() {
         }
       },
       (err) => {
+        if (!mounted) return;
+        if (err instanceof WalletUnauthorizedError) {
+          setData(null);
+          setError(true);
+          return;
+        }
         if (err instanceof StaleWalletResponseError || walletCache.getEpoch() !== reqEpoch) return;
-        if (mounted) setError(true);
+        setData(null);
+        setError(true);
       },
     );
     const onLocalUpdate = () => {
@@ -89,6 +115,7 @@ function useWallet() {
     window.addEventListener("storage", onStorage);
     return () => {
       mounted = false;
+      unsubscribe();
       window.removeEventListener("points-updated", onLocalUpdate);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);

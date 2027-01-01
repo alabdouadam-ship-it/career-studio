@@ -69,6 +69,7 @@ export function inspectOfferInput(
   company?: string,
 ): OfferSanityResult {
   const clean = offerText.trim();
+  void jobTitle;
   void company;
   if (clean.length < 30) {
     return { suspicious: true, reason: "missing_offer_signals" };
@@ -101,10 +102,9 @@ export function inspectOfferInput(
     return { suspicious: true, reason: "ui_dump" };
   }
 
-  const hasJobSignal =
-    APPLY_PHRASE_RE.test(clean) ||
-    JOB_OFFER_SIGNAL_RE.test(clean) ||
-    JOB_OFFER_SIGNAL_RE.test((jobTitle ?? "").trim());
+  // Require an independent job-offer signal in the body text itself so a filled
+  // jobTitle alone cannot mask non-offer text like "Welcome back. Here are your saved documents."
+  const hasJobSignal = APPLY_PHRASE_RE.test(clean) || JOB_OFFER_SIGNAL_RE.test(clean);
 
   const lines = clean
     .split(/\r?\n/)
