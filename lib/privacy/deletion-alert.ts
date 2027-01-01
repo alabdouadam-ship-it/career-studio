@@ -58,6 +58,11 @@ export type DeletionAlertStore = {
   }) => Promise<void>;
   listPendingOrFailed: (limit: number) => Promise<DeletionAlertRecord[]>;
   isRequestStillCurrent: (entry: Pick<DeletionAlertRecord, "userId" | "revision" | "action">) => Promise<boolean>;
+  /**
+   * Optional atomic claim guard preventing two concurrent retry workers from
+   * dispatching duplicate emails for the same outbox row.
+   */
+  claimForRetry?: (entry: Pick<DeletionAlertRecord, "userId" | "revision" | "action">) => Promise<boolean>;
 };
 
 const NON_TRANSIENT_REASONS = new Set([
@@ -222,6 +227,15 @@ export async function retryPendingDeletionAlerts(args: {
       continue;
     }
 
+    if (args.store.claimForRetry) {
+      const claimed = await args.store.claimForRetry({
+        userId: row.userId,
+        revision: row.revision,
+        action: row.action,
+      });
+      if (!claimed) continue;
+    }
+
     const res = await deliverDeletionAdminAlert({
       action: row.action,
       userId: row.userId,
@@ -343,6 +357,18 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
       if (currentRevision !== entry.revision) return false;
       if (entry.action === "request" && isCancelled) return false;
       return true;
+    },
+    async claimForRetry(entry) {
+      const now = new Date().toISOString();
+      const { data, error } = await db
+        .from("deletion_admin_alerts")
+        .update({ status: "pending", updated_at: now })
+        .eq("user_id", entry.userId)
+        .eq("revision", entry.revision)
+        .eq("action", entry.action)
+        .in("status", ["pending", "failed"])
+        .select("id");
+      return !error && Array.isArray(data) && data.length > 0;
     },
   };
 }

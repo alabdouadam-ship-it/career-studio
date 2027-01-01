@@ -26,6 +26,10 @@ const ONGOING_CUE_RE =
 const MONTH_UNCERTAIN_RE =
   /(?:مش\s*متذكر\s*الشهر|ما\s*بتذكر\s*الشهر|لا\s*أذكر\s*الشهر|غير\s*متأكد\s*من\s*الشهر|maybe\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|not\s+sure\s+(?:about\s+)?the\s+month|peut-être\s+(?:janv|f[ée]vr|mars|avr|mai|juin|juil|ao[ûu]t|sept|oct|nov|d[ée]c)|ne\s+me\s+souviens\s+pas\s+du\s+mois)/i;
 
+// Approximate year cues without explicit start/end boundaries
+const APPROX_YEAR_RE =
+  /(?:(?:حوالي|تقريب[اًا]|نحو|قرابة)\s*(19\d{2}|20\d{2})|\b(?:around|about|roughly|circa)\s+(19\d{2}|20\d{2})\b|\b(?:vers|environ|autour\s+de)\s+(19\d{2}|20\d{2})\b)/i;
+
 // Bare working-year phrases without start/end boundaries
 const BARE_YEAR_PERIOD_RE =
   /(?:(?:عملت|اشتغلت|كنت\s+موظف|كنت\s+أعمل)[^\n.؟?!]{0,60}(?:خلال|في\s+سنة|في\s+عام|سنة|عام)\s*(19\d{2}|20\d{2})|(?:worked|employed)[^\n.?!]{0,40}\b(?:in|during)\s+(19\d{2}|20\d{2})\b|(?:travaill[ée]|employ[ée])[^\n.?!]{0,40}\b(?:en|pendant|durant)\s+(19\d{2}|20\d{2})\b)/i;
@@ -93,7 +97,8 @@ export function normalizeVoiceExperienceDates(
   const hasBothSameYear = BOTH_SAME_YEAR_RE.test(text);
   const hasStartCue = !refusesBoth && START_CUE_RE.test(text);
   const hasEndCue = !refusesBoth && END_CUE_RE.test(text);
-  const isBareYearPeriod = !refusesBoth && !hasStartCue && !hasEndCue && BARE_YEAR_PERIOD_RE.test(text);
+  const isBareYearPeriod =
+    !refusesBoth && !hasStartCue && !hasEndCue && (BARE_YEAR_PERIOD_RE.test(text) || APPROX_YEAR_RE.test(text));
 
   // Rule 1: Never invent a month when the speaker explicitly expressed month uncertainty.
   if (MONTH_UNCERTAIN_RE.test(text)) {

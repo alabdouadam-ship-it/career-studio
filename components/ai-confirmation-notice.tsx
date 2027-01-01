@@ -21,7 +21,11 @@ export function AiConfirmationNotice({
   const { t, locale } = usePreferences();
   const hasPoints = Boolean(points?.length);
   return (
-    <aside className={hasPoints ? "ai-confirmation-notice has-questions" : "ai-confirmation-notice"}>
+    <aside
+      data-confirmation-notice="true"
+      tabIndex={-1}
+      className={hasPoints ? "ai-confirmation-notice has-questions" : "ai-confirmation-notice"}
+    >
       <div className="ai-confirmation-head">
         {compact ? (
           <details className="ai-confirmation-disclaimer">
@@ -52,15 +56,26 @@ export function AiConfirmationNotice({
                   <button
                     type="button"
                     className="text-button ai-confirmation-resolve"
+                    title={
+                      locale === "fr"
+                        ? "Ferme uniquement ce rappel de relecture ; ne modifie pas votre profil et ne prouve pas un prérequis."
+                        : "Dismisses this review reminder only; does not edit your profile or prove eligibility."
+                    }
                     onClick={() => onResolve(point)}
                   >
-                    {locale === "fr" ? "Confirmer" : "Resolved"}
+                    {locale === "fr" ? "Marquer comme relu" : "Mark reviewed"}
                   </button>
                 )}
               </li>
             ))}
           </ul>
-          {!compact && <p>{t("Answer only with facts you can confirm. These questions are not established facts.")}</p>}
+          <p className="ai-confirmation-note">
+            {onResolve
+              ? locale === "fr"
+                ? "Cliquer sur « Marquer comme relu » ferme uniquement ce rappel ; cela ne modifie pas votre profil et ne prouve pas un prérequis."
+                : "Clicking “Mark reviewed” only dismisses this reminder; it does not edit your profile or prove eligibility."
+              : t("Answer only with facts you can confirm. These questions are not established facts.")}
+          </p>
         </>
       )}
     </aside>

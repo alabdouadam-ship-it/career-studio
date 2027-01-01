@@ -108,6 +108,7 @@ import { loadTrackers } from "@/app/actions/tracker";
 import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from "@/lib/career/tracker";
 import { requestAI } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, parseGeneratedLetter, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
+import { normalizeEligibilityConfirmations } from "@/lib/ai/eligibility";
 import { extractDocumentText } from "@/lib/document-text";
 import { safeSlice, stripInvisibleControlChars } from "@/lib/text-safe";
 
@@ -2167,7 +2168,11 @@ export default function CareerWorkspace({
         try {
           next = sanitizeTailoredCv(tailoredCvSchema.parse(JSON.parse(cvResult.value.text)), workspace.experiences, workspace.skills);
           // A new version keeps the experience order the user chose.
-          next = { ...next, experienceOrder: cvOrder };
+          next = {
+            ...next,
+            confirmations: normalizeEligibilityConfirmations(next.confirmations, application.jobOffer, documentLanguage),
+            experienceOrder: cvOrder,
+          };
         } catch {
           notices.push("cv:AI returned an unusable response. Please try again.");
         }
@@ -2195,12 +2200,13 @@ export default function CareerWorkspace({
           notices.push("letter:AI returned an unusable response. Please try again.");
         } else {
           const text = parsed.letterText;
+          const normalizedConfirmations = normalizeEligibilityConfirmations(parsed.confirmations, application.jobOffer, documentLanguage);
           const method = "ai" as const;
           setLetterDraft(text);
-          setLetterConfirmations(parsed.confirmations);
+          setLetterConfirmations(normalizedConfirmations);
           setLetterSnapshot(startLetterKey);
-          application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey, letterConfirmations: parsed.confirmations };
-          recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000), confirmations: parsed.confirmations });
+          application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey, letterConfirmations: normalizedConfirmations };
+          recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000), confirmations: normalizedConfirmations });
           setGenerated(true);
         }
       } else if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
@@ -5980,7 +5986,24 @@ function CreateDocumentsView({
               />
               {generated ? (
                 <div className="letter-editor">
-                  <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
+                  <div className="letter-editor-help">
+                    <span><Pencil size={14} /> {t("Edit the draft before printing.")}</span>
+                    {(letterConfirmations.length > 0 || confirmationMarkers(letterDraft).length > 0) && (
+                      <button
+                        type="button"
+                        className="text-button ai-confirmation-jump"
+                        onClick={() => {
+                          const notice = document.querySelector<HTMLElement>('[data-confirmation-notice="true"]');
+                          if (notice) {
+                            notice.scrollIntoView({ behavior: "smooth", block: "start" });
+                            notice.focus({ preventScroll: true });
+                          }
+                        }}
+                      >
+                        {locale === "fr" ? "Retour aux questions" : "Back to questions"}
+                      </button>
+                    )}
+                  </div>
                   <textarea
                     data-letter-editor="true"
                     dir="auto"

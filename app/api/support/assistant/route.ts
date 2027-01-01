@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkOrigin, wallet } from "@/lib/points/server";
 import { applyActiveGeminiKey } from "@/lib/ai/key-failover";
-import { buildSupportKnowledgePrompt, matchSupportFaq, type SupportLivePricing } from "@/lib/support-faq";
+import { buildSupportKnowledgePrompt, formatDirectPricingReply, matchSupportFaq, type SupportLivePricing } from "@/lib/support-faq";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "private, no-store" };
@@ -93,7 +93,16 @@ function buildKbFallback(
   message: string,
   locale: "fr" | "en",
   rateLimited = false,
+  livePricing?: SupportLivePricing,
 ): { reply: string; relatedFaqIds: string[]; suggestTicket: boolean } {
+  const directPrice = formatDirectPricingReply(message, locale, livePricing);
+  if (directPrice) {
+    return {
+      reply: directPrice,
+      relatedFaqIds: ["welcome-points", "packs-stripe"],
+      suggestTicket: false,
+    };
+  }
   const match = matchSupportFaq(message, locale);
   if (match.best && match.confident) {
     return {
@@ -183,7 +192,7 @@ export async function POST(request: Request) {
       }
     }
 
-    const kb = buildKbFallback(message, locale, false);
+    const kb = buildKbFallback(message, locale, false, livePricing);
     return Response.json({ ok: true, ...kb, source: "kb" as const }, { headers });
   } catch {
     return Response.json({ error: "assistant_unavailable" }, { status: 500, headers });

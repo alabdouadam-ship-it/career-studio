@@ -553,6 +553,52 @@ export function formatLivePricingContext(livePricing?: SupportLivePricing): stri
   return `- Current verified point costs for this account: ${rows.join("; ")}.${voiceNote} Always note that exact costs can vary by account or active promotion and are always displayed before confirmation.`;
 }
 
+export function formatDirectPricingReply(
+  message: string,
+  locale: "fr" | "en",
+  livePricing?: SupportLivePricing,
+): string | null {
+  if (!livePricing?.prices) return null;
+  const asksPricing = /(?:نقط|تكلف|كلف|سعر|point|pts|cost|price|combien|co[ûu]te|tarif)/i.test(message);
+  if (!asksPricing) return null;
+  const p = livePricing.prices;
+  const hasAnalyze = typeof p.analyze_job === "number";
+  const hasCv = typeof p.rewrite_cv === "number";
+  const hasLetter = typeof p.generate_letter === "number";
+  if (!hasAnalyze && !hasCv && !hasLetter) return null;
+
+  const isArabic = /[\u0600-\u06ff]/.test(message);
+  const asksBundle = /(?:إجمالي|إجمال|مع|سيرة|خطاب|total|cv|lettre|letter|bundle|ensemble)/i.test(message);
+  if (isArabic) {
+    if (asksBundle && hasAnalyze && hasCv && hasLetter) {
+      const docs = p.rewrite_cv! + p.generate_letter!;
+      const total = p.analyze_job! + docs;
+      return `تحليل العرض يكلف ${p.analyze_job} نقاط، وتوليد السيرة (${p.rewrite_cv}) والخطاب (${p.generate_letter}) يكلفان ${docs} نقطة معًا. الإجمالي ${total} نقطة وفق السعر المعروض لحسابك.`;
+    }
+    if (hasAnalyze) {
+      return `تحليل عرض واحد يكلف ${p.analyze_job} نقاط وفق السعر المعروض لحسابك (يظهر السعر دائمًا قبل التأكيد).`;
+    }
+  }
+  if (locale === "fr") {
+    if (asksBundle && hasAnalyze && hasCv && hasLetter) {
+      const docs = p.rewrite_cv! + p.generate_letter!;
+      const total = p.analyze_job! + docs;
+      return `L’analyse d’une offre coûte ${p.analyze_job} points, et le CV (${p.rewrite_cv}) + la lettre (${p.generate_letter}) coûtent ${docs} points ensemble, soit ${total} points au total selon le tarif de votre compte.`;
+    }
+    if (hasAnalyze) {
+      return `L’analyse d’une offre coûte ${p.analyze_job} points selon le tarif de votre compte (toujours affiché avant confirmation).`;
+    }
+  }
+  if (asksBundle && hasAnalyze && hasCv && hasLetter) {
+    const docs = p.rewrite_cv! + p.generate_letter!;
+    const total = p.analyze_job! + docs;
+    return `Analyzing an offer costs ${p.analyze_job} points, and generating the CV (${p.rewrite_cv}) + cover letter (${p.generate_letter}) costs ${docs} points together (${total} points total for your account).`;
+  }
+  return hasAnalyze
+    ? `Analyzing one job offer costs ${p.analyze_job} points for your account (always shown before confirmation).`
+    : null;
+}
+
 export function buildSupportKnowledgePrompt(
   locale: "fr" | "en",
   related: SupportFaqItem[],
@@ -568,7 +614,8 @@ export function buildSupportKnowledgePrompt(
 
   return [
     "You are the friendly, concise Career Studio Help Center assistant.",
-    "Reply in the exact same language the user writes in (French, English, Arabic, etc.). When replying in Arabic, use natural terminology ('خطاب التقديم' rather than 'خطاب التغطية') and separate advice into crisp paragraphs.",
+    "Reply in the exact same language the user writes in (French, English, Arabic, etc.). When replying in Arabic, use natural terminology ('خطاب التقديم' rather than 'خطاب التغطية'), proper masculine agreement ('المحتوى الذي ينتجه الذكاء الاصطناعي', never 'تنتجه الذكاء الاصطناعي'), and separate advice into crisp paragraphs.",
+    "Answer ONLY what the user actually asked concisely. When the user asks solely about point costs or pricing, give the direct per-action cost and total for their account without appending unrelated paragraphs about supported document languages.",
     "Answer ONLY using verified Career Studio facts below. Never invent prices, discounts, features, UI buttons, screen steps, or promises.",
     "If you cannot confirm a specific button label, setting, or workflow from the facts below, say clearly that you cannot confirm it rather than guessing.",
     "If the user points out a mistake in an earlier answer, acknowledge the specific inaccurate point directly before giving the corrected fact.",

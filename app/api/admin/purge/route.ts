@@ -1,4 +1,6 @@
 import { pointsDb, pointsSession, PointsError, pointFailure } from "@/lib/points/server";
+import { resolveFailedAlertsStatus, resolvePurgeStatus } from "@/lib/privacy/purge-status";
+
 export async function GET(request: Request) {
   try {
     if (!(await pointsSession()).admin) throw new PointsError("forbidden", 403);
@@ -13,7 +15,20 @@ export async function GET(request: Request) {
       db.from("deletion_admin_alerts").select("id", { count: "exact", head: true }).in("status", ["pending", "failed"]),
     ]);
     if (policy.error || jobs.error) throw new PointsError("purge_unavailable");
-    const failedAlertsCount = pendingAlerts.error ? 0 : (pendingAlerts.count ?? 0);
-    return Response.json({ ...data, enabled: process.env.ACCOUNT_PURGE_ENABLED === "true" && policy.data.enabled, jobs: jobs.data, failedAlertsCount }, { headers: { "Cache-Control": "private, no-store" } });
+    const status = resolvePurgeStatus(
+      process.env.ACCOUNT_PURGE_ENABLED === "true",
+      Boolean(policy.data.enabled),
+    );
+    const failedAlerts = resolveFailedAlertsStatus(pendingAlerts);
+    return Response.json(
+      {
+        ...data,
+        ...status,
+        jobs: jobs.data,
+        failedAlerts,
+        failedAlertsCount: failedAlerts.status === "ok" ? failedAlerts.count : null,
+      },
+      { headers: { "Cache-Control": "private, no-store" } },
+    );
   } catch (e) { return pointFailure(e); }
 }

@@ -6,6 +6,12 @@ import { useConfirmAction } from "./confirm-action";
 
 type Preview = {
   enabled: boolean;
+  serviceFlagEnabled?: boolean;
+  policyEnabled?: boolean;
+  executionMode?: "manual_confirmed" | "simulation";
+  disabledReason?: "none" | "service_flag_off" | "db_policy_off" | "both_off";
+  failedAlerts?: { status: "ok"; count: number } | { status: "unavailable" };
+  failedAlertsCount?: number | null;
   jobs: { user_id: string; state: string; attempts: number; error_code: string | null; expires_at: string | null }[];
   total: number;
   ready: number;
@@ -26,6 +32,31 @@ export function PurgePreview() {
   const [error, setError] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+
+  async function retryAlerts() {
+    if (busy) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const r = await fetch("/api/admin/purge/retry-alerts", { method: "POST" });
+      if (!r.ok) {
+        setNotice(t("Impossible de relancer les alertes e-mail.", "Could not retry email alerts."));
+      } else {
+        const res = (await r.json()) as { delivered?: number; failed?: number; superseded?: number };
+        setNotice(
+          t(
+            `Relance terminée : ${res.delivered ?? 0} envoyée(s), ${res.failed ?? 0} en échec, ${res.superseded ?? 0} obsolète(s).`,
+            `Retry finished: ${res.delivered ?? 0} delivered, ${res.failed ?? 0} failed, ${res.superseded ?? 0} superseded.`,
+          ),
+        );
+      }
+      setRevision((v) => v + 1);
+    } catch {
+      setNotice(t("Erreur lors de la relance des alertes.", "Error while retrying alerts."));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     const c = new AbortController();
@@ -104,11 +135,53 @@ export function PurgePreview() {
           <span className={`admin-severity ${data.enabled ? "is-warning" : "is-info"}`}>
             {data.enabled ? t("Moteur activé", "Engine active") : t("Simulation", "Dry run")}
           </span>
-          <span>
-            {data.enabled
-              ? t("Moteur activé — exécution manuelle compte par compte avec confirmation.", "Engine enabled — manual per-account execution with confirmation.")
-              : t("Moteur désactivé — simulation uniquement, aucune donnée ne peut être effacée depuis cet écran.", "Engine disabled — simulation only, no data can be erased from this screen.")}
+          <div>
+            <div>
+              {data.enabled
+                ? t("Moteur activé — exécution manuelle compte par compte avec confirmation.", "Engine enabled — manual per-account execution with confirmation.")
+                : data.disabledReason === "db_policy_off"
+                  ? t("Simulation uniquement — la variable de service ACCOUNT_PURGE_ENABLED est activée, mais la politique base de données (purge_policy.enabled) est désactivée.", "Simulation only — service flag ACCOUNT_PURGE_ENABLED is on, but database policy (purge_policy.enabled) is disabled.")
+                  : data.disabledReason === "service_flag_off"
+                    ? t("Simulation uniquement — la politique base de données est activée, mais la variable de service ACCOUNT_PURGE_ENABLED est désactivée.", "Simulation only — database policy is on, but service flag ACCOUNT_PURGE_ENABLED is disabled.")
+                    : t("Simulation uniquement — les deux verrous (ACCOUNT_PURGE_ENABLED et purge_policy.enabled) sont désactivés, aucune donnée ne peut être effacée.", "Simulation only — both locks (ACCOUNT_PURGE_ENABLED and purge_policy.enabled) are disabled, no data can be erased.")}
+            </div>
+            <div className="admin-member-indicators" style={{ marginTop: 8 }}>
+              <span className={`admin-badge ${data.serviceFlagEnabled ? "active" : ""}`}>
+                {t("Variable service (ACCOUNT_PURGE_ENABLED) : ", "Service flag (ACCOUNT_PURGE_ENABLED): ")}
+                {data.serviceFlagEnabled ? t("Activée", "Enabled") : t("Désactivée", "Disabled")}
+              </span>
+              <span className={`admin-badge ${data.policyEnabled ? "active" : ""}`}>
+                {t("Politique BD (purge_policy.enabled) : ", "DB policy (purge_policy.enabled): ")}
+                {data.policyEnabled ? t("Activée", "Enabled") : t("Désactivée", "Disabled")}
+              </span>
+              <span className={`admin-badge ${data.enabled ? "account" : "ai"}`}>
+                {t("Mode effectif : ", "Effective mode: ")}
+                {data.enabled ? t("Exécution manuelle confirmée", "Confirmed manual execution") : t("Simulation uniquement", "Simulation only")}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {data && data.failedAlerts && (
+        <div className={`admin-alert-item ${data.failedAlerts.status === "unavailable" || data.failedAlerts.count > 0 ? "is-warning" : "is-info"}`}>
+          <span className={`admin-severity ${data.failedAlerts.status === "unavailable" || data.failedAlerts.count > 0 ? "is-warning" : "is-info"}`}>
+            {t("Alertes e-mail admin", "Admin email alerts")}
           </span>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+            <span>
+              {data.failedAlerts.status === "unavailable"
+                ? t("Statut des alertes indisponible (erreur de lecture du journal d’envoi — vérifiez la migration ou les journaux serveur).", "Alert status unavailable (outbox read error — check migration or server logs).")
+                : data.failedAlerts.count === 0
+                  ? t("0 alerte e-mail en attente ou en échec (indépendant des demandes de suppression ci-dessous).", "0 pending or failed email alerts (independent from deletion requests below).")
+                  : t(`${data.failedAlerts.count} alerte(s) e-mail en attente ou en échec.`, `${data.failedAlerts.count} pending or failed email alert(s).`)}
+            </span>
+            {data.failedAlerts.status === "ok" && data.failedAlerts.count > 0 && (
+              <button type="button" className="button button-outline small-button" disabled={busy} onClick={() => void retryAlerts()}>
+                {t("Réessayer l’envoi (manuel)", "Retry sending (manual)")}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
