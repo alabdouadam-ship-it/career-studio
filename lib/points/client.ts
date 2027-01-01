@@ -26,7 +26,10 @@ export function pointsMessage(code: string, locale: string) {
     points_recovery_pending: ["Le résultat est en cours de sauvegarde. Réessayez la même demande ou consultez Mes points.", "The result is being saved. Retry the same request or open My points."],
     points_cancelled: ["Opération annulée. Aucun point consommé.", "Cancelled. No points consumed."],
     points_result_deleted: ["Ce résultat a été supprimé avec les données du profil. Une nouvelle demande sera une nouvelle opération.", "This result was deleted with your profile data. A new request will be a new operation."],
-    points_voice_limit: ["La limite quotidienne de transcription est atteinte. Vos points n’ont pas été débités.", "The daily transcription limit was reached. Your points were not charged."],
+    points_voice_limit: ["La limite quotidienne de transcription (2 h/jour) est atteinte. Vous pourrez reprendre demain. Vos points n’ont pas été débités.", "The daily transcription limit (2 h/day) was reached. You can continue tomorrow. Your points were not charged."],
+    points_voice_limit_free: ["Vous avez atteint la limite quotidienne d’audio (30 min/jour). Revenez demain pour continuer l’enregistrement vocal, ou tapez votre texte directement. Vos points n’ont pas été débités.", "You reached today’s voice limit (30 min/day). You can come back tomorrow to keep recording, or type your text directly. Your points were not charged."],
+    points_voice_limit_safety: ["Vous avez atteint la limite de sécurité de 8 h d’audio sur 24 h. Prenez une pause, soufflez un peu : vous pourrez reprendre demain ou continuer en tapant votre texte. Vos points n’ont pas été débités.", "You reached the 8-hour daily voice safety limit. Take a breath and a short break — you can continue tomorrow or switch to typing. Your points were not charged."],
+    points_fair_use_limit: ["La limite d’usage équitable mensuelle pour cette action gratuite est atteinte. Vous pouvez modifier votre profil directement ou réessayer le mois prochain.", "The monthly fair-use limit for this free action has been reached. You can edit your profile directly or try again next month."],
   };
   return messages[code]?.[locale === "en" ? 1 : 0] ?? code;
 }
@@ -47,6 +50,8 @@ export type AuthorizePointsOptions = {
   expectedPrice?: number;
   expectedUserId?: string;
   preAuthorized?: AuthorizedPointsGrant;
+  durationSeconds?: number;
+  regenerationCount?: number;
 };
 
 /**
@@ -205,7 +210,10 @@ export async function authorizePoints(
   let previous = pending.get(key);
   // Keep an operation identifier across reloads, but never store input text here.
   try { previous ??= JSON.parse(sessionStorage.getItem(key) || "null") ?? undefined; } catch { /* storage unavailable */ }
-  const currentPrice = effectiveActionPrice(action, wallet);
+  const currentPrice = effectiveActionPrice(action, wallet, {
+    durationSeconds: options?.durationSeconds,
+    regenerationCount: options?.regenerationCount,
+  });
   if (!previous && (!Number.isSafeInteger(currentPrice) || currentPrice < 0)) {
     throw new Error(pointsMessage("points_unavailable", locale));
   }
@@ -230,4 +238,26 @@ export async function authorizePoints(
       if (typeof window !== "undefined") window.dispatchEvent(new Event("points-updated"));
     },
   };
+}
+
+/**
+ * Checks live balance BEFORE starting a voice recording or uploading a saved audio file
+ * so a user with 0 free voice minutes and insufficient points is warned immediately
+ * before speaking.
+ */
+export async function ensureVoiceBalanceAvailable(
+  locale: string,
+  durationSeconds = 60,
+  signal?: AbortSignal,
+): Promise<void> {
+  const status = await fetch("/api/points/status", { signal, cache: "no-store" });
+  if (!status.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  if (!(await status.json()).enabled) return;
+  const response = await fetch("/api/points", { signal, cache: "no-store" });
+  if (!response.ok) throw new Error(pointsMessage("points_unavailable", locale));
+  const wallet = (await response.json()) as Wallet;
+  const needed = effectiveActionPrice("transcribe", wallet, { durationSeconds });
+  if (needed > 0 && wallet.balance < needed) {
+    throw pointsFailure("points_insufficient", locale, { balance: wallet.balance, price: needed });
+  }
 }

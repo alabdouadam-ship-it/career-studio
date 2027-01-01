@@ -37,7 +37,7 @@ export async function wallet(userId: string, before?: number) {
   return data;
 }
 export async function paidOperation<T>(args: {
-  userId: string; request: Request; action: PointAction; inputHash: string; run: () => Promise<T>;
+  userId: string; request: Request; action: PointAction; inputHash: string; units?: number; run: () => Promise<T>;
 }): Promise<T> {
   return executePaidOperation({
     ...args,

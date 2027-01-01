@@ -107,7 +107,7 @@ export function resolveTranscriptionConfig(env: Record<string, string | undefine
     baseUrl,
     maxSeconds: integer(env.TRANSCRIPTION_MAX_SECONDS, 300, 10, 1800),
     maxBytes: integer(env.TRANSCRIPTION_MAX_BYTES, 8 * 1024 * 1024, 64 * 1024, MAX_BYTES_CEILING),
-    dailySeconds: integer(env.TRANSCRIPTION_DAILY_SECONDS, 1800, 60, 86400),
+    dailySeconds: integer(env.TRANSCRIPTION_DAILY_SECONDS, 7200, 60, 86400),
     timeoutMs: integer(env.TRANSCRIPTION_TIMEOUT_MS, 90000, 5000, 300000),
   };
 }

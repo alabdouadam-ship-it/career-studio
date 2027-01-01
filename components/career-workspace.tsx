@@ -4851,7 +4851,7 @@ function OverviewView({
       {!established ? (
         <section className="panel dash-first-run" aria-label={fr ? "Bien démarrer" : "Quick start"}>
           <span className="onboarding-gift-pill">
-            {fr ? "Points de bienvenue + 30 min audio offerts" : "Welcome points + 30 free voice min"}
+            {fr ? "Points de bienvenue + 2 h audio offertes" : "Welcome points + 2 h free voice"}
           </span>
           <h2>{fr ? "Vous avez déjà un CV ?" : "Already have a CV?"}</h2>
           <p>
@@ -4912,7 +4912,7 @@ function OverviewView({
                     <strong>{fr ? `Votre démarrage (${doneCount}/3)` : `Your quick start (${doneCount}/3)`}</strong>
                     {doneCount === 0 && (
                       <span className="onboarding-gift-pill">
-                        {fr ? "Points de bienvenue + 30 min audio offerts" : "Welcome points + 30 free voice min"}
+                        {fr ? "Points de bienvenue + 2 h audio offertes" : "Welcome points + 2 h free voice"}
                       </span>
                     )}
                   </div>

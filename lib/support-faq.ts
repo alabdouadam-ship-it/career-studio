@@ -88,8 +88,8 @@ export const SUPPORT_FAQ_ITEMS: SupportFaqItem[] = [
       en: "How do welcome points work?",
     },
     a: {
-      fr: "Chaque nouveau compte reçoit automatiquement des points de bienvenue (valables 90 jours) ainsi que 30 minutes d’enregistrement vocal offertes pour bâtir son profil, analyser des offres et générer des CV/lettres. Le coût en points de chaque action IA est toujours affiché avant confirmation.",
-      en: "Every new account automatically receives welcome points (valid for 90 days) plus 30 free voice recording minutes to build your profile, analyze job offers, and generate CVs/letters. The exact point cost of every AI action is always shown before you confirm.",
+      fr: "Chaque nouveau compte reçoit automatiquement des points de bienvenue (valables 90 jours) ainsi que 2 heures d’enregistrement vocal offertes pour bâtir son profil gratuitement (import CV, dictée vocale, structuration et revue d’expériences). Les points ne sont utilisés que pour l’analyse d’offre, le CV ciblé, la lettre, la préparation et le compte rendu d’entretien.",
+      en: "Every new account automatically receives welcome points (valid for 90 days) plus 2 hours of free voice recording to build your profile for free (CV import, voice dictation, experience structuring and review). Points are only used for offer analysis, tailored CVs, cover letters, and interview prep/debriefs.",
     },
     keywords: [
       "bienvenue",
@@ -112,8 +112,8 @@ export const SUPPORT_FAQ_ITEMS: SupportFaqItem[] = [
       en: "How do I buy a point pack (Stripe payment, validity)?",
     },
     a: {
-      fr: "Il n’y a aucun abonnement. Les packs de points s’achètent en paiement unique sécurisé via Stripe depuis la page « Mes points ». Les crédits sont ajoutés instantanément après validation du paiement. Chaque pack acheté est valable 365 jours par défaut (ou selon la durée spécifique indiquée sur la carte en cas de promotion) et inclut +1 minute audio offerte par tranche de 10 points achetés.",
-      en: "There is no subscription. Point packs are one-time secure payments processed via Stripe from the « My points » page. Credits are added instantly once payment is confirmed. Purchased packs are valid for 365 days by default (or the custom promo duration displayed on the pack card) and include +1 free voice minute per 10 purchased points.",
+      fr: "Il n’y a aucun abonnement. Les packs de points s’achètent en paiement unique sécurisé via Stripe depuis la page « Mes points ». Les crédits sont ajoutés instantanément après validation du paiement. Chaque pack acheté est valable 365 jours par défaut (ou selon la durée spécifique indiquée sur la carte en cas de promotion), et chaque tranche de 10 points consommés ajoute automatiquement +5 minutes audio offertes.",
+      en: "There is no subscription. Point packs are one-time secure payments processed via Stripe from the « My points » page. Credits are added instantly once payment is confirmed. Purchased packs are valid for 365 days by default (or the custom promo duration displayed on the pack card), and every 10 points spent automatically adds +5 free voice minutes.",
     },
     keywords: [
       "acheter",
@@ -154,8 +154,8 @@ export const SUPPORT_FAQ_ITEMS: SupportFaqItem[] = [
       en: "How do voice recording and free voice minutes work?",
     },
     a: {
-      fr: "À l’inscription, vous disposez de 30 minutes audio offertes (0 point pour transcrire et contextualiser votre audio, jusqu’à 5 min par enregistrement). Chaque achat de pack ajoute automatiquement +1 minute offerte par tranche de 10 points achetés (ex. +50 min pour 500 points). Une fois les minutes offertes épuisées, la transcription coûte 5 points par audio.",
-      en: "On sign-up, you receive 30 free voice minutes (0 points to transcribe and contextualize your audio, up to 5 min per recording). Every purchased pack adds +1 free minute per 10 purchased points (e.g., +50 min for a 500-point pack). After free minutes are used, transcription costs 5 points per audio.",
+      fr: "À l’inscription, vous disposez de 2 heures audio offertes (0 point pour transcrire et structurer votre expérience, jusqu’à 5 min par enregistrement). Ces minutes audio offertes n’ont aucune date d’expiration, même pour les 2 h de bienvenue. En plus, chaque tranche de 10 points consommés ajoute automatiquement +5 minutes audio offertes (soit 1 min par 2 points). Une fois les minutes offertes épuisées, la transcription coûte 1 point par minute.",
+      en: "On sign-up, you receive 2 hours of free voice time (0 points to transcribe and structure your experience, up to 5 min per recording). Free voice minutes never expire, including the 2 welcome hours. Every 10 points you spend automatically adds +5 free voice minutes (1 min per 2 points). After free minutes are used, transcription costs 1 point per minute.",
     },
     keywords: [
       "audio",

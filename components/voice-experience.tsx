@@ -7,7 +7,7 @@ import { ArrowDownToLine, Check, FileAudio, LoaderCircle, Mic, RotateCcw, Square
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { usePreferences } from "@/components/preferences";
 import { requestAI } from "@/lib/ai/client";
-import { authorizePoints, pointsFailure } from "@/lib/points/client";
+import { authorizePoints, ensureVoiceBalanceAvailable, pointsFailure } from "@/lib/points/client";
 import { VoicePointPrice, PointCost } from "@/components/points-wallet";
 import { AiConfirmationNotice } from "@/components/ai-confirmation-notice";
 import { voiceExperienceSchema, contextualTranscriptSchema, type VoiceExperience } from "@/lib/ai/schemas";
@@ -102,7 +102,7 @@ export function VoiceExperienceDialog({
   textEntry?: { title: string; description?: string; maxLength: number; applyLabel?: string; onApply: (text: string) => void };
 }) {
   const { t, locale } = usePreferences();
-  const [previousProposal, setPreviousProposal] = useState<{ context: string; language: string; id: string } | null>(null);
+  const [previousProposal, setPreviousProposal] = useState<{ context: string; language: string; id: string; regenCount: number } | null>(null);
   const [phase, setPhase] = useState<Phase>(restored?.data.proposal ? "review" : restored?.data.transcript ? "transcript" : restored?.data.audio ? "audio" : "intro");
   const [elapsed, setElapsed] = useState(0);
   const [transcript, setTranscript] = useState(restored?.data.transcript ?? "");
@@ -247,6 +247,8 @@ export function VoiceExperienceDialog({
     starting.current = true;
     setStartingRecording(true);
     try {
+      await ensureVoiceBalanceAvailable(locale, 60);
+      if (current !== session.current) return;
       const media = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       // The dialog was closed (or reset) while the browser asked for the microphone:
       // release it at once, nothing is recorded or sent.
@@ -300,7 +302,9 @@ export function VoiceExperienceDialog({
           ? t("Microphone access was refused. Allow it in your browser settings, or type your description instead.")
           : name === "NotFoundError"
             ? t("No microphone was found. You can type your description instead.")
-            : t("Recording could not start. You can type your description instead."),
+            : reason instanceof Error && reason.message
+              ? reason.message
+              : t("Recording could not start. You can type your description instead."),
       );
       setPhase(audio ? "audio" : transcript.trim() ? "transcript" : "intro");
     } finally {
@@ -342,6 +346,12 @@ export function VoiceExperienceDialog({
       return;
     }
     if (!mayReplaceAudio()) return;
+    try {
+      await ensureVoiceBalanceAvailable(locale, seconds);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : t("The recording could not be transcribed. Please try again."));
+      return;
+    }
     const source: AudioSource = { blob: file, type, url: URL.createObjectURL(file), seconds, fileName: file.name, origin: "file", transcribed: false };
     replaceAudio(source);
     await transcribe(source);
@@ -356,7 +366,7 @@ export function VoiceExperienceDialog({
       const bytes = await source.blob.arrayBuffer();
       const digest = await crypto.subtle.digest("SHA-256", bytes);
       const fingerprint = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("") + locale;
-      const billing = await authorizePoints("transcribe", fingerprint, locale, controller.signal);
+      const billing = await authorizePoints("transcribe", fingerprint, locale, controller.signal, { durationSeconds: source.seconds });
       const response = await fetch("/api/transcribe", {
         method: "POST",
         body: source.blob,
@@ -441,12 +451,26 @@ export function VoiceExperienceDialog({
     try {
       const context = JSON.stringify({ transcript: transcript.trim(), profileSkills });
       const previous = previousProposal;
-      const result = await requestAI({
-        task: "structure_experience",
-        context,
-        language: locale,
-      },controller.signal,locale,previous?.context === context && previous.language === locale ? previous.id : undefined);
-      if (result.operationId) setPreviousProposal({ context, language: locale, id: result.operationId });
+      const isRegen = Boolean(previous && previous.context === context && previous.language === locale);
+      const result = await requestAI(
+        {
+          task: "structure_experience",
+          context,
+          language: locale,
+        },
+        controller.signal,
+        locale,
+        isRegen ? previous!.id : undefined,
+        isRegen ? { regenerationCount: previous!.regenCount } : undefined,
+      );
+      if (result.operationId) {
+        setPreviousProposal({
+          context,
+          language: locale,
+          id: result.operationId,
+          regenCount: isRegen ? previous!.regenCount + 1 : 0,
+        });
+      }
       if(controller.signal.aborted)return;
       const parsed = voiceExperienceSchema.parse(JSON.parse(result.text));
       const next = normalizeVoiceExperienceDates(parsed, transcript.trim(), locale);
@@ -589,7 +613,7 @@ export function VoiceExperienceDialog({
             <div className="voice-actions">
               {!audio.transcribed && (
                 <button className="button button-primary small-button" disabled={busy} onClick={() => void transcribe(audio)} type="button">
-                  <RotateCcw size={14} /> {t("Retry transcription")}<PointCost action="transcribe" />
+                  <RotateCcw size={14} /> {t("Retry transcription")}<PointCost action="transcribe" durationSeconds={audio.seconds} />
                 </button>
               )}
               <a className="button button-outline small-button" download={audio.fileName} href={audio.url}>
@@ -637,7 +661,21 @@ export function VoiceExperienceDialog({
               {textEntry ? <button className="button button-primary" disabled={!transcript.trim() || busy || transcript.trim().length > textEntry.maxLength} onClick={() => { textEntry.onApply(transcript.trim()); reset(); onClose(); }} type="button"><Check size={16}/>{textEntry.applyLabel ?? t("Add to my vision")}</button> : <button className="button button-primary" disabled={!transcript.trim() || busy} onClick={() => void propose()} type="button">
                 {phase === "structuring" ? <LoaderCircle className="spin" size={16} /> : <Check size={16} />}
                 {phase === "structuring" ? t("Organizing with AI…") : t("Propose the experience")}
-                <PointCost action={previousProposal?.context === JSON.stringify({ transcript: transcript.trim(), profileSkills }) && previousProposal.language === locale ? "regenerate_experience" : "structure_experience"} pending={phase === "structuring"} />
+                {(() => {
+                  const isRegen = Boolean(
+                    previousProposal &&
+                      previousProposal.context === JSON.stringify({ transcript: transcript.trim(), profileSkills }) &&
+                      previousProposal.language === locale,
+                  );
+                  return (
+                    <PointCost
+                      action={isRegen ? "regenerate_experience" : "structure_experience"}
+                      regenerationCount={isRegen ? previousProposal!.regenCount : undefined}
+                      hideWhenFree
+                      pending={phase === "structuring"}
+                    />
+                  );
+                })()}
               </button>}
               {sourceButtons}
             </div>

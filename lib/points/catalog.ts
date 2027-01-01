@@ -23,24 +23,44 @@ export function actionLabel(action: string, locale: string) {
 export type VoiceFreeQuota = {
   welcomeSeconds: number;
   purchasedSeconds: number;
+  earnedSeconds?: number;
+  spentPoints?: number;
   totalSeconds: number;
   usedSeconds: number;
   remainingSeconds: number;
   pointsPerMinute?: number;
+  paidPointsPerMinute?: number;
+  hasPurchased?: boolean;
+  dailyLimitSeconds?: number;
+};
+export type FairUseQuota = {
+  extractProfileUsed30d: number;
+  extractProfileLimit30d: number;
+  structureExperienceUsed30d: number;
+  structureExperienceLimit30d: number;
+  reviewExperienceUsed30d: number;
+  reviewExperienceLimit30d: number;
+  freeRegenerationsPerExperience: number;
 };
 export type Wallet = {
   userId: string; balance: number; reserved: number; welcomeSeen: boolean; welcomePoints: number; enabled: boolean; admin: boolean;
   paymentsEnabled?: boolean;
   paymentsMode?: "live" | "test" | "off";
   voiceFree?: VoiceFreeQuota;
+  fairUse?: FairUseQuota;
   lots: { id: string; source: string; original: number; remaining: number; expires_at: string }[];
   history: { id: number; kind: string; amount: number; description: string; created_at: string; operation_id: string | null }[];
   prices: Record<PointAction, number>;
   packs: PointPack[];
   policy: { welcome: number; validity_days: number; purchased_validity_days?: number };
 };
+/** Every 2 points spent earns 1 free voice minute (= +5 min per 10 points spent). */
 export function packFreeVoiceMinutes(points: number): number {
-  return Number.isFinite(points) && points > 0 ? Math.floor(points / 10) : 0;
+  return Number.isFinite(points) && points > 0 ? Math.floor(points / 2) : 0;
+}
+export function transcribeMinutesForSeconds(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 1;
+  return Math.max(1, Math.min(5, Math.ceil(seconds / 60)));
 }
 export function packFullCyclesEstimate(points: number, cycleCost = 40): number {
   return Number.isFinite(points) && points > 0 && Number.isFinite(cycleCost) && cycleCost > 0
@@ -59,13 +79,34 @@ export function packValueSummary(points: number, locale: string, cycleCost = 40)
     ? "≈ 1 full application (fit + CV + letter + interview)"
     : `≈ ${cycles} full applications`;
 }
-export function effectiveActionPrice(action: PointAction, wallet: Pick<Wallet, "prices" | "voiceFree">): number {
-  if (action === "transcribe" && (wallet.voiceFree?.remainingSeconds ?? 0) > 0) return 0;
+export function effectiveActionPrice(
+  action: PointAction,
+  wallet: Pick<Wallet, "prices" | "voiceFree" | "fairUse">,
+  options?: { durationSeconds?: number; regenerationCount?: number },
+): number {
+  if (action === "transcribe") {
+    if ((wallet.voiceFree?.remainingSeconds ?? 0) > 0) return 0;
+    const perMinute = wallet.prices.transcribe ?? wallet.voiceFree?.paidPointsPerMinute ?? 1;
+    return transcribeMinutesForSeconds(options?.durationSeconds ?? 60) * perMinute;
+  }
+  if (action === "regenerate_experience") {
+    const freeLimit = wallet.fairUse?.freeRegenerationsPerExperience ?? 3;
+    if (typeof options?.regenerationCount === "number" && options.regenerationCount < freeLimit) {
+      return 0;
+    }
+    return wallet.prices.regenerate_experience;
+  }
   return wallet.prices[action];
 }
 export function formatVoiceMinutes(seconds: number, locale: string): string {
-  const mins = seconds > 0 ? Math.ceil(seconds / 60) : 0;
-  return locale === "fr" ? `${mins} min` : `${mins} min`;
+  const totalMins = seconds > 0 ? Math.ceil(seconds / 60) : 0;
+  if (totalMins >= 60) {
+    const hours = Math.floor(totalMins / 60);
+    const mins = totalMins % 60;
+    if (mins === 0) return locale === "fr" ? `${hours} h` : `${hours} h`;
+    return locale === "fr" ? `${hours} h ${mins} min` : `${hours} h ${mins} min`;
+  }
+  return `${totalMins} min`;
 }
 
 export type PointCostBadge = {

@@ -230,8 +230,8 @@ export function LandingPresentation({
     {
       criterion: tr("Profil structuré réutilisable", "Reusable structured profile"),
       careerStudio: tr(
-        "Import CV PDF/Word, PDF LinkedIn ou dictée vocale (30 min offertes) réutilisé partout.",
-        "Import PDF/Word CV, LinkedIn PDF, or voice dictation (30 free min) reused everywhere.",
+        "Import CV PDF/Word, PDF LinkedIn ou dictée vocale (2 h offertes) réutilisé partout.",
+        "Import PDF/Word CV, LinkedIn PDF, or voice dictation (2 free hours) reused everywhere.",
       ),
       generic: tr(
         "Copier-coller manuel de votre CV et contexte à chaque nouvelle discussion.",
@@ -313,12 +313,12 @@ export function LandingPresentation({
             <span>
               {launchPromo?.active
                 ? tr(
-                    `≈ ${approxWelcomeApps} candidature${approxWelcomeApps > 1 ? "s" : ""} complète${approxWelcomeApps > 1 ? "s" : ""} offerte${approxWelcomeApps > 1 ? "s" : ""} (${welcomePts} pts + 30 min d’audio) · Offre de lancement (${launchPromo.promoLimit} premiers inscrits).`,
-                    `≈ ${approxWelcomeApps} complete application${approxWelcomeApps > 1 ? "s" : ""} free (${welcomePts} pts + 30 voice min) · Launch offer (first ${launchPromo.promoLimit} members).`,
+                    `≈ ${approxWelcomeApps} candidature${approxWelcomeApps > 1 ? "s" : ""} complète${approxWelcomeApps > 1 ? "s" : ""} offerte${approxWelcomeApps > 1 ? "s" : ""} (${welcomePts} pts + 2 h d’audio) · Offre de lancement (${launchPromo.promoLimit} premiers inscrits).`,
+                    `≈ ${approxWelcomeApps} complete application${approxWelcomeApps > 1 ? "s" : ""} free (${welcomePts} pts + 2 h voice) · Launch offer (first ${launchPromo.promoLimit} members).`,
                   )
                 : tr(
-                    `${welcomePts} points offerts pour tester l’IA (+ 30 min d’audio) · Création de CV et export PDF/Word toujours gratuits.`,
-                    `${welcomePts} free points to try AI (+ 30 free voice min) · CV builder and PDF/Word export always free.`,
+                    `${welcomePts} points offerts pour tester l’IA (+ 2 h d’audio) · Création du profil et export PDF/Word toujours gratuits.`,
+                    `${welcomePts} free points to try AI (+ 2 h free voice) · Profile building and PDF/Word export always free.`,
                   )}
             </span>
           </div>
@@ -809,8 +809,8 @@ export function LandingPresentation({
           <h2>{tr("Payez uniquement ce que vous utilisez. Sans abonnement.", "Pay only for what you use. No subscription.")}</h2>
           <p>
             {tr(
-              `Points de bienvenue valables ${welcomeDays} jours + 30 min d’audio offertes à l’inscription. Chaque pack acheté est valable ${defaultPurchasedDays} jours par défaut et ajoute +1 min d’audio offerte par tranche de 10 points.`,
-              `Welcome points valid ${welcomeDays} days + 30 free voice minutes on sign-up. Purchased packs are valid ${defaultPurchasedDays} days by default and include +1 free voice minute per 10 points.`,
+              `Points de bienvenue valables ${welcomeDays} jours + 2 h d’audio offertes sans expiration. Chaque pack acheté est valable ${defaultPurchasedDays} jours par défaut et chaque tranche de 10 points consommés ajoute +5 min d’audio offertes.`,
+              `Welcome points valid ${welcomeDays} days + 2 free hours of voice that never expire. Purchased packs are valid ${defaultPurchasedDays} days by default and every 10 points spent adds +5 free voice minutes.`,
             )}
           </p>
         </div>
@@ -883,7 +883,7 @@ export function LandingPresentation({
           <span>{tr("CV ciblé : 10 pts", "Tailored CV: 10 pts")}</span>
           <span>{tr("Lettre : 10 pts", "Cover letter: 10 pts")}</span>
           <span>{tr("Préparation entretien : 10 pts", "Interview prep: 10 pts")}</span>
-          <span>{tr("Audio : 30 min offertes", "Voice: 30 free min")}</span>
+          <span>{tr("Audio : 2 h offertes", "Voice: 2 free hours")}</span>
           <Link href="/points">{tr("Voir tout le barème →", "See full pricing →")}</Link>
         </div>
       </section>

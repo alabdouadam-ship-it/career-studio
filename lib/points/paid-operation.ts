@@ -22,6 +22,7 @@ const RESERVE_ERROR_MAP: Record<string, string> = {
   P0003: "points_price_changed",
   P0004: "points_insufficient",
   P0005: "points_result_deleted",
+  P0006: "points_fair_use_limit",
 };
 
 /**
@@ -33,6 +34,7 @@ export async function executePaidOperation<T>(args: {
   request: Request;
   action: PointAction;
   inputHash: string;
+  units?: number;
   enabled: boolean;
   db: () => PointsRpcDb;
   run: () => Promise<T>;
@@ -57,15 +59,20 @@ export async function executePaidOperation<T>(args: {
   if (!(args.action in ACTIONS)) throw new PointsError("forbidden", 403);
 
   const db = args.db();
-  const { data, error } = await db.rpc("points_reserve", {
+  const reserveParams: Record<string, unknown> = {
     p_user: args.userId,
     p_id: id,
     p_action: args.action,
     p_hash: args.inputHash,
     p_price: Number(rawPrice),
-  });
+  };
+  if (typeof args.units === "number" && args.units !== 1) {
+    reserveParams.p_units = args.units;
+  }
+  const { data, error } = await db.rpc("points_reserve", reserveParams);
   if (error) {
-    throw new PointsError(RESERVE_ERROR_MAP[error.code ?? ""] ?? "points_unavailable", 409);
+    const mapped = RESERVE_ERROR_MAP[error.code ?? ""] ?? "points_unavailable";
+    throw new PointsError(mapped, mapped === "points_fair_use_limit" ? 429 : 409);
   }
 
   const reserve = data as { state?: string; claim?: string; result?: T };

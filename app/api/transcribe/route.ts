@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { audioType, resolveTranscriptionConfig, transcribeAudio, TranscriptionError } from "@/lib/voice/transcription";
 import { billedSeconds } from "@/lib/voice/duration";
 import { paidOperation, hashInput, pointsDb, pointsEnabled, pointFailure, PointsError } from "@/lib/points/server";
+import { transcribeMinutesForSeconds } from "@/lib/points/catalog";
 import { budgetContext } from "@/lib/ai/budget-context";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
@@ -38,7 +39,7 @@ async function reserveSeconds(
   requested: number,
   dailyLimit: number,
   requireFree = false,
-): Promise<{ ok: true; free: boolean; remainingSeconds: number; release: () => Promise<void> } | { ok: false; code: string }> {
+): Promise<{ ok: true; free: boolean; remainingSeconds: number; release: () => Promise<void> } | { ok: false; code: string; detail?: string }> {
   const reserved = await supabase.rpc("reserve_voice_seconds", { requested, daily_limit: dailyLimit, require_free: requireFree });
   if (!reserved.error) {
     const claim = reserved.data as { id?: unknown; key?: unknown; free?: unknown; remainingSeconds?: unknown } | null;
@@ -50,8 +51,8 @@ async function reserveSeconds(
       release: async () => { await supabase.rpc("return_voice_seconds", { claim_id: claim.id, claim_key: claim.key }); },
     };
   }
-  if (!MISSING.includes(reserved.error.code ?? "")) return { ok: false, code: reserved.error.code ?? "" };
-  if (requireFree) return { ok: false, code: reserved.error.code ?? "" };
+  if (!MISSING.includes(reserved.error.code ?? "")) return { ok: false, code: reserved.error.code ?? "", detail: reserved.error.details ?? "" };
+  if (requireFree) return { ok: false, code: reserved.error.code ?? "", detail: reserved.error.details ?? "" };
   // Backwards compatibility when the 3-arg migration has not been applied yet.
   const reservedTwoArg = await supabase.rpc("reserve_voice_seconds", { requested, daily_limit: dailyLimit });
   if (!reservedTwoArg.error) {
@@ -168,7 +169,7 @@ export async function POST(request: Request) {
         if (claim.code === "CS402" || MISSING.includes(claim.code)) {
           throw new PointsError("points_price_changed", 409);
         }
-        throw new PointsError(claim.code === "CS429" ? "points_voice_limit" : "points_unavailable", claim.code === "CS429" ? 429 : 503);
+        throw new PointsError(claim.code === "CS429" ? (claim.detail === "free_daily_limit" ? "points_voice_limit_free" : claim.detail === "paid_safety_limit" ? "points_voice_limit_safety" : "points_voice_limit") : "points_unavailable", claim.code === "CS429" ? 429 : 503);
       }
       const output = await budgetContext.run({ userId: data.user.id }, () => executeTranscription(claim));
       return json({ data: { ...output, freeMinutesUsed: true, remainingFreeSeconds: claim.remainingSeconds } });
@@ -183,10 +184,11 @@ export async function POST(request: Request) {
       }
     }
 
-    const output = await paidOperation({ userId: data.user.id, request, action: "transcribe", inputHash: hashInput(Buffer.concat([Buffer.from(language),payload])), run: async () => {
+    const billedMinutes = transcribeMinutesForSeconds(billed.seconds);
+    const output = await paidOperation({ userId: data.user.id, request, action: "transcribe", inputHash: hashInput(Buffer.concat([Buffer.from(language),payload])), units: billedMinutes, run: async () => {
       const claim = await reserveSeconds(supabase, billed.seconds, config.dailySeconds, false);
       if (!claim.ok) {
-        throw new PointsError(claim.code === "CS429" ? "points_voice_limit" : "points_unavailable", claim.code === "CS429" ? 429 : 503);
+        throw new PointsError(claim.code === "CS429" ? (claim.detail === "free_daily_limit" ? "points_voice_limit_free" : claim.detail === "paid_safety_limit" ? "points_voice_limit_safety" : "points_voice_limit") : "points_unavailable", claim.code === "CS429" ? 429 : 503);
       }
       return executeTranscription(claim);
     }});

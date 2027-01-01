@@ -164,18 +164,31 @@ export function useWalletPricingReady(actions?: PointAction | PointAction[]) {
 export function PointCost({
   action,
   pending = false,
+  durationSeconds,
+  regenerationCount,
+  hideWhenFree = false,
 }: {
   action: PointAction | PointAction[];
   /** While an AI operation is in flight, freeze the cost pill without subtracting from live balance so mid-flight deductions never show a double-subtracted estimate. */
   pending?: boolean;
+  /** Optional known audio duration (seconds) for per-minute transcription pricing. */
+  durationSeconds?: number;
+  /** Optional prior regeneration count for regenerate_experience (first 2 free, 3rd+ paid). */
+  regenerationCount?: number;
+  /** Hide the pill completely when the effective cost is 0 (e.g. first 2 free regenerations). */
+  hideWhenFree?: boolean;
 }) {
   const { data, error } = useWallet();
   const { locale } = usePreferences();
   if (error || !data) return <span className="point-cost point-cost-pending" role="status">{locale === "fr" ? error ? "Tarif indisponible" : "Chargement du tarif…" : error ? "Price unavailable" : "Loading price…"}</span>;
   if (!data.enabled) return <span className="point-cost">{locale === "fr" ? "Sans débit de points" : "No points charged"}</span>;
   const actions = Array.isArray(action) ? action : [action];
-  const total = actions.reduce((sum, item) => sum + effectiveActionPrice(item, data), 0);
+  const total = actions.reduce(
+    (sum, item) => sum + effectiveActionPrice(item, data, { durationSeconds, regenerationCount }),
+    0,
+  );
   if (!Number.isSafeInteger(total) || total < 0) return <span className="point-cost">{locale === "fr" ? "Tarif indisponible" : "Price unavailable"}</span>;
+  if (hideWhenFree && total === 0 && !pending) return null;
   if (pending) {
     return (
       <span
@@ -192,9 +205,38 @@ export function PointCost({
       </span>
     );
   }
-  if (total === 0 && actions.length === 1 && actions[0] === "transcribe" && (data.voiceFree?.remainingSeconds ?? 0) > 0) {
-    const mins = formatVoiceMinutes(data.voiceFree!.remainingSeconds, locale);
-    return <span className="point-cost point-cost-free">{locale === "fr" ? `Gratuit · ${mins}` : `Free · ${mins}`}</span>;
+  if (actions.length === 1 && actions[0] === "transcribe") {
+    const freeRem = data.voiceFree?.remainingSeconds ?? 0;
+    if (total === 0 && freeRem > 0) {
+      const mins = formatVoiceMinutes(freeRem, locale);
+      return <span className="point-cost point-cost-free">{locale === "fr" ? `Gratuit · ${mins}` : `Free · ${mins}`}</span>;
+    }
+    if (freeRem <= 0 && durationSeconds === undefined) {
+      const perMin = data.prices.transcribe ?? data.voiceFree?.paidPointsPerMinute ?? 1;
+      const insufficient = data.balance < perMin;
+      return (
+        <span
+          className={"point-cost" + (insufficient ? " point-cost-insufficient" : "")}
+          title={
+            locale === "fr"
+              ? insufficient
+                ? `Solde insuffisant (${data.balance} pts). ${perMin} point par minute d’audio.`
+                : `${perMin} point par minute d’audio (solde actuel : ${data.balance} points)`
+              : insufficient
+                ? `Insufficient balance (${data.balance} pts). ${perMin} point per audio minute.`
+                : `${perMin} point per audio minute (current balance: ${data.balance} points)`
+          }
+        >
+          {locale === "fr"
+            ? insufficient
+              ? `${perMin} pt / min · solde insuffisant`
+              : `${perMin} pt / min`
+            : insufficient
+              ? `${perMin} pt / min · insufficient balance`
+              : `${perMin} pt / min`}
+        </span>
+      );
+    }
   }
   const badge = formatPointCostBadge({ total, balance: data.balance, lots: data.lots ?? [], locale });
   return (
@@ -222,7 +264,7 @@ export function VoicePointPrice({ experience }: { experience: boolean }) {
   const { locale } = usePreferences();
   if (error || !data) return <p className="points-notice" role="status">{locale === "fr" ? error ? "Tarif de transcription indisponible. Aucun appel ne sera lancé sans vérification du tarif." : "Chargement du tarif de transcription…" : error ? "Transcription price unavailable. Pricing must be checked before starting." : "Loading transcription price…"}{error && <button type="button" className="text-button" onClick={()=>void refresh()}>{locale === "fr" ? "Réessayer" : "Retry"}</button>}</p>;
   if (!data.enabled) return <p className="points-notice">{locale === "fr" ? "Aucun point débité actuellement." : "No points currently charged."}</p>;
-  const voice = data.prices.transcribe, text = data.prices.structure_experience;
+  const voicePerMin = data.prices.transcribe ?? data.voiceFree?.paidPointsPerMinute ?? 1;
   const freeRem = data.voiceFree?.remainingSeconds ?? 0;
   const freeTot = data.voiceFree?.totalSeconds ?? 0;
   if (freeRem > 0) {
@@ -230,15 +272,15 @@ export function VoicePointPrice({ experience }: { experience: boolean }) {
     const totLabel = formatVoiceMinutes(freeTot, locale);
     return <p className="points-notice">{locale === "fr"
       ? experience
-        ? `Minutes audio offertes : ${remLabel} restantes sur ${totLabel} (0 point pour transcrire et contextualiser, puis ${text} points pour structurer l’expérience). Après épuisement : ${voice} points par audio (5 min max). +1 min offerte par tranche de 10 points achetés.`
-        : `Minutes audio offertes : ${remLabel} restantes sur ${totLabel} (0 point pour cet audio, jusqu’à 5 min). Après épuisement : ${voice} points par audio. +1 min offerte par tranche de 10 points achetés.`
+        ? `Minutes audio offertes : ${remLabel} restantes sur ${totLabel} (0 point pour transcrire et structurer votre expérience). +5 min offertes tous les 10 points consommés. Après épuisement : ${voicePerMin} point par minute.`
+        : `Minutes audio offertes : ${remLabel} restantes sur ${totLabel} (0 point pour cet audio, jusqu’à 5 min). +5 min offertes tous les 10 points consommés. Après épuisement : ${voicePerMin} point par minute.`
       : experience
-        ? `Free voice minutes: ${remLabel} left of ${totLabel} (0 points to transcribe and contextualize, then ${text} points to structure the experience). After exhaustion: ${voice} points per audio (up to 5 min). +1 free minute per 10 purchased points.`
-        : `Free voice minutes: ${remLabel} left of ${totLabel} (0 points for this audio, up to 5 min). After exhaustion: ${voice} points per audio. +1 free minute per 10 purchased points.`}</p>;
+        ? `Free voice time: ${remLabel} left of ${totLabel} (0 points to transcribe and structure your experience). +5 free minutes for every 10 points spent. After exhaustion: ${voicePerMin} point per minute.`
+        : `Free voice time: ${remLabel} left of ${totLabel} (0 points for this audio, up to 5 min). +5 free minutes for every 10 points spent. After exhaustion: ${voicePerMin} point per minute.`}</p>;
   }
   return <p className="points-notice">{locale === "fr"
-    ? experience ? `Minutes audio offertes épuisées — une expérience avec audio : ${voice + text} points (${voice} pour transcrire et contextualiser, puis ${text} pour préparer l’expérience). Texte saisi : ${text} points. 5 min max par audio. +1 min offerte par tranche de 10 points achetés.` : `Minutes audio offertes épuisées — transcription et contextualisation : ${voice} points par audio, jusqu’à 5 minutes. +1 min offerte par tranche de 10 points achetés.`
-    : experience ? `Free voice minutes used — an experience with audio: ${voice + text} points (${voice} to transcribe and contextualize, then ${text} to prepare the experience). Typed text: ${text} points. Up to 5 min per audio. +1 free minute per 10 purchased points.` : `Free voice minutes used — transcription and contextualization: ${voice} points per audio, up to 5 minutes. +1 free minute per 10 purchased points.`}</p>;
+    ? `Minutes audio offertes épuisées — ${voicePerMin} point par minute d’audio (5 min max). Structurer votre expérience reste gratuit. +5 min offertes tous les 10 points consommés.`
+    : `Free voice time used — ${voicePerMin} point per minute of audio (up to 5 min). Structuring your experience stays free. +5 free minutes for every 10 points spent.`}</p>;
 }
 
 export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:string}) {
@@ -420,9 +462,9 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
       {!data.enabled && <p className="points-notice">{fr ? "Le système de points est en préparation. Aucun point n’est débité actuellement." : "Points are being prepared. No points are currently charged."}</p>}
       {!data.welcomeSeen && (() => {
         const welcomeAward = data.welcomePoints > 0 ? data.welcomePoints : data.balance > 0 ? data.balance : data.policy.welcome;
-        return <section className="panel points-welcome"><h2>{fr ? "Bienvenue !" : "Welcome!"}</h2><p>{fr ? `Bienvenue : ${welcomeAward} points + 30 minutes d’audio offerts pour construire votre profil. Consultez les tarifs ci-dessous avant d’utiliser l’IA.` : `${welcomeAward} welcome points + 30 free voice minutes are yours to build your profile. Check the prices below before using AI.`}</p><button className="button button-primary" onClick={async () => { const result = await fetch("/api/points",{method:"POST"}); if(result.ok) await refresh(); }}>{fr ? "J’ai compris" : "Got it"}</button></section>;
+        return <section className="panel points-welcome"><h2>{fr ? "Bienvenue !" : "Welcome!"}</h2><p>{fr ? `Bienvenue : ${welcomeAward} points + 2 h d’audio offertes pour construire votre profil gratuitement. Vous ne dépensez des points que pour analyser des offres et générer vos documents prêts à postuler.` : `${welcomeAward} welcome points + 2 hours of free voice dictation are yours to build your profile. You only spend points on offer analysis and job-ready documents.`}</p><button className="button button-primary" onClick={async () => { const result = await fetch("/api/points",{method:"POST"}); if(result.ok) await refresh(); }}>{fr ? "J’ai compris" : "Got it"}</button></section>;
       })()}
-      <section className="panel points-summary"><div><h2>{data.balance} points</h2><p>{fr ? "Disponibles" : "Available"}{data.reserved>0 && ` · ${data.reserved} ${fr ? "réservés pour des opérations en cours" : "reserved for ongoing operations"}`}</p>{data.voiceFree && <div style={{marginTop:10}}><p style={{margin:0}}><strong>{fr ? "Minutes audio offertes" : "Included voice minutes"} : {formatVoiceMinutes(data.voiceFree.remainingSeconds, locale)} / {formatVoiceMinutes(data.voiceFree.totalSeconds, locale)}</strong></p><progress max={Math.max(1, data.voiceFree.totalSeconds)} value={data.voiceFree.remainingSeconds} style={{width:"100%",maxWidth:280,height:8}} aria-label={fr ? "Minutes audio offertes restantes" : "Remaining free voice minutes"} /><small style={{display:"block",color:"var(--muted-foreground)"}}>{fr ? "30 min de bienvenue + 1 min offerte par tranche de 10 points achetés." : "30 welcome min + 1 free minute per 10 purchased points."}</small></div>}</div><button className="button button-outline" onClick={() => { setMore([]);setHasMore(true);void refresh(); }}><RefreshCw size={16}/>{fr ? "Actualiser" : "Refresh"}</button></section>
+      <section className="panel points-summary"><div><h2>{data.balance} points</h2><p>{fr ? "Disponibles" : "Available"}{data.reserved>0 && ` · ${data.reserved} ${fr ? "réservés pour des opérations en cours" : "reserved for ongoing operations"}`}</p>{data.voiceFree && <div style={{marginTop:10}}><p style={{margin:0}}><strong>{fr ? "Audio offert" : "Included voice time"} : {formatVoiceMinutes(data.voiceFree.remainingSeconds, locale)} / {formatVoiceMinutes(data.voiceFree.totalSeconds, locale)}</strong></p><progress max={Math.max(1, data.voiceFree.totalSeconds)} value={data.voiceFree.remainingSeconds} style={{width:"100%",maxWidth:280,height:8}} aria-label={fr ? "Temps audio offert restant" : "Remaining free voice time"} /><small style={{display:"block",color:"var(--muted-foreground)"}}>{fr ? "2 h offertes sans date d’expiration + 5 min tous les 10 points consommés (puis 1 pt / min)." : "2 h free with no expiry + 5 min per 10 points spent (then 1 pt / min)."}</small></div>}</div><button className="button button-outline" onClick={() => { setMore([]);setHasMore(true);void refresh(); }}><RefreshCw size={16}/>{fr ? "Actualiser" : "Refresh"}</button></section>
       <section id="packs">
         {(() => {
           const packValidityDays = data.policy.purchased_validity_days ?? 365;
@@ -433,18 +475,18 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
             (data.prices.prepare_interview ?? 10);
           return <>
             <h2>{fr ? (data.enabled && data.balance === 0 ? "Recharger mes points — votre solde est épuisé" : "Packs de points disponibles") : (data.enabled && data.balance === 0 ? "Top up your points — your balance is empty" : "Available point packs")}</h2>
-            <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours et inclut 1 minute d’audio offerte par tranche de 10 points achetés.` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days and includes 1 free voice minute per 10 purchased points.`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours et inclut 1 minute d’audio offerte par tranche de 10 points achetés. Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days and includes 1 free voice minute per 10 purchased points. Payments are temporarily unavailable.`)}</p>
-            <div className="points-packs" style={{ marginTop: 14 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const promoLabel = packPromoLabel(pack, locale); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); const estimate = packValueSummary(pack.points, locale, fullCycleCost); return <article className={`panel points-pack-card ${isFeatured ? "is-featured" : ""}`} key={pack.id}><div className="points-pack-head"><h3>{packDisplayName(pack, locale)}</h3>{(isFeatured || pricing.hasPromo) && <div className="points-pack-badges">{isFeatured && <span className="points-pack-featured-badge">{fr ? "Recommandé" : "Recommended"}</span>}{pricing.hasPromo && <span className="points-pack-promo-badge">-{pricing.discountPercent}%{promoLabel ? ` · ${promoLabel}` : ""}</span>}</div>}</div><p className="points-pack-points">{pack.points} points</p>{estimate && <p className="points-pack-estimate">{estimate}</p>}<div className="points-pack-price-row"><strong className="points-pack-price">{formatUsdCents(pricing.finalCents, locale)}</strong>{pricing.hasPromo && <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>}</div><p className="points-pack-voice">{fr ? `+${packFreeVoiceMinutes(pack.points)} min audio offertes` : `+${packFreeVoiceMinutes(pack.points)} free voice min`}</p>{data.paymentsEnabled ? <button type="button" className="button button-primary points-pack-cta" disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
+            <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours ; chaque tranche de 10 points consommés ajoute +5 min d’audio offertes.` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days, and every 10 points spent adds +5 free voice minutes.`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours ; chaque tranche de 10 points consommés ajoute +5 min d’audio offertes. Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days, and every 10 points spent adds +5 free voice minutes. Payments are temporarily unavailable.`)}</p>
+            <div className="points-packs" style={{ marginTop: 14 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const promoLabel = packPromoLabel(pack, locale); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); const estimate = packValueSummary(pack.points, locale, fullCycleCost); return <article className={`panel points-pack-card ${isFeatured ? "is-featured" : ""}`} key={pack.id}><div className="points-pack-head"><h3>{packDisplayName(pack, locale)}</h3>{(isFeatured || pricing.hasPromo) && <div className="points-pack-badges">{isFeatured && <span className="points-pack-featured-badge">{fr ? "Recommandé" : "Recommended"}</span>}{pricing.hasPromo && <span className="points-pack-promo-badge">-{pricing.discountPercent}%{promoLabel ? ` · ${promoLabel}` : ""}</span>}</div>}</div><p className="points-pack-points">{pack.points} points</p>{estimate && <p className="points-pack-estimate">{estimate}</p>}<div className="points-pack-price-row"><strong className="points-pack-price">{formatUsdCents(pricing.finalCents, locale)}</strong>{pricing.hasPromo && <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>}</div><p className="points-pack-voice">{fr ? `+${packFreeVoiceMinutes(pack.points)} min audio offertes à l’usage` : `+${packFreeVoiceMinutes(pack.points)} free voice min as you spend`}</p>{data.paymentsEnabled ? <button type="button" className="button button-primary points-pack-cta" disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
             <div className="points-free-callout">
               <div className="points-free-callout-body">
                 <span className="points-free-callout-icon" aria-hidden="true">
                   <CheckCircle2 size={18} />
                 </span>
                 <p>
-                  <strong>{fr ? "Toujours gratuit : " : "Always free: "}</strong>
+                  <strong>{fr ? "Construire votre profil est gratuit : " : "Building your profile is free: "}</strong>
                   {fr
-                    ? "vous pouvez consulter vos données, modifier vos documents manuellement, les exporter et les partager sans utiliser de points."
-                    : "you can view your data, edit your documents manually, export and share them without spending points."}
+                    ? "import de CV (jusqu’à 3 par mois), dictée vocale (2 h offertes + 5 min tous les 10 pts consommés), structuration et revue d’expériences, édition manuelle, export PDF/Word et partage sans dépenser de points."
+                    : "CV import (up to 3/month), voice entry (2 h free + 5 min per 10 pts spent), experience structuring & review, manual editing, PDF/Word export and sharing without spending points."}
                 </p>
               </div>
               {!data.paymentsEnabled && <Link href="/support?purpose=points" className="button button-outline small-button">{fr ? "Contacter l’assistance" : "Contact support"}</Link>}
@@ -452,8 +494,8 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
           </>;
         })()}
       </section>
-      <section className="panel"><h2>{fr ? "Validité de mes points" : "Point expiry"}</h2><p>{fr ? "Les points qui expirent en premier sont utilisés en premier. Un nouvel achat ne prolonge pas les anciens lots." : "Points expiring first are spent first. A new purchase does not extend existing lots."}</p>{data.lots.length === 0 ? <p>{fr ? "Aucun lot disponible." : "No available lots."}</p> : <ul className="points-lots">{data.lots.map(lot => <li key={lot.id}><strong>{lot.remaining} points</strong><span>{fr ? "Expiration" : "Expires"} : {date(lot.expires_at)}</span></li>)}</ul>}</section>
-      <section className="panel"><h2>{fr ? "Tarifs des fonctionnalités" : "Feature prices"}</h2><ul className="points-lots">{Object.entries(data.prices).map(([action,price]) => <li key={action}><span>{actionLabel(action,locale)}</span><strong>{action === "transcribe" ? (fr ? `30 min offertes puis ${price} points` : `30 min free, then ${price} points`) : price === 0 ? (fr ? "Gratuit" : "Free") : `${price} points`}</strong></li>)}</ul><p>{fr ? `Transcription vocale : 30 minutes offertes à l’inscription (+1 min offerte par tranche de 10 points achetés), puis ${data.prices.transcribe} points par audio. CV et lettre : ${data.prices.rewrite_cv + data.prices.generate_letter} points. Modification manuelle, export et partage gratuits.` : `Voice transcription: 30 free minutes on sign-up (+1 free minute per 10 purchased points), then ${data.prices.transcribe} points per audio. CV and letter: ${data.prices.rewrite_cv + data.prices.generate_letter} points. Manual editing, export and sharing are free.`}</p></section>
+      <section className="panel"><h2>{fr ? "Validité de mes points" : "Point expiry"}</h2><p>{fr ? "Les points qui expirent en premier sont utilisés en premier. Un nouvel achat ne prolonge pas les anciens lots. Les minutes audio offertes n’expirent jamais." : "Points expiring first are spent first. A new purchase does not extend existing lots. Free voice minutes never expire."}</p>{data.lots.length === 0 ? <p>{fr ? "Aucun lot disponible." : "No available lots."}</p> : <ul className="points-lots">{data.lots.map(lot => <li key={lot.id}><strong>{lot.remaining} points</strong><span>{fr ? "Expiration" : "Expires"} : {date(lot.expires_at)}</span></li>)}</ul>}</section>
+      <section className="panel"><h2>{fr ? "Tarifs des fonctionnalités" : "Feature prices"}</h2><ul className="points-lots">{Object.entries(data.prices).map(([action,price]) => <li key={action}><span>{actionLabel(action,locale)}</span><strong>{action === "transcribe" ? (fr ? `2 h offertes puis ${price} pt / min` : `2 h free, then ${price} pt / min`) : action === "regenerate_experience" ? (fr ? `3 essais gratuits, puis ${price} points` : `3 free retries, then ${price} points`) : action === "extract_profile" && price === 0 ? (fr ? "Gratuit (3 / mois)" : "Free (3 / month)") : price === 0 ? (fr ? "Gratuit" : "Free") : `${price} points`}</strong></li>)}</ul><p>{fr ? `Transcription vocale : 2 heures offertes à l’inscription (+5 min offertes tous les 10 points consommés), puis ${data.prices.transcribe} point par minute. CV et lettre : ${data.prices.rewrite_cv + data.prices.generate_letter} points. Construction du profil, modification manuelle, export et partage gratuits.` : `Voice transcription: 2 free hours on sign-up (+5 free minutes per 10 points spent), then ${data.prices.transcribe} point per minute. CV and letter: ${data.prices.rewrite_cv + data.prices.generate_letter} points. Profile building, manual editing, export and sharing are free.`}</p></section>
       <section className="panel"><h2>{fr ? "Historique" : "History"}</h2><p>{fr ? "Les expirations restent visibles. Une réservation libérée n’est pas une consommation." : "Expirations remain visible. A released reservation is not a charge."}</p><ul className="points-history">{[...data.history,...more].filter((row,index,rows) => rows.findIndex(r=>r.id===row.id)===index).map(row => { const purchasePack = row.description.startsWith("purchase:") ? (data.packs ?? []).find(p => p.id === row.description.slice("purchase:".length)) : undefined; const rowTitle = row.description === "welcome" ? (fr ? "Points de bienvenue" : "Welcome points") : row.description === "expiration" ? (fr ? "Points expirés" : "Expired points") : row.description.startsWith("purchase:") ? (fr ? (purchasePack ? `Achat de pack — ${packDisplayName(purchasePack, locale)}` : "Achat de pack de points") : (purchasePack ? `Pack purchase — ${packDisplayName(purchasePack, locale)}` : "Point pack purchase")) : actionLabel(row.description, locale); return <li key={row.id}><div><strong>{rowTitle}</strong><small>{date(row.created_at)} · {row.kind === "released" ? fr ? "Réservation libérée" : "Reservation released" : row.kind === "refund" ? fr ? "Remboursement" : "Refund" : row.kind === "grant" ? fr ? "Attribution" : "Grant" : row.kind === "expiration" ? fr ? "Expiration" : "Expiry" : fr ? "Consommation" : "Consumption"}</small></div><strong>{row.amount>0?"+":""}{row.amount}</strong>{row.kind === "consumption" && row.operation_id && <button className="button button-outline small-button" onClick={event => void recover(row.operation_id!,event.currentTarget)}>{fr ? "Voir le résultat" : "View result"}</button>}</li>; })}</ul>{data.history.length===50 && hasMore && <button className="button button-outline" disabled={busy} onClick={() => void loadMore()}>{fr ? "Afficher la suite" : "Load more"}</button>}</section>
       {resultOpen && <Dialog open onOpenChange={open=>{if(!open){resultSequence.current++;setResultOpen(false);}}}><DialogContent scrollable className="profile-share-dialog" closeLabel={fr?"Fermer":"Close"} onCloseAutoFocus={event=>{event.preventDefault();resultTrigger.current?.focus();}}><DialogHeader><DialogTitle>{fr?"Résultat conservé":"Saved result"}</DialogTitle><DialogDescription>{fr?"Copie du résultat de l’opération sélectionnée. Les données structurées restent disponibles en texte brut.":"Saved copy of the selected operation. Structured data remains available as raw text."}</DialogDescription></DialogHeader>{resultBusy&&<p role="status">{fr?"Chargement…":"Loading…"}</p>}{resultError&&<p role="alert">{fr?"Résultat indisponible. Fermez puis réessayez depuis cette opération.":"Result unavailable. Close and retry from this operation."}</p>}{recovered&&<>{resultSummary&&<p style={{whiteSpace:"pre-wrap"}}>{resultSummary}</p>}<details open={!resultSummary}><summary>{fr?"Résultat complet à copier":"Full result to copy"}</summary><textarea readOnly value={recovered} rows={10} aria-label={fr ? "Résultat conservé à copier" : "Saved result to copy"}/></details><a className="button button-outline" download="resultat-ia.txt" href={`data:text/plain;charset=utf-8,${encodeURIComponent(recovered)}`}>{fr ? "Télécharger le texte" : "Download text"}</a></>}<button className="button button-quiet" onClick={()=>{resultSequence.current++;setResultOpen(false);}}>{fr ? "Fermer" : "Close"}</button></DialogContent></Dialog>}
     </>}
