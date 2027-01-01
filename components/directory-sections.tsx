@@ -14,6 +14,8 @@ export function DirectorySections({
   onNavigationChange,
   initialDraft,
   onDraftChange,
+  activeSectionIndex,
+  onActiveSectionChange,
 }: {
   initialDraft?: DraftSection[];
   onDraftChange?: (draft: DraftSection[]) => void;
@@ -21,6 +23,9 @@ export function DirectorySections({
   onNavigationChange?: (headings: string[]) => void;
   sections: Section[];
   onChange: (sections: Section[]) => void;
+  /** Controlled single-open accordion index (null = all collapsed). */
+  activeSectionIndex?: number | null;
+  onActiveSectionChange?: (index: number | null) => void;
 }) {
   const { locale } = usePreferences();
   const t = (a: string, b: string) => (locale === "fr" ? a : b);
@@ -28,7 +33,13 @@ export function DirectorySections({
   const [draft, setDraft] = useState(
     () => initialDraft ?? sections.map((s) => ({ ...s, visible: true, items: s.items?.map((i) => ({ ...i, visible: true })) })),
   );
+  const [internalOpen, setInternalOpen] = useState<number | null>(null);
   const [newExperience, setNewExperience] = useState<string | null>(null);
+  const openIndex = activeSectionIndex !== undefined ? activeSectionIndex : internalOpen;
+  const setOpenIndex = (next: number | null) => {
+    setInternalOpen(next);
+    onActiveSectionChange?.(next);
+  };
   const [sectionFilters, setSectionFilters] = useState<Record<number, string>>({});
   const navigation = JSON.stringify(draft.map((s) => s.heading));
   useEffect(() => {
@@ -43,6 +54,8 @@ export function DirectorySections({
   function move(index: number, delta: number) {
     const next = [...draft];
     [next[index], next[index + delta]] = [next[index + delta], next[index]];
+    if (openIndex === index) setOpenIndex(index + delta);
+    else if (openIndex === index + delta) setOpenIndex(index);
     commit(next);
   }
 
@@ -51,8 +64,8 @@ export function DirectorySections({
       <h3>{t("2. Choisir et organiser mon parcours", "2. Select and arrange my background")}</h3>
       <p>
         {t(
-          "Ouvrez uniquement la section à modifier. Les changements restent privés jusqu’à la publication.",
-          "Expand only the section you want to edit. Changes stay private until you publish.",
+          "Ouvrez une seule rubrique à la fois depuis l’index. Vos sélections restent privées jusqu’à la publication.",
+          "Open one section at a time from the index. Your selections stay private until you publish.",
         )}
       </p>
       <button
@@ -62,6 +75,8 @@ export function DirectorySections({
         onClick={() => {
           const next = addShowcaseExperience(draft, t("Nouvelle expérience", "New experience"));
           setNewExperience("Expériences");
+          const expIdx = next.findIndex((s) => s.heading === "Expériences");
+          if (expIdx >= 0) setOpenIndex(expIdx);
           commit(next);
         }}
       >
@@ -72,15 +87,22 @@ export function DirectorySections({
         const totalItems = s.items?.length ?? 0;
         const visibleItems = s.items ? s.items.filter((it) => it.visible).length : s.visible ? 1 : 0;
         const filterQuery = (sectionFilters[n] ?? "").trim().toLocaleLowerCase();
+        const isOpen = openIndex === n;
         return (
           <details
             id={sectionIdPrefix ? sectionIdPrefix + n : undefined}
             tabIndex={-1}
             className="directory-section-edit directory-section-accordion"
             key={n}
-            open={n === 0 || s.heading === newExperience || undefined}
+            open={isOpen}
           >
-            <summary className="directory-section-summary">
+            <summary
+              className="directory-section-summary"
+              onClick={(e) => {
+                e.preventDefault();
+                setOpenIndex(isOpen ? null : n);
+              }}
+            >
               <label onClick={(e) => e.stopPropagation()}>
                 <input
                   type="checkbox"

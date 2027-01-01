@@ -43,7 +43,7 @@ test("P1 showcase editor separates private draft save from live publish and uses
 
   const sections = readFileSync(new URL("../components/directory-sections.tsx", import.meta.url), "utf8");
   assert.match(sections, /className="directory-section-edit directory-section-accordion"/);
-  assert.match(sections, /<summary className="directory-section-summary">/);
+  assert.match(sections, /<summary[\s\S]*?className="directory-section-summary"/);
 });
 
 test("P1/P2 workspace places profile-tools below ProfileView, avoids 'points à compléter', and enforces >= 3:1 light input border contrast", () => {

@@ -3,7 +3,6 @@ import { CandidateContextHelp } from "./candidate-context-help";
 import { WorkspaceCommandPalette } from "@/components/workspace-command-palette";
 import { loadSecondaryData } from "@/app/actions/workspace-secondary";
 import { DrivingLicenceControl } from "./driving-licence-control";
-import { WordDownload } from "./word-download";
 import { buildLetterWordBlocks } from "@/lib/word-export";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
@@ -108,7 +107,7 @@ import { ApplicationTracker } from "@/components/application-tracker";
 import { loadTrackers } from "@/app/actions/tracker";
 import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from "@/lib/career/tracker";
 import { requestAI } from "@/lib/ai/client";
-import { extractedProfileSchema, jobMatchSchema, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
+import { extractedProfileSchema, jobMatchSchema, parseGeneratedLetter, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
 import { extractDocumentText } from "@/lib/document-text";
 import { safeSlice, stripInvisibleControlChars } from "@/lib/text-safe";
 
@@ -142,7 +141,7 @@ import {
   type Skill,
 } from "@/lib/career/types";
 import { fingerprint, newId } from "@/lib/career/ids";
-import { careerFacts, legacyCareerFacts } from "@/lib/career/facts";
+import { careerFacts, legacyCareerFacts, minimizedCareerFacts } from "@/lib/career/facts";
 import {
   CV_STRUCTURES,
   CV_THEMES,
@@ -245,7 +244,7 @@ function trackProductEvent(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ event, meta }),
       keepalive: true,
-    }).catch(() => {});
+    }).catch(() => { });
   } catch {
     // Non-blocking telemetry
   }
@@ -901,9 +900,12 @@ export default function CareerWorkspace({
   const [documentLanguage, setDocumentLanguage] = useState<DocumentLanguage>(initialApplication.documentLanguage);
   const [generated, setGenerated] = useState(initialApplication.letterGenerated);
   const [letterDraft, setLetterDraft] = useState(initialApplication.letterText);
+  const [letterConfirmations, setLetterConfirmations] = useState<string[]>([]);
   const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(initialApplication.tailoredCv);
   const [generating, setGenerating] = useState<GeneratedDoc[]>([]);
   const [generationNotices, setGenerationNotices] = useState<string[]>([]);
+  const [focusOfferTick, setFocusOfferTick] = useState(0);
+  const [matchFocusTick, setMatchFocusTick] = useState(0);
   const [libraryQuery, setLibraryQuery] = useState({ search: "", filter: "all", sort: "recent" });
   const [workspaceNotice, setWorkspaceNotice] = useState("");
   const [workspaceRetry, setWorkspaceRetry] = useState<{ label: string; run: () => void } | null>(null);
@@ -1476,6 +1478,7 @@ export default function CareerWorkspace({
     setTailoredCv(app.tailoredCv);
     setCvSnapshot(app.tailoredCvKey);
     setLetterDraft(app.letterText);
+    setLetterConfirmations([]);
     setGenerated(app.letterGenerated);
     setLetterSnapshot(app.letterKey);
     setJobMatch(app.matchReport);
@@ -1526,6 +1529,7 @@ export default function CareerWorkspace({
   }
   function startOfferAnalysis() {
     if (generating.length || analyzingMatch || switchingApplication) return false;
+    setFocusOfferTick((n) => n + 1);
     return setView("create", startNewApplication);
   }
   function showAnalyzedOffers() { setView("history", () => setHistoryAnalyzedOnly(true)); }
@@ -1753,12 +1757,13 @@ export default function CareerWorkspace({
     try {
       const result = await requestAI({
         task: "analyze_job",
-        context: JSON.stringify({ ...careerFacts(workspace), jobTitle, company, jobOffer }),
+        context: JSON.stringify({ ...minimizedCareerFacts(workspace, "analyze_job"), jobTitle, company, jobOffer }),
         language: locale,
       });
       const report = jobMatchSchema.parse(JSON.parse(result.text));
       setJobMatch(report);
       setJobMatchSnapshot(startKey);
+      setMatchFocusTick((n) => n + 1);
       recordHistoryEntry(
         { ...startApplication, matchReport: report, matchKey: startKey },
         { id: newId(), kind: "match_report", report },
@@ -2131,7 +2136,8 @@ export default function CareerWorkspace({
     const startLetterKey = letterKey;
     // The application as it was when generation started, updated with each result for the history.
     let application = currentApplication;
-    const facts = careerFacts(workspace);
+    const cvFacts = minimizedCareerFacts(workspace, "rewrite_cv");
+    const letterFacts = minimizedCareerFacts(workspace, "generate_letter");
     const job = { jobTitle, company, jobOffer };
     const tailorCv = docs.includes("cv");
     setGenerating(docs);
@@ -2140,10 +2146,10 @@ export default function CareerWorkspace({
     );
     const [cvResult, letterResult] = await Promise.allSettled([
       tailorCv
-        ? requestAI({ task: "rewrite_cv", context: JSON.stringify({ ...facts, ...job }), language: documentLanguage, instructions: cvInstructions.trim() || undefined }, undefined, locale)
+        ? requestAI({ task: "rewrite_cv", context: JSON.stringify({ ...cvFacts, ...job }), language: documentLanguage, instructions: cvInstructions.trim() || undefined }, undefined, locale)
         : Promise.resolve(null),
       docs.includes("letter")
-        ? requestAI({ task: "generate_letter", context: JSON.stringify({ language: documentLanguage, ...facts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined }, undefined, locale)
+        ? requestAI({ task: "generate_letter", context: JSON.stringify({ language: documentLanguage, ...letterFacts, ...job }), language: documentLanguage, instructions: letterInstructions.trim() || undefined }, undefined, locale)
         : Promise.resolve(null),
     ]);
     const notices: string[] = [];
@@ -2179,6 +2185,19 @@ export default function CareerWorkspace({
         application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey };
         recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000) });
         setGenerated(true);
+        const parsed = parseGeneratedLetter(letterResult.value.text);
+        if (!parsed) {
+          notices.push("letter:AI returned an unusable response. Please try again.");
+        } else {
+          const text = parsed.letterText;
+          const method = "ai" as const;
+          setLetterDraft(text);
+          setLetterConfirmations(parsed.confirmations);
+          setLetterSnapshot(startLetterKey);
+          application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey };
+          recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000) });
+          setGenerated(true);
+        }
       } else if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
     }
     setGenerationNotices((current) => [...current, ...notices]);
@@ -2532,7 +2551,7 @@ export default function CareerWorkspace({
       const area = document.getElementById("print-area");
       const pages = mode !== "letter" && area ? await measureCvPages(area) : null;
       const warnings = preExportWarnings({
-        mode, profile: workspace.profile, cvOutdated: freshCvOutdated, letterOutdated: freshLetterOutdated, cvPages: pages, cvConfirmations: freshApp.tailoredCv?.confirmations, letterText: freshApp.letterText,
+        mode, profile: workspace.profile, cvOutdated: freshCvOutdated, letterOutdated: freshLetterOutdated, cvPages: pages, cvConfirmations: freshApp.tailoredCv?.confirmations, letterConfirmations, letterText: freshApp.letterText,
         // The letter's recipient is checked against the selected offer and the other applications' companies.
         company: freshApp.company, otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company), employers: workspace.experiences.map((item) => item.company),
         experiences: workspace.experiences, education: workspace.education,
@@ -2567,6 +2586,7 @@ export default function CareerWorkspace({
         cvPages: null,
         checkCvLength: false,
         cvConfirmations: freshApp.tailoredCv?.confirmations,
+        letterConfirmations,
         letterText: freshApp.letterText,
         company: freshApp.company,
         otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company),
@@ -2907,50 +2927,79 @@ export default function CareerWorkspace({
               </nav>
             </div>
             <div className="topbar-actions">
-              <button type="button" className="topbar-search-btn" onClick={() => setCommandOpen(true)} aria-label={locale === "fr" ? "Recherche rapide (Ctrl+K)" : "Quick search (Ctrl+K)"}>
-                <Search size={15} aria-hidden="true" />
-                <span>{locale === "fr" ? "Aller à…" : "Jump to…"}</span>
-                <kbd>Ctrl K</kbd>
-              </button>
-              <PointsBadge active={view === "points"} onOpen={() => setView("points")} />
-              <SupportNotifications />
-              <div className={"save-indicator" + (syncState === "error" ? " save-error" : "")} aria-live="polite">
-                {syncState === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
-                {rejectedChanges.length > 0 ? (
-                  <Popover>
-                    <PopoverTrigger asChild>
-                      <button className="text-button save-rejected-trigger" type="button">
-                        {t("Not saved: ") + rejectedChanges.length}
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent align="end" className="save-rejected">
-                      <p>{t(REJECTED_MESSAGE)}</p>
-                      <ul>
-                        {rejectedChanges.map((item) => (
-                          <li key={item.key}>
-                            <span>
-                              <strong>{item.label || t("A change")}</strong>
-                              <small>{t(item.reason)}</small>
-                            </span>
-                            {rejectedTarget(item.key) && (
-                              <button className="button button-outline small-button" onClick={() => fixRejected(item.key)} type="button">
-                                <Pencil size={14} /> {t("Fix")}
-                              </button>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                      <button className="button button-quiet small-button" onClick={reloadSavedData} type="button">
-                        <RotateCcw size={14} /> {t("Reload saved data")}
-                      </button>
-                    </PopoverContent>
-                  </Popover>
-                ) : <span>{t(activeForm && syncState !== "saving" && syncState !== "error" ? "Form draft — save to apply" : saveStatus)}</span>}
-                {rejectedChanges.length > 0 ? null : syncState === "error" && (
-                  <button className="text-button" onClick={retrySync} type="button">{t("Retry")}</button>
-                )}
+              <div className="topbar-desktop-tools">
+                <button type="button" className="topbar-search-btn" onClick={() => setCommandOpen(true)} aria-label={locale === "fr" ? "Recherche rapide (Ctrl+K)" : "Quick search (Ctrl+K)"}>
+                  <Search size={15} aria-hidden="true" />
+                  <span>{locale === "fr" ? "Aller à…" : "Jump to…"}</span>
+                  <kbd>Ctrl K</kbd>
+                </button>
               </div>
-              <LanguageControls compact />
+              <PointsBadge active={view === "points"} onOpen={() => setView("points")} />
+              <div className="topbar-desktop-tools">
+                <SupportNotifications />
+                <div className={"save-indicator" + (syncState === "error" ? " save-error" : "")} aria-live="polite">
+                  {syncState === "saving" ? <LoaderCircle className="spin" size={15} /> : <Save size={15} />}
+                  {rejectedChanges.length > 0 ? (
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <button className="text-button save-rejected-trigger" type="button">
+                          {t("Not saved: ") + rejectedChanges.length}
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent align="end" className="save-rejected">
+                        <p>{t(REJECTED_MESSAGE)}</p>
+                        <ul>
+                          {rejectedChanges.map((item) => (
+                            <li key={item.key}>
+                              <span>
+                                <strong>{item.label || t("A change")}</strong>
+                                <small>{t(item.reason)}</small>
+                              </span>
+                              {rejectedTarget(item.key) && (
+                                <button className="button button-outline small-button" onClick={() => fixRejected(item.key)} type="button">
+                                  <Pencil size={14} /> {t("Fix")}
+                                </button>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                        <button className="button button-quiet small-button" onClick={reloadSavedData} type="button">
+                          <RotateCcw size={14} /> {t("Reload saved data")}
+                        </button>
+                      </PopoverContent>
+                    </Popover>
+                  ) : <span>{t(activeForm && syncState !== "saving" && syncState !== "error" ? "Form draft — save to apply" : saveStatus)}</span>}
+                  {rejectedChanges.length > 0 ? null : syncState === "error" && (
+                    <button className="text-button" onClick={retrySync} type="button">{t("Retry")}</button>
+                  )}
+                </div>
+                <LanguageControls compact />
+              </div>
+              <Popover>
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    className="icon-button mobile-topbar-more"
+                    aria-label={locale === "fr" ? "Recherche, aide et langue" : "Search, help and language"}
+                  >
+                    <MoreHorizontal size={18} aria-hidden="true" />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" className="mobile-topbar-popover">
+                  <button
+                    type="button"
+                    className="button button-outline small-button"
+                    onClick={() => setCommandOpen(true)}
+                  >
+                    <Search size={15} aria-hidden="true" />
+                    <span>{locale === "fr" ? "Recherche rapide" : "Quick search"}</span>
+                  </button>
+                  <div className="mobile-topbar-popover-row">
+                    <SupportNotifications />
+                    <LanguageControls compact />
+                  </div>
+                </PopoverContent>
+              </Popover>
               <span className="import-stage" role="status" aria-atomic="true">
                 {importStage ? (importStage === "reading" ? t("Reading the text of your CV…") : t("Sorting your information with AI…")) : ""}
               </span>
@@ -2988,10 +3037,30 @@ export default function CareerWorkspace({
                     <FileText size={15} />
                     <span>{locale === "fr" ? "Voir mon CV" : "Preview my CV"}</span>
                   </button>
-                  <button className="button button-outline hub-tabs-action" disabled={importing || Boolean(importDraft)} onClick={() => importInput.current?.click()} type="button">
-                    {importing ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
-                    <span>{t("Import CV")}<PointCost action="extract_profile" /></span>
-                  </button>
+                  {Boolean(workspace.profile.name.trim() || workspace.experiences.length) ? (
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          className="button button-outline hub-tabs-action"
+                          disabled={importing || Boolean(importDraft)}
+                          aria-label={locale === "fr" ? "Autres actions du profil" : "More profile actions"}
+                          type="button"
+                        >
+                          {importing ? <LoaderCircle className="spin" size={15} /> : <MoreHorizontal size={15} />}
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end">
+                        <DropdownMenuItem disabled={importing || Boolean(importDraft)} onSelect={() => importInput.current?.click()}>
+                          <Upload size={14} /> {t("Import CV")}
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
+                  ) : (
+                    <button className="button button-outline hub-tabs-action" disabled={importing || Boolean(importDraft)} onClick={() => importInput.current?.click()} type="button">
+                      {importing ? <LoaderCircle className="spin" size={15} /> : <Upload size={15} />}
+                      <span>{t("Import CV")}<PointCost action="extract_profile" pending={importing} /></span>
+                    </button>
+                  )}
                 </div>
               </nav>
             )}
@@ -3669,7 +3738,7 @@ export default function CareerWorkspace({
                             <h3>{item.name}</h3>
                             <RecordActions label={item.name} onEdit={() => openForm("hobby", item)} onRemove={() => removeRecord("hobby", item.id)} />
                           </div>
-                          {item.details && <p className="record-description">{item.details}</p>}
+                          {item.details && <p dir="auto" className="record-description">{item.details}</p>}
                           <RecordNotes notes={item.notes} />
                           <div className="record-date">{t(item.showOnCv ? "Shown on your CV" : "Not shown on your CV")}</div>
                         </div>
@@ -3717,10 +3786,12 @@ export default function CareerWorkspace({
                   offerStatus={jobMatch ? `${jobMatch.score}/100` : ""}
                   documentsStatus={[tailoredCv && t("CV"), generated && t("Letter")].filter(Boolean).join(" · ")}
                 />
-                {hasJobTarget(currentApplication) && <ApplicationNextAction tracker={trackers[applicationId]} hasDocuments={Boolean(tailoredCv || letterDraft.trim())} verdict={jobMatch?.verdict} busy={trackingBusy} onDocuments={() => setStudioStep("review")} onTracker={() => void openTracker(applicationId)} onInterview={() => void openInterview(applicationId)} />}
-                {hasJobTarget(currentApplication) && <div className="tracker-strip"><button className="button button-outline" disabled={trackingBusy} onClick={() => void openTracker(applicationId)}>{t("Application tracker")} · {t(STATUS_LABELS[trackers[applicationId]?.status ?? "preparing"])}</button></div>}
+                {studioStep !== "review" && hasJobTarget(currentApplication) && <ApplicationNextAction tracker={trackers[applicationId]} hasDocuments={Boolean(tailoredCv || letterDraft.trim())} verdict={jobMatch?.verdict} busy={trackingBusy} onDocuments={() => setStudioStep("review")} onTracker={() => void openTracker(applicationId)} onInterview={() => void openInterview(applicationId)} />}
+                {studioStep !== "review" && hasJobTarget(currentApplication) && <div className="tracker-strip"><button className="button button-outline" disabled={trackingBusy} onClick={() => void openTracker(applicationId)}>{t("Application tracker")} · {t(STATUS_LABELS[trackers[applicationId]?.status ?? "preparing"])}</button></div>}
                 <div role="status" aria-atomic="true">{adaptationNotice && <p className="panel document-adaptation-notice">{t(adaptationNotice)}</p>}</div>
                 <CreateDocumentsView
+                  focusOfferTick={focusOfferTick}
+                  matchFocusTick={matchFocusTick}
                   cvOrder={cvOrder}
                   onCvOrderChange={setCvOrder}
                   voice={voice}
@@ -3752,6 +3823,7 @@ export default function CareerWorkspace({
                   isCvOutdated={isCvOutdated}
                   isLetterOutdated={isLetterOutdated}
                   letterDraft={letterDraft}
+                  letterConfirmations={letterConfirmations}
                   tailoredCv={tailoredCv}
                   cvInstructions={cvInstructions}
                   letterInstructions={letterInstructions}
@@ -3782,6 +3854,8 @@ export default function CareerWorkspace({
                   onWordCheck={requestWordExport}
                   onShare={() => setSharingOpen("create")}
                 />
+                {studioStep === "review" && hasJobTarget(currentApplication) && <ApplicationNextAction tracker={trackers[applicationId]} hasDocuments={Boolean(tailoredCv || letterDraft.trim())} verdict={jobMatch?.verdict} busy={trackingBusy} onDocuments={() => setStudioStep("review")} onTracker={() => void openTracker(applicationId)} onInterview={() => void openInterview(applicationId)} />}
+                {studioStep === "review" && hasJobTarget(currentApplication) && <div className="tracker-strip"><button className="button button-outline" disabled={trackingBusy} onClick={() => void openTracker(applicationId)}>{t("Application tracker")} · {t(STATUS_LABELS[trackers[applicationId]?.status ?? "preparing"])}</button></div>}
                 {studioStep !== "offer" && <section className="panel studio-offer-choice">
                   <h2>{t(hasJobTarget(currentApplication) ? "Selected offer" : "Adapt your documents to an offer?")}</h2>
                   {hasJobTarget(currentApplication) ? <><p><strong>{jobTitle || t("Offer")}</strong> {company}</p><div className="calendar-actions"><button className="button button-outline" onClick={() => setStudioStep("offer")}>{t("Edit offer")}</button><button className="button button-quiet" disabled={switchingApplication || generating.length > 0 || analyzingMatch} onClick={removeOfferFromDocuments}>{t("Continue without this offer")}</button></div></> : <><p>{t("Choose an offer to tailor your CV, cover letter, or both. Without an offer, create your documents from your profile.")}</p><button className="button button-outline" onClick={() => setStudioStep("offer")}>{t("Add a job offer")}</button></>}
@@ -3820,6 +3894,11 @@ export default function CareerWorkspace({
                 saveStatus={saveStatus}
                 importedFileName={workspace.importedFileName}
                 onExport={exportBackup}
+                onClearLocalDevice={async () => {
+                  await forgetLocalCopies().catch(() => undefined);
+                  setVoiceRecoveries([]);
+                  setRestoredLocalDraft(null);
+                }}
                 onClear={clearWorkspace}
                 clearDisabled={clearBlocked}
                 importsPanel={unavailableLists.includes("imports") ? <p role="status">{t("Imported CV list is temporarily unavailable")}</p> : <CvImportsPanel imports={cvImports} itemCounts={importItemCounts} onDelete={removeCvImport} />}
@@ -4963,10 +5042,10 @@ function ProfileView({
           </div>
           <div className="form-grid">
             <FormField label={t("Full name")} help={nearLimitHelp(profile.name, PROFILE_LIMITS.name)} required>
-              <input autoComplete="name" data-profile-field="name" maxLength={PROFILE_LIMITS.name} onChange={(event) => update("name", event.target.value)} placeholder={t("Your full name")} value={profile.name} />
+              <input autoComplete="name" dir="auto" data-profile-field="name" maxLength={PROFILE_LIMITS.name} onChange={(event) => update("name", event.target.value)} placeholder={t("Your full name")} value={profile.name} />
             </FormField>
             <FormField label={t("Professional title")} help={nearLimitHelp(profile.title, PROFILE_LIMITS.title)}>
-              <input data-profile-field="title" maxLength={PROFILE_LIMITS.title} onChange={(event) => update("title", event.target.value)} placeholder={t("e.g. Operations manager")} value={profile.title} />
+              <input dir="auto" data-profile-field="title" maxLength={PROFILE_LIMITS.title} onChange={(event) => update("title", event.target.value)} placeholder={t("e.g. Operations manager")} value={profile.title} />
             </FormField>
             <FormField label={t("Email")} help={nearLimitHelp(profile.email, PROFILE_LIMITS.email)}>
               <input autoComplete="email" data-profile-field="email" maxLength={PROFILE_LIMITS.email} onChange={(event) => update("email", event.target.value)} placeholder="you@example.com" type="email" value={profile.email} />
@@ -4975,11 +5054,11 @@ function ProfileView({
               <input autoComplete="tel" data-profile-field="phone" maxLength={PROFILE_LIMITS.phone} onChange={(event) => update("phone", event.target.value)} placeholder="+1 555 010 2040" type="tel" value={profile.phone} />
             </FormField>
             <FormField label={t("Location")} help={nearLimitHelp(profile.location, PROFILE_LIMITS.location)}>
-              <input autoComplete="address-level2" data-profile-field="location" maxLength={PROFILE_LIMITS.location} onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
+              <input autoComplete="address-level2" dir="auto" data-profile-field="location" maxLength={PROFILE_LIMITS.location} onChange={(event) => update("location", event.target.value)} placeholder={t("City, country or Remote")} value={profile.location} />
             </FormField>
             <div className="field-spacer" />
             <FormField label={t("Professional summary")} help={`${t("A short introduction in your own words.")} (${profile.summary.length} / ${PROFILE_LIMITS.summary})`}>
-              <textarea data-profile-field="summary" maxLength={PROFILE_LIMITS.summary} onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={5} value={profile.summary} />
+              <textarea dir="auto" data-profile-field="summary" maxLength={PROFILE_LIMITS.summary} onChange={(event) => update("summary", event.target.value)} placeholder={t("Summarize your focus, experience, and strengths.")} rows={5} value={profile.summary} />
             </FormField>
             <details className="optional-fields-group">
               <summary>{t("Additional links & driving licence")}</summary>
@@ -5149,8 +5228,8 @@ function ExperienceCard({
       <div className="record-main">
         <div className="record-card-top">
           <div>
-            <h3>{item.role || t("Untitled role")}</h3>
-            <div className="record-subtitle">{[item.company, item.location].filter(Boolean).join(" · ") || t("Add a company or location")}</div>
+            <h3 dir="auto">{item.role || t("Untitled role")}</h3>
+            <div className="record-subtitle" dir="auto">{[item.company, item.location].filter(Boolean).join(" · ") || t("Add a company or location")}</div>
           </div>
           <RecordActions label={item.role || t("experience")} onEdit={onEdit} onRemove={onRemove}>
             <button className="button experience-review-button small-button" onClick={onReview} type="button"><Sparkles size={14} /> {t("Review with AI")}<PointCost action="review_experience" /></button>
@@ -5159,7 +5238,7 @@ function ExperienceCard({
         <label className="experience-inclusion"><input type="checkbox" checked={item.showOnCv !== false} onChange={onToggle} /><span>{t(item.showOnCv === false ? "Excluded from CV" : "Included in CV")}</span></label>
         {item.showOnCv === false && <p className="field-help">{t("Kept in your profile, excluded from new CVs and AI context. Previously shared copies stay unchanged.")}</p>}
         {(item.startDate || item.endDate || item.current) && <div className="record-date">{humanDate(item.startDate, item.endDate, item.current, locale)}</div>}
-        {item.description && <p className={"record-description" + (expanded ? "" : " record-description-compact")}>{item.description}</p>}
+        {item.description && <p dir="auto" className={"record-description" + (expanded ? "" : " record-description-compact")}>{item.description}</p>}
         {expanded && <RecordNotes notes={item.notes} />}
         <button className="text-button experience-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} type="button">{t(expanded ? "Show less" : "Show experience details")}{!expanded && !!item.skills?.length && ` · ${item.skills.length} ${t("Skills")}`}</button>
         {expanded && !!item.skills?.length && (
@@ -5195,7 +5274,7 @@ function EducationCard({
           <RecordActions label={item.qualification || t("education")} onEdit={onEdit} onRemove={onRemove} />
         </div>
         {(item.startDate || item.endDate) && <div className="record-date">{humanDate(item.startDate, item.endDate, false, locale)}</div>}
-        {item.details && <p className="record-description">{item.details}</p>}
+        {item.details && <p dir="auto" className="record-description">{item.details}</p>}
         <RecordNotes notes={item.notes} />
       </div>
     </article>
@@ -5242,7 +5321,7 @@ function RecordNotes({ notes }: { notes?: string }) {
   return (
     <div className="record-notes">
       <span className="field-label">{t("Notes")}</span>
-      <p>{notes}</p>
+      <p dir="auto">{notes}</p>
     </div>
   );
 }
@@ -5269,6 +5348,8 @@ function FormField({
 }
 
 function CreateDocumentsView({
+  focusOfferTick,
+  matchFocusTick,
   recoveryOwner,
   recoveryApplication,
   cvOrder,
@@ -5301,6 +5382,7 @@ function CreateDocumentsView({
   isCvOutdated,
   isLetterOutdated,
   letterDraft,
+  letterConfirmations,
   tailoredCv,
   cvInstructions,
   letterInstructions,
@@ -5327,6 +5409,8 @@ function CreateDocumentsView({
   onWordCheck,
   onShare,
 }: {
+  focusOfferTick: number;
+  matchFocusTick: number;
   cvOrder: "recent" | "relevance";
   onCvOrderChange: (value: "recent" | "relevance") => void;
   voice: VoiceSettings;
@@ -5358,6 +5442,7 @@ function CreateDocumentsView({
   isCvOutdated: boolean;
   isLetterOutdated: boolean;
   letterDraft: string;
+  letterConfirmations: string[];
   tailoredCv: TailoredCv | null;
   cvInstructions: string;
   letterInstructions: string;
@@ -5389,8 +5474,40 @@ function CreateDocumentsView({
 }) {
   const { t, locale } = usePreferences();
   const wordCvPreview = useRef<HTMLDivElement>(null);
+  const offerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const latestLetterDraft = useRef(letterDraft);
   useEffect(() => { latestLetterDraft.current = letterDraft; }, [letterDraft]);
+  useEffect(() => {
+    if (step === "offer" && focusOfferTick > 0) {
+      offerTextareaRef.current?.focus();
+    }
+  }, [step, focusOfferTick]);
+  const [wordBusy, setWordBusy] = useState(false);
+  function triggerWordExport() {
+    if (wordBusy || busy) return;
+    onWordCheck(outputTab, async () => {
+      setWordBusy(true);
+      try {
+        const content = outputTab === "cv"
+          ? wordCvPreview.current?.querySelector<HTMLElement>(".resume-paper") ?? null
+          : buildLetterWordBlocks(latestLetterDraft.current, profile);
+        if (!content) throw new Error("NO_PREVIEW");
+        const { documentBlocks, makeWordDocument } = await import("@/lib/word-export");
+        const blob = await makeWordDocument(Array.isArray(content) ? content : documentBlocks(content), documentLanguage ?? locale);
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        const rawName = (outputTab === "cv" ? "CV-" : "Lettre-") + profile.name;
+        link.href = url;
+        link.download = (rawName.replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 100) || "document") + ".docx";
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      } finally {
+        setWordBusy(false);
+      }
+    });
+  }
   const busy = generating.length > 0;
   const selectedDocs: GeneratedDoc[] = [...(includeCv ? ["cv" as const] : []), ...(includeLetter ? ["letter" as const] : [])];
   const allSelectedGenerated = selectedDocs.length > 0 && selectedDocs.every((doc) => (doc === "cv" ? Boolean(tailoredCv) : generated));
@@ -5449,29 +5566,48 @@ function CreateDocumentsView({
           <section className="panel studio-step">
             <FormField label={t("Job offer")}>
               <textarea
+                ref={offerTextareaRef}
+                dir="auto"
                 maxLength={30000}
                 onChange={(event) => onJobOfferChange(event.target.value)}
                 placeholder={t("Paste the job description here. AI compares it with your profile and uses it to tailor your documents.")}
                 rows={7}
                 value={jobOffer}
               />
-              <span className="field-counter">{jobOffer.length.toLocaleString(locale)} {t("characters")}</span>
+              <div className="offer-textarea-footer">
+                <span className="field-counter">{jobOffer.length.toLocaleString(locale)} {t("characters")}</span>
+              </div>
             </FormField>
             <div className="studio-actions">
-              <button className={"button " + (analyzed ? "button-outline" : "button-primary")} disabled={!canAnalyze} onClick={onAnalyzeMatch} type="button">
-                {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
-                {analyzingMatch ? t("Analyzing with AI…") : jobMatch ? t("Analyze again") : t("Analyze the offer")}
-                <PointCost action="analyze_job" />
-              </button>
-              <button className={"button " + (analyzed && jobMatch?.verdict !== "not_recommended" ? "button-primary" : "button-quiet")} onClick={() => onStepChange("documents")} type="button">
-                {t(analyzed ? "Adapt my documents to this offer" : "Continue to documents")} <ArrowRight size={16} />
-              </button>
-              {analyzed && jobMatch?.verdict !== "not_recommended" && (
-                <button className="button button-outline" onClick={onPrepareInterview} type="button">
-                  <Sparkles size={16} />
-                  {t("Prepare for interview")}
-                  <PointCost action="prepare_interview" />
-                </button>
+              {analyzed ? (
+                <>
+                  <button className={"button " + (jobMatch?.verdict !== "not_recommended" ? "button-primary" : "button-outline")} onClick={() => onStepChange("documents")} type="button">
+                    {t("Adapt my documents to this offer")} <ArrowRight size={16} />
+                  </button>
+                  {jobMatch?.verdict !== "not_recommended" && (
+                    <button className="button button-outline" onClick={onPrepareInterview} type="button">
+                      <Sparkles size={16} />
+                      {t("Prepare for interview")}
+                      <PointCost action="prepare_interview" />
+                    </button>
+                  )}
+                  <button className={"button " + (isMatchOutdated ? "button-outline" : "button-quiet")} disabled={!canAnalyze} onClick={onAnalyzeMatch} type="button">
+                    {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
+                    {analyzingMatch ? t("Analyzing with AI…") : t("Analyze again")}
+                    <PointCost action="analyze_job" pending={analyzingMatch} />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button className="button button-primary" disabled={!canAnalyze} onClick={onAnalyzeMatch} type="button">
+                    {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
+                    {analyzingMatch ? t("Analyzing with AI…") : t("Analyze the offer")}
+                    <PointCost action="analyze_job" pending={analyzingMatch} />
+                  </button>
+                  <button className="button button-quiet" onClick={() => onStepChange("documents")} type="button">
+                    {t("Continue to documents")} <ArrowRight size={16} />
+                  </button>
+                </>
               )}
             </div>
             {analyzeHint && <p className="studio-hint">{analyzeHint}</p>}
@@ -5479,15 +5615,16 @@ function CreateDocumentsView({
             <SharedLinkImport key={recoveryApplication.id} kind="job" disabled={analyzingMatch} onApply={value => { onJobTitleChange(value.title); onCompanyChange(value.company); onJobOfferChange(value.text); }} />
             <div className="form-grid studio-job-grid">
               <FormField label={t("Job title")}>
-                <input onChange={(event) => onJobTitleChange(event.target.value)} placeholder={t("e.g. Customer success manager")} value={jobTitle} />
+                <input dir="auto" onChange={(event) => onJobTitleChange(event.target.value)} placeholder={t("e.g. Customer success manager")} value={jobTitle} />
               </FormField>
               <FormField label={t("Company")}>
-                <input onChange={(event) => onCompanyChange(event.target.value)} placeholder={t("Organization name")} value={company} />
+                <input dir="auto" onChange={(event) => onCompanyChange(event.target.value)} placeholder={t("Organization name")} value={company} />
               </FormField>
             </div>
           </section>
           {jobMatch && (
             <JobMatchReport
+              focusTick={matchFocusTick}
               report={jobMatch}
               analyzing={analyzingMatch}
               error=""
@@ -5602,7 +5739,7 @@ function CreateDocumentsView({
                 <button className="button button-outline" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
                   <Sparkles size={16} />
                   {t("Regenerate")}
-                  <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} />
+                  <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} />
                 </button>
               </>
             ) : (
@@ -5610,7 +5747,7 @@ function CreateDocumentsView({
                 <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
                   {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                   {busy ? t("Generating with AI…") : t("Generate")}
-                  <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} />
+                  <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} />
                 </button>
                 {hasDocuments && !busy && (
                   <button className="button button-outline" onClick={() => onStepChange("review")} type="button">
@@ -5630,7 +5767,7 @@ function CreateDocumentsView({
             <div className="studio-stale" role="status">
               <RotateCcw size={15} />
               <span><strong>{t("To review")}: {outdatedDocs.map(doc => t(doc === "cv" ? "CV" : "Letter")).join(" + ")}. </strong>{t(hasJobTarget ? "Your profile, the offer, your AI instructions or the document language changed since these documents were generated." : "Your profile, your AI instructions or the document language changed since these documents were generated.")}</span>
-              <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}<PointCost action={outdatedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} /></button>
+              <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}<PointCost action={outdatedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} /></button>
             </div>
           )}
           <div>
@@ -5747,27 +5884,32 @@ function CreateDocumentsView({
                       <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(["cv"])} type="button">
                         {generating.includes("cv") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
                         {generating.includes("cv") ? t("Tailoring with AI…") : tailoredCv ? t("Regenerate") : t("Tailor with AI")}
-                        <PointCost action="rewrite_cv" />
+                        <PointCost action="rewrite_cv" pending={generating.includes("cv")} />
                       </button>
                     )
                   ) : !isLetterOutdated && (
                     <button className="button button-outline small-button" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])} type="button">
                       {generating.includes("letter") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
                       {generating.includes("letter") ? t("Writing with AI…") : generated ? t("Regenerate") : t("Write with AI")}
-                      <PointCost action="generate_letter" />
+                      <PointCost action="generate_letter" pending={generating.includes("letter")} />
                     </button>
                   )}
+                  <button className="button button-outline small-button" disabled={busy || (!cvReady && !letterExportable)} onClick={onShare} type="button"><LinkIcon size={15} /> {t("Share documents")}</button>
                 </div></ResponsiveTools>
-                <WordDownload onRequestCheck={(run) => void onWordCheck(outputTab, run)} name={(outputTab === "cv" ? "CV-" : "Lettre-") + profile.name} language={documentLanguage} disabled={busy || (outputTab === "cv" ? !cvReady : !letterExportable)} source={() => outputTab === "cv" ? wordCvPreview.current?.querySelector<HTMLElement>(".resume-paper") ?? null : buildLetterWordBlocks(latestLetterDraft.current, profile)} />
-                <button className="button button-outline small-button" disabled={busy || (!cvReady && !letterExportable)} onClick={onShare} type="button"><LinkIcon size={15} /> {t("Share documents")}</button>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button className="button button-primary small-button" disabled={busy} type="button"><ArrowDownToLine size={15} /> {t("Check and export PDF")}</button>
+                    <button className="button button-primary small-button" disabled={busy || wordBusy} type="button">
+                      {wordBusy ? <LoaderCircle size={15} className="spin" /> : <ArrowDownToLine size={15} />}
+                      {locale === "fr" ? "Exporter" : "Export"}
+                    </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem disabled={!cvReady} onSelect={() => onPrint("cv")}><FileText size={15} /> {t("CV")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={!letterExportable} onSelect={() => onPrint("letter")}><Mail size={15} /> {t("Letter")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={!cvReady || !letterExportable} onSelect={() => onPrint("both")}><Printer size={15} /> {t("CV and letter")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!cvReady} onSelect={() => onPrint("cv")}><FileText size={15} /> PDF — {t("CV")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!letterExportable} onSelect={() => onPrint("letter")}><Mail size={15} /> PDF — {t("Letter")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!cvReady || !letterExportable} onSelect={() => onPrint("both")}><Printer size={15} /> PDF — {t("CV and letter")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={wordBusy || (outputTab === "cv" ? !cvReady : !letterExportable)} onSelect={triggerWordExport}>
+                      <FileText size={15} /> {locale === "fr" ? `Word (.docx) — ${outputTab === "cv" ? "CV" : "Lettre"}` : `Word (.docx) — ${outputTab === "cv" ? "CV" : "Letter"}`}
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
@@ -5804,7 +5946,7 @@ function CreateDocumentsView({
               </div>
             </TabsContent>
             <TabsContent value="letter" className="document-preview-wrap">
-              <AiConfirmationNotice points={confirmationMarkers(letterDraft)} />
+              <AiConfirmationNotice points={Array.from(new Set([...letterConfirmations, ...confirmationMarkers(letterDraft)]))} />
               {generated ? (
                 <div className="letter-editor">
                   <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
@@ -6074,23 +6216,33 @@ function HistoryView({
       <div><button className="button button-primary" type="button" onClick={onCreate}>{t("Analyze an offer")}</button></div>
       <section className="panel history-panel">
         <div className="history-filters">
-          <label>{t("Status")}<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">{t("All statuses")}</option>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>
-          <div className="history-chips" role="group" aria-label={t("Show only offers")}>
-            {filters.map((filter) => (
-              <button
-                aria-pressed={required.includes(filter.kind)}
-                key={filter.kind}
-                onClick={() => setRequired((current) => current.includes(filter.kind) ? current.filter((kind) => kind !== filter.kind) : [...current, filter.kind])}
-                type="button"
-              >
-                {t(filter.label)}
-              </button>
-            ))}
-          </div>
           <label className="history-search">
             <span className="visually-hidden">{t("Search")}</span>
-            <input onChange={(event) => setQuery(event.target.value)} placeholder={t("Search a job title or company")} type="search" value={query} />
+            <input dir="auto" onChange={(event) => setQuery(event.target.value)} placeholder={t("Search a job title or company")} type="search" value={query} />
           </label>
+          <details className="filters-collapsible">
+            <summary>
+              <span>{locale === "fr" ? "Filtres" : "Filters"}</span>
+              {(statusFilter !== "all" || required.length > 0) && (
+                <small className="filters-active-pill">{(statusFilter !== "all" ? 1 : 0) + required.length}</small>
+              )}
+            </summary>
+            <div className="history-filters-body">
+              <label>{t("Status")}<select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="all">{t("All statuses")}</option>{APPLICATION_STATUSES.map((value) => <option key={value} value={value}>{t(STATUS_LABELS[value])}</option>)}</select></label>
+              <div className="history-chips" role="group" aria-label={t("Show only offers")}>
+                {filters.map((filter) => (
+                  <button
+                    aria-pressed={required.includes(filter.kind)}
+                    key={filter.kind}
+                    onClick={() => setRequired((current) => current.includes(filter.kind) ? current.filter((kind) => kind !== filter.kind) : [...current, filter.kind])}
+                    type="button"
+                  >
+                    {t(filter.label)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </details>
         </div>
         {loadError && (
           <div className="inline-error" role="alert" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
@@ -6127,20 +6279,25 @@ function HistoryView({
                       {renameError && <p role="alert" className="inline-error">{renameError}</p>}
                     </form>
                   ) : (
-                    <div className="history-offer">
-                      <span className="history-title">
-                        <strong>{applicationLabel(item) || t("Untitled application")}</strong>
-                        <span className={"history-status-pill status-" + (trackers[item.applicationId]?.status ?? "preparing")}>
-                          {t(STATUS_LABELS[trackers[item.applicationId]?.status ?? "preparing"])}
+                    <div className="history-offer history-offer-head">
+                      <div>
+                        <span className="history-title">
+                          <strong dir="auto">{applicationLabel(item) || t("Untitled application")}</strong>
+                          <span className={"history-status-pill status-" + (trackers[item.applicationId]?.status ?? "preparing")}>
+                            {t(STATUS_LABELS[trackers[item.applicationId]?.status ?? "preparing"])}
+                          </span>
                         </span>
-                      </span>
-                      <span>
-                        {[
-                          // Without a name the title already shows the job and company.
-                          item.name.trim() ? [item.jobTitle, item.company].filter(Boolean).join(" · ") : "",
-                          item.lastActivity ? formatDateTime(item.lastActivity, locale) : t("In progress"),
-                        ].filter(Boolean).join(" · ")}
-                      </span>
+                        <span className="history-meta">
+                          {[
+                            // Without a name the title already shows the job and company.
+                            item.name.trim() ? [item.jobTitle, item.company].filter(Boolean).join(" · ") : "",
+                            item.lastActivity ? formatDateTime(item.lastActivity, locale) : t("In progress"),
+                          ].filter(Boolean).join(" · ")}
+                        </span>
+                      </div>
+                      <button className="button button-primary small-button history-open-primary" onClick={() => onOpenApplication(item.applicationId)} type="button">
+                        {t("Open")} <ArrowRight size={14} />
+                      </button>
                     </div>
                   )}
                   {report?.verdict && <VerdictBadge verdict={report.verdict} />}
@@ -6154,9 +6311,6 @@ function HistoryView({
                       type="button"
                     >
                       {locale === "fr" ? "Mettre à jour le suivi" : "Update follow-up"}
-                    </button>
-                    <button className="button button-outline small-button" onClick={() => onOpenApplication(item.applicationId)} type="button">
-                      {t("Open")} <ArrowRight size={14} />
                     </button>
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
@@ -6359,7 +6513,7 @@ function StudioHeader({
     { id: "review", label: "Review and export", status: "" },
   ];
   return (
-    <section className="panel studio-header" aria-label={t(isOfferMode ? "Applications" : "My documents")}>
+    <section className={"panel studio-header" + (step === "review" ? " is-review" : "")} aria-label={t(isOfferMode ? "Applications" : "My documents")}>
       <div className="studio-mode-bar">
         <div className="studio-mode-switch" role="group" aria-label={fr ? "Type de parcours" : "Document track"}>
           <button
@@ -6518,6 +6672,7 @@ function VerdictBadge({ verdict }: { verdict: JobMatch["verdict"] }) {
 }
 
 function JobMatchReport({
+  focusTick = 0,
   report,
   analyzing,
   error,
@@ -6527,6 +6682,7 @@ function JobMatchReport({
   onAnalyze,
   readOnly,
 }: {
+  focusTick?: number;
   report: JobMatch | null;
   analyzing: boolean;
   error: string;
@@ -6538,11 +6694,18 @@ function JobMatchReport({
   readOnly?: boolean;
 }) {
   const { t, locale } = usePreferences();
+  const reportHeaderRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focusTick > 0 && report) {
+      reportHeaderRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      reportHeaderRef.current?.focus({ preventScroll: true });
+    }
+  }, [focusTick, report]);
   const analyzeButton = readOnly ? null : (
     <button className="button button-primary small-button" disabled={!canAnalyze} onClick={onAnalyze} type="button">
       {analyzing ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
       {analyzing ? t("Analyzing with AI…") : report ? t("Analyze again") : t("Analyze my match")}
-      <PointCost action="analyze_job" />
+      <PointCost action="analyze_job" pending={analyzing} />
     </button>
   );
 
@@ -6568,7 +6731,7 @@ function JobMatchReport({
 
   return (
     <article className="match-report" aria-busy={analyzing}>
-      <header className="match-report-header">
+      <header ref={reportHeaderRef} tabIndex={-1} className="match-report-header">
         <MatchScore score={report.score} large />
         <div className="match-report-heading">
           <VerdictBadge verdict={report.verdict} />
@@ -6827,6 +6990,7 @@ function SettingsView({
   saveStatus,
   importedFileName,
   onExport,
+  onClearLocalDevice,
   onClear,
   clearDisabled,
   importsPanel,
@@ -6835,11 +6999,13 @@ function SettingsView({
   saveStatus: string;
   importedFileName: string;
   onExport: () => void;
+  onClearLocalDevice: () => Promise<void>;
   onClear: () => void;
   clearDisabled: boolean;
   importsPanel: ReactNode;
 }) {
   const { t, locale } = usePreferences();
+  const [deviceCleared, setDeviceCleared] = useState(false);
   const text = (fr: string, en: string) => locale === "fr" ? fr : en;
   const shortcut = (href: string, title: string, description: string) => (
     <a className="settings-shortcut" href={href}>
@@ -6875,7 +7041,21 @@ function SettingsView({
             {importedFileName && <div className="settings-import-file"><FileText size={15} /> {t("Last CV imported:")}{importedFileName}</div>}
             <div className="settings-actions">
               <button className="button button-primary" onClick={onExport} type="button"><ArrowDownToLine size={16} /> {t("Download my profile (JSON)")}</button>
+              <button
+                className="button button-outline"
+                onClick={() => {
+                  void onClearLocalDevice().then(() => setDeviceCleared(true));
+                }}
+                type="button"
+              >
+                <Trash2 size={16} /> {t("Clear local data on this device")}
+              </button>
             </div>
+            {deviceCleared && (
+              <p className="field-help" role="status">
+                {t("Local drafts and temporary recordings on this device have been cleared. Your saved account data is untouched.")}
+              </p>
+            )}
             <div className="settings-shortcuts">
               {shortcut("/privacy/rights", t("My data and rights"), text("Exporter toutes vos données ou demander leur rectification et l’effacement du compte.", "Export all your data or request corrections and account erasure."))}
               {shortcut("/privacy", text("Confidentialité et informations légales", "Privacy and legal information"), text("Cookies, conservation, fournisseurs IA et contact de l’éditeur.", "Cookies, retention, AI providers and operator contact."))}

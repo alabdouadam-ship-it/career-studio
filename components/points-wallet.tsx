@@ -74,7 +74,14 @@ function useWallet() {
   return { data, error, refresh };
 }
 
-export function PointCost({ action }: { action: PointAction | PointAction[] }) {
+export function PointCost({
+  action,
+  pending = false,
+}: {
+  action: PointAction | PointAction[];
+  /** While an AI operation is in flight, freeze the cost pill without subtracting from live balance so mid-flight deductions never show a double-subtracted estimate. */
+  pending?: boolean;
+}) {
   const { data, error } = useWallet();
   const { locale } = usePreferences();
   if (error || !data) return <span className="point-cost point-cost-pending" role="status">{locale === "fr" ? error ? "Tarif indisponible" : "Chargement du tarif…" : error ? "Price unavailable" : "Loading price…"}</span>;
@@ -82,6 +89,22 @@ export function PointCost({ action }: { action: PointAction | PointAction[] }) {
   const actions = Array.isArray(action) ? action : [action];
   const total = actions.reduce((sum, item) => sum + effectiveActionPrice(item, data), 0);
   if (!Number.isSafeInteger(total) || total < 0) return <span className="point-cost">{locale === "fr" ? "Tarif indisponible" : "Price unavailable"}</span>;
+  if (pending) {
+    return (
+      <span
+        className="point-cost point-cost-pending"
+        title={locale === "fr" ? "Opération en cours" : "Operation in progress"}
+      >
+        {total === 0
+          ? locale === "fr"
+            ? "Gratuit · en cours"
+            : "Free · pending"
+          : locale === "fr"
+            ? `${total} pts · en cours`
+            : `${total} pts · pending`}
+      </span>
+    );
+  }
   if (total === 0 && actions.length === 1 && actions[0] === "transcribe" && (data.voiceFree?.remainingSeconds ?? 0) > 0) {
     const mins = formatVoiceMinutes(data.voiceFree!.remainingSeconds, locale);
     return <span className="point-cost point-cost-free">{locale === "fr" ? `Gratuit · ${mins}` : `Free · ${mins}`}</span>;

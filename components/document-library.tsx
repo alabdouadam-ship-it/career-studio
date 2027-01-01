@@ -86,46 +86,54 @@ export function DocumentLibrary({
       <p>{t("Documents grouped by application. Open a dossier to find its CV and cover letter.")}</p>
       <label className="form-field">
         <span>{t("Search")}</span>
-        <input value={search} onChange={(e) => setSearch(e.target.value)} />
+        <input dir="auto" type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
       </label>
-      <div className="library-filters">
-        <label className="form-field">
-          <span>{t("Document type")}</span>
-          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
-            <option value="all">{t("All documents")}</option>
-            <option value="cv">CV</option>
-            <option value="letter">{t("Letter")}</option>
-            <option value="draft">{t("Drafts")}</option>
-          </select>
-        </label>
-        <label className="form-field">
-          <span>{t("Sort by")}</span>
-          <select value={sort} onChange={(e) => setSort(e.target.value)}>
-            <option value="recent">{t("Recently updated")}</option>
-            <option value="name">{t("Alphabetical order")}</option>
-          </select>
-        </label>
-        <div className="library-layout-toggle" role="group" aria-label={fr ? "Affichage" : "View"}>
-          <button
-            type="button"
-            className={"button button-outline small-button" + (layout === "grid" ? " is-active" : "")}
-            aria-pressed={layout === "grid"}
-            onClick={() => setLayout("grid")}
-          >
-            <LayoutGrid size={14} aria-hidden="true" />
-            <span>{fr ? "Grille" : "Grid"}</span>
-          </button>
-          <button
-            type="button"
-            className={"button button-outline small-button" + (layout === "list" ? " is-active" : "")}
-            aria-pressed={layout === "list"}
-            onClick={() => setLayout("list")}
-          >
-            <List size={14} aria-hidden="true" />
-            <span>{fr ? "Liste" : "List"}</span>
-          </button>
+      <details className="filters-collapsible">
+        <summary>
+          <span>{fr ? "Filtres et tri" : "Filters & sort"}</span>
+          {(filter !== "all" || sort !== "recent") && (
+            <small className="filters-active-pill">{fr ? "Actifs" : "Active"}</small>
+          )}
+        </summary>
+        <div className="library-filters">
+          <label className="form-field">
+            <span>{t("Document type")}</span>
+            <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+              <option value="all">{t("All documents")}</option>
+              <option value="cv">CV</option>
+              <option value="letter">{t("Letter")}</option>
+              <option value="draft">{t("Drafts")}</option>
+            </select>
+          </label>
+          <label className="form-field">
+            <span>{t("Sort by")}</span>
+            <select value={sort} onChange={(e) => setSort(e.target.value)}>
+              <option value="recent">{t("Recently updated")}</option>
+              <option value="name">{t("Alphabetical order")}</option>
+            </select>
+          </label>
+          <div className="library-layout-toggle" role="group" aria-label={fr ? "Affichage" : "View"}>
+            <button
+              type="button"
+              className={"button button-outline small-button" + (layout === "grid" ? " is-active" : "")}
+              aria-pressed={layout === "grid"}
+              onClick={() => setLayout("grid")}
+            >
+              <LayoutGrid size={14} aria-hidden="true" />
+              <span>{fr ? "Grille" : "Grid"}</span>
+            </button>
+            <button
+              type="button"
+              className={"button button-outline small-button" + (layout === "list" ? " is-active" : "")}
+              aria-pressed={layout === "list"}
+              onClick={() => setLayout("list")}
+            >
+              <List size={14} aria-hidden="true" />
+              <span>{fr ? "Liste" : "List"}</span>
+            </button>
+          </div>
         </div>
-      </div>
+      </details>
       <p role="status" className="library-count">
         {countText}
       </p>

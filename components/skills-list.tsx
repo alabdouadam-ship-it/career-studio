@@ -41,6 +41,8 @@ export function SkillsList({
   const [reviewOpen, setReviewOpen] = useState(false);
   // Groups the user chose to keep separate, for this session.
   const [keptSeparate, setKeptSeparate] = useState<string[]>([]);
+  // Categories opened manually by the user; collapsed by default when browsing all categories.
+  const [openCategories, setOpenCategories] = useState<string[]>([]);
 
   const categories = useMemo(() => skillCategories(skills, locale), [skills, locale]);
   // A category that no longer exists (after an edit or merge) falls back to all.
@@ -64,29 +66,28 @@ export function SkillsList({
 
   return (
     <div className="skills-manager">
-      {duplicates.length > 0 && (
-        <div className="skills-duplicates" role="status">
-          <Copy size={16} />
-          <span>
-            <strong>{t("Possible duplicates: ") + duplicates.length}</strong>
-            <small>{duplicates.slice(0, 2).map((group) => group.map((skill) => skill.name).join(" / ")).join(" · ")}</small>
-          </span>
-          <button className="button button-outline small-button" onClick={() => setReviewOpen(true)} type="button">{t("Review")}</button>
-        </div>
-      )}
-
-      {skills.some(skill => !skill.category.trim()) && <div className="skills-duplicates"><span>{skills.filter(skill => !skill.category.trim()).length} {t("skills have no category. Edit a skill to classify it.")}</span><button className="button button-outline small-button" onClick={() => { setQuery(""); setCategory(""); }} type="button">{t("Classify uncategorized skills")}</button></div>}
       <div className="skills-toolbar" role="search">
         <label className="skills-search" htmlFor={searchId}>
           <Search size={15} aria-hidden="true" />
           <span className="visually-hidden">{t("Search your skills")}</span>
           <input
+            dir="auto"
             id={searchId}
             onChange={(event) => setQuery(event.target.value)}
             placeholder={t("Search your skills")}
             type="search"
             value={query}
           />
+          {query.trim() && (
+            <button
+              aria-label={locale === "fr" ? "Effacer la recherche" : "Clear search"}
+              className="mini-icon-button skills-search-clear"
+              onClick={() => setQuery("")}
+              type="button"
+            >
+              <X size={14} aria-hidden="true" />
+            </button>
+          )}
         </label>
         <label className="skills-select">
           <span>{t("Category")}</span>
@@ -114,27 +115,47 @@ export function SkillsList({
 
       <p className="skills-result" aria-live="polite">
         {filtered
-          ? t("Showing ") + shown.length.toLocaleString(locale) + t(" of ") + skills.length.toLocaleString(locale)
-          : ""}
+          ? (locale === "fr"
+            ? `${shown.length.toLocaleString(locale)} résultat${shown.length > 1 ? "s" : ""} sur ${skills.length.toLocaleString(locale)}`
+            : `${shown.length.toLocaleString(locale)} result${shown.length === 1 ? "" : "s"} of ${skills.length.toLocaleString(locale)}`)
+          : (locale === "fr"
+            ? `${categories.length.toLocaleString(locale)} catégories · ouvrez une catégorie ou recherchez`
+            : `${categories.length.toLocaleString(locale)} categories · expand a category or search`)}
         {filtered && (
-          <button className="text-button" onClick={() => { setQuery(""); setCategory(null); }} type="button">{t("Clear filters")}</button>
+          <button className="text-button" onClick={() => { setQuery(""); setCategory(null); }} type="button">
+            {locale === "fr" ? "Effacer" : "Clear"}
+          </button>
         )}
       </p>
+
+      {duplicates.length > 0 && (
+        <div className="skills-duplicates" role="status">
+          <Copy size={16} />
+          <span>
+            <strong>{t("Possible duplicates: ") + duplicates.length}</strong>
+            <small>{duplicates.slice(0, 2).map((group) => group.map((skill) => skill.name).join(" / ")).join(" · ")}</small>
+          </span>
+          <button className="button button-outline small-button" onClick={() => setReviewOpen(true)} type="button">{t("Review")}</button>
+        </div>
+      )}
+
+      {skills.some(skill => !skill.category.trim()) && <div className="skills-duplicates"><span>{skills.filter(skill => !skill.category.trim()).length} {t("skills have no category. Edit a skill to classify it.")}</span><button className="button button-outline small-button" onClick={() => { setQuery(""); setCategory(""); }} type="button">{t("Classify uncategorized skills")}</button></div>}
 
       {shown.length === 0 ? (
         <p className="skills-empty">{t("No skill matches your search.")}</p>
       ) : (
-        sections.map((section) => (
-          <section className="skills-section" key={section.title || "all"} aria-label={section.title || undefined}>
-            {section.title && <h2 className="skills-section-title">{section.title} <span>{section.items.length.toLocaleString(locale)}</span></h2>}
+        sections.map((section) => {
+          const isCollapsible = Boolean(section.title);
+          const isOpen = Boolean(query.trim()) || openCategories.includes(section.title);
+          const grid = (
             <div className="skill-grid">
               {section.items.map((skill) => (
                 <div className="skill-chip" key={skill.id}>
                   <span className="skill-dot" />
                   <div>
-                    <strong>{skill.name}</strong>
+                    <strong dir="auto">{skill.name}</strong>
                     {skill.category && sort !== "category" && <span>{skill.category}</span>}
-                    {skill.notes && <span className="skill-notes" title={skill.notes}>{skill.notes}</span>}
+                    {skill.notes && <span className="skill-notes" dir="auto" title={skill.notes}>{skill.notes}</span>}
                   </div>
                   <button aria-label={t("Edit ") + skill.name} className="mini-icon-button" onClick={() => onEdit(skill)} type="button">
                     <Pencil size={14} />
@@ -145,8 +166,37 @@ export function SkillsList({
                 </div>
               ))}
             </div>
-          </section>
-        ))
+          );
+          if (!isCollapsible) {
+            return (
+              <section className="skills-section" key="all">
+                {grid}
+              </section>
+            );
+          }
+          return (
+            <details
+              className="skills-section skills-category-accordion"
+              key={section.title}
+              open={isOpen}
+              onToggle={(event) => {
+                if (query.trim()) return;
+                const nextOpen = event.currentTarget.open;
+                setOpenCategories((current) =>
+                  nextOpen
+                    ? current.includes(section.title) ? current : [...current, section.title]
+                    : current.filter((item) => item !== section.title),
+                );
+              }}
+            >
+              <summary className="skills-section-title">
+                <span>{section.title}</span>
+                <small>{section.items.length.toLocaleString(locale)}</small>
+              </summary>
+              {grid}
+            </details>
+          );
+        })
       )}
 
       <Dialog open={reviewOpen && duplicates.length > 0} onOpenChange={setReviewOpen}>
