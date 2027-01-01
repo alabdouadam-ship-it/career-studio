@@ -40,21 +40,25 @@ async function runCase(name, { profile, experiences, skills, letterText, headerO
   const expHtml = experiences
     .map(
       (exp) => `
-      <div class="resume-item">
-        <div class="resume-item-head">
-          <strong>${escapeHtml(exp.role)} — ${escapeHtml(exp.company)}</strong>
-          <span>${escapeHtml(exp.dates)}</span>
+      <div class="resume-entry">
+        <div class="resume-entry-heading">
+          <div><h3 class="resume-role-title">${escapeHtml(exp.role)}</h3><strong class="resume-company">${escapeHtml(exp.company)}</strong></div>
+          <small class="resume-ltr-isolate">${escapeHtml(exp.dates)}</small>
         </div>
-        <p>${escapeHtml(exp.description)}</p>
+        ${Array.isArray(exp.bullets) ? `<ul class="resume-description-list">${exp.bullets.map((b) => `<li>${escapeHtml(b)}</li>`).join("")}</ul>` : `<p>${escapeHtml(exp.description)}</p>`}
       </div>`,
     )
     .join("\n");
 
-  const skillsHtml = skills.map((s) => `<span class="resume-tag">${escapeHtml(s)}</span>`).join("");
+  const skillsHtml = `<ul class="resume-compact-skills">${skills.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ul>`;
 
   const letterParasHtml = prepared.bodyParagraphs
     .map((p, idx) => `<p dir="auto" class="${idx === 0 ? "letter-first-line" : ""}">${escapeHtml(p).replace(/\n/g, "<br/>")}</p>`)
     .join("\n");
+
+  const layoutStyle = compact
+    ? "--cv-font:Arial, Helvetica, sans-serif;--cv-size:9pt;--cv-name:22pt;--cv-line:1.25;--cv-gap:12px;--cv-margin:12mm;--cv-bg:#ffffff;--cv-align:left"
+    : "--cv-font:Arial, Helvetica, sans-serif;--cv-size:10pt;--cv-name:25pt;--cv-line:1.5;--cv-gap:22px;--cv-margin:18mm;--cv-bg:#ffffff;--cv-align:left";
 
   const html = `<!doctype html>
 <html lang="fr">
@@ -65,30 +69,32 @@ async function runCase(name, { profile, experiences, skills, letterText, headerO
 </head>
 <body>
   <div id="print-area" class="print-area print-both" data-export-approved="true">
-    <article class="resume-paper cobalt single ${compact ? "cv-density-compact" : ""}" lang="fr">
+    <article data-custom-layout="true" style="${layoutStyle}" class="resume-paper document-theme-cobalt resume-structure-single" lang="fr">
       <header class="resume-header">
         <div class="resume-identity">
           <h1>${escapeHtml(profile.name)}</h1>
-          <p class="resume-role">${escapeHtml(profile.title)}</p>
+          <div class="resume-title">${escapeHtml(profile.title)}</div>
         </div>
-        <div class="resume-contact">
-          <span>${escapeHtml(profile.email)}</span>
-          <span>${escapeHtml(profile.phone)}</span>
-          <span>${escapeHtml(profile.location)}</span>
+        <div class="resume-contact-list">
+          <div><span>${escapeHtml(profile.email)}</span></div>
+          <div><span>${escapeHtml(profile.phone)}</span></div>
+          <div><span>${escapeHtml(profile.location)}</span></div>
         </div>
       </header>
-      <section class="resume-section">
-        <h2>Profil</h2>
-        <p>Ingénieur validation logicielle avec expérience sur des outils utilisés par plus de 70 000 personnes.</p>
-      </section>
-      <section class="resume-section">
-        <h2>Expériences professionnelles</h2>
-        ${expHtml}
-      </section>
-      <section class="resume-section">
-        <h2>Compétences</h2>
-        <div class="resume-tags">${skillsHtml}</div>
-      </section>
+      <div class="resume-body">
+        <section class="resume-section resume-summary">
+          <h2>Profil</h2>
+          <p>Ingénieur validation logicielle avec expérience sur des outils utilisés par plus de 70 000 personnes.</p>
+        </section>
+        <section class="resume-section">
+          <h2>Expériences professionnelles</h2>
+          ${expHtml}
+        </section>
+        <section class="resume-section">
+          <h2>Compétences</h2>
+          ${skillsHtml}
+        </section>
+      </div>
     </article>
 
     <article class="letter-paper print-letter-page cobalt" lang="fr">
@@ -144,6 +150,7 @@ async function runCase(name, { profile, experiences, skills, letterText, headerO
   }
 
   const fullText = pageTexts.join("\n");
+  const cvNonWsChars = pageTexts.slice(0, -1).join("").replace(/\s+/g, "").length;
   const letterPageText = pageTexts[pageTexts.length - 1] ?? "";
   const isA4 = pageSummaries.every((s) => Math.abs(s.widthPt - 595) <= 4 && Math.abs(s.heightPt - 842) <= 4);
 
@@ -151,6 +158,8 @@ async function runCase(name, { profile, experiences, skills, letterText, headerO
     name,
     bytes: pdfByteLength,
     numPages: doc.numPages,
+    cvPages: Math.max(0, doc.numPages - 1),
+    cvNonWsChars,
     a4Portrait: isA4,
     pages: pageSummaries,
     letterNameCount: (letterPageText.match(new RegExp(profile.name, "gi")) ?? []).length,
@@ -227,8 +236,11 @@ Camille Synth`;
     role: `Senior QA & Validation Engineer ${i + 1}`,
     company: `Cedar Synthetic Corp ${i + 1}`,
     dates: `${2014 + Math.floor(i / 2)} – ${2015 + Math.floor(i / 2)}`,
-    description:
-      "Designed automated regression suites, verified tax and billing calculations across PostgreSQL datasets, documented defects, and coordinated release readiness with engineering teams.",
+    bullets: [
+      "Designed automated regression test suites covering tax calculation rules, edge cases, and fiscal year rollovers.",
+      "Verified billing and accounting consistency across PostgreSQL datasets with repeatable SQL validation queries.",
+      "Investigated customer-reported defects, documented minimal reproduction steps, and coordinated release readiness with engineering.",
+    ],
   }));
   const twentySkills = [
     "SQL", "PostgreSQL", "Automated Testing", "Integration Testing", "Tax Validation",
@@ -290,9 +302,9 @@ Camille Synth`;
   const long11Ok =
     long11Normal.a4Portrait &&
     long11Compact.a4Portrait &&
-    long11Normal.numPages >= 2 &&
-    long11Compact.numPages >= 2 &&
-    long11Compact.numPages <= long11Normal.numPages &&
+    long11Normal.numPages >= 3 && // Multi-page CV (>=2 CV pages) + 1 letter page
+    long11Compact.numPages < long11Normal.numPages && // Compact layout genuinely reduces page count
+    long11Normal.cvNonWsChars === long11Compact.cvNonWsChars && // Exact zero text loss when compacting
     long11Normal.pages.every((p) => p.chars > 0) &&
     long11Compact.pages.every((p) => p.chars > 0) &&
     !long11Normal.leakedConfirmationsOrNotes &&

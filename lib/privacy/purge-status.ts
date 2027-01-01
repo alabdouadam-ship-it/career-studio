@@ -69,3 +69,66 @@ export function resolveFailedAlertsStatus(
   const count = typeof result.count === "number" && Number.isFinite(result.count) && result.count >= 0 ? result.count : 0;
   return { status: "ok", count };
 }
+
+export type AlertHealthStatus =
+  | {
+      status: "ok";
+      pendingOrFailed: number;
+      expiredProcessing: number;
+      missingAlerts: number;
+      missingActive: number;
+      missingCancellations: number;
+      actionableTotal: number;
+    }
+  | { status: "unavailable" };
+
+function safeNonNegInt(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return Math.floor(value);
+  return null;
+}
+
+/**
+ * Resolves granular admin deletion-alert outbox health from `admin_deletion_alerts_health()`
+ * without ever turning a read/RPC error into a false zero.
+ */
+export function resolveAlertHealthStatus(
+  result: { data?: Record<string, unknown> | null; error?: unknown },
+  logger: (tag: string, fields: Record<string, unknown>) => void = safeLogError,
+): AlertHealthStatus {
+  if (result.error || !result.data || typeof result.data !== "object") {
+    const rawReason =
+      result.error && typeof result.error === "object" && "code" in result.error
+        ? String((result.error as { code?: unknown; message?: unknown }).code || (result.error as { message?: unknown }).message || "read_error")
+        : result.error instanceof Error
+          ? result.error.message
+          : result.error
+            ? String(result.error)
+            : "invalid_health_payload";
+    logger("ADMIN_PURGE_ALERTS_READ", {
+      status: "unavailable",
+      reason: redactForLog(rawReason, 120),
+    });
+    return { status: "unavailable" };
+  }
+  const pendingOrFailed = safeNonNegInt(result.data.pending_or_failed);
+  const expiredProcessing = safeNonNegInt(result.data.expired_processing);
+  const missingAlerts = safeNonNegInt(result.data.missing_alerts);
+  const missingActive = safeNonNegInt(result.data.missing_active) ?? 0;
+  const missingCancellations = safeNonNegInt(result.data.missing_cancellations) ?? 0;
+  if (pendingOrFailed === null || expiredProcessing === null || missingAlerts === null) {
+    logger("ADMIN_PURGE_ALERTS_READ", {
+      status: "unavailable",
+      reason: "malformed_health_counts",
+    });
+    return { status: "unavailable" };
+  }
+  return {
+    status: "ok",
+    pendingOrFailed,
+    expiredProcessing,
+    missingAlerts,
+    missingActive,
+    missingCancellations,
+    actionableTotal: pendingOrFailed + expiredProcessing + missingAlerts,
+  };
+}

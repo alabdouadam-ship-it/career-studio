@@ -384,3 +384,63 @@ export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryC
   }
   return found;
 }
+
+const FR_MONTH_NAMES = [
+  "janvier", "février", "mars", "avril", "mai", "juin",
+  "juillet", "août", "septembre", "octobre", "novembre", "décembre",
+];
+const EN_MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+function formatIsoDateForLocale(iso: string, language: "fr" | "en"): string | null {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31) return null;
+  if (language === "fr") {
+    const dayStr = day === 1 ? "1er" : String(day);
+    return `${dayStr} ${FR_MONTH_NAMES[monthIdx]} ${year}`;
+  }
+  return `${day} ${EN_MONTH_NAMES[monthIdx]} ${year}`;
+}
+
+/**
+ * Formats an extracted credential deadline in the target document/UI language
+ * using `deadlineIso` whenever available so FR questions never embed raw EN
+ * deadlines ("by 15 March 2028") and EN questions never embed raw FR deadlines.
+ */
+export function formatCredentialDeadlineForLocale(
+  cred: Pick<OfferMandatoryCredential, "deadline" | "deadlineIso">,
+  language: "fr" | "en",
+): string {
+  const raw = (cred.deadline ?? "").trim();
+  const hasBeforeStart = /prise\s+de\s+poste|start\s+date|before\s+starting/i.test(raw);
+  const hasBeforeSigning = /signature\s+du\s+contrat|signing\s+the\s+contract/i.test(raw);
+  const formattedDate = cred.deadlineIso ? formatIsoDateForLocale(cred.deadlineIso, language) : null;
+
+  if (language === "fr") {
+    const suffix = hasBeforeStart
+      ? ", avant la prise de poste"
+      : hasBeforeSigning
+        ? ", avant la signature du contrat"
+        : "";
+    if (formattedDate) return `au plus tard le ${formattedDate}${suffix}`;
+    if (hasBeforeStart) return "avant la prise de poste";
+    if (hasBeforeSigning) return "avant la signature du contrat";
+    return raw;
+  }
+
+  const suffix = hasBeforeStart
+    ? ", before start date"
+    : hasBeforeSigning
+      ? ", before signing the contract"
+      : "";
+  if (formattedDate) return `by ${formattedDate}${suffix}`;
+  if (hasBeforeStart) return "before start date";
+  if (hasBeforeSigning) return "before signing the contract";
+  return raw;
+}

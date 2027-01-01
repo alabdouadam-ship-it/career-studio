@@ -10,6 +10,17 @@ type Preview = {
   policyEnabled?: boolean;
   executionMode?: "manual_confirmed" | "simulation";
   disabledReason?: "none" | "service_flag_off" | "db_policy_off" | "both_off";
+  alertHealth?:
+    | {
+        status: "ok";
+        pendingOrFailed: number;
+        expiredProcessing: number;
+        missingAlerts: number;
+        missingActive: number;
+        missingCancellations: number;
+        actionableTotal: number;
+      }
+    | { status: "unavailable" };
   failedAlerts?: { status: "ok"; count: number } | { status: "unavailable" };
   failedAlertsCount?: number | null;
   jobs: { user_id: string; state: string; attempts: number; error_code: string | null; expires_at: string | null }[];
@@ -33,20 +44,53 @@ export function PurgePreview() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
+  async function reconcileAlertsOnly() {
+    if (busy) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const r = await fetch("/api/admin/purge/retry-alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "reconcile_only" }),
+      });
+      if (!r.ok) {
+        setNotice(t("Impossible de synchroniser la file d’alertes.", "Could not backfill the alert queue."));
+      } else {
+        const res = (await r.json()) as { reconciled?: number };
+        setNotice(
+          t(
+            `Synchronisation sans envoi terminée : ${res.reconciled ?? 0} alerte(s) ajoutée(s) à la file pour révision.`,
+            `Backfill without sending finished: ${res.reconciled ?? 0} alert(s) added to the queue for review.`,
+          ),
+        );
+      }
+      setRevision((v) => v + 1);
+    } catch {
+      setNotice(t("Erreur lors de la synchronisation de la file d’alertes.", "Error while backfilling the alert queue."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function retryAlerts() {
     if (busy) return;
     setBusy(true);
     setNotice("");
     try {
-      const r = await fetch("/api/admin/purge/retry-alerts", { method: "POST" });
+      const r = await fetch("/api/admin/purge/retry-alerts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "retry" }),
+      });
       if (!r.ok) {
         setNotice(t("Impossible de relancer les alertes e-mail.", "Could not retry email alerts."));
       } else {
-        const res = (await r.json()) as { delivered?: number; failed?: number; superseded?: number };
+        const res = (await r.json()) as { delivered?: number; failed?: number; superseded?: number; reconciled?: number };
         setNotice(
           t(
-            `Relance terminée : ${res.delivered ?? 0} envoyée(s), ${res.failed ?? 0} en échec, ${res.superseded ?? 0} obsolète(s).`,
-            `Retry finished: ${res.delivered ?? 0} delivered, ${res.failed ?? 0} failed, ${res.superseded ?? 0} superseded.`,
+            `Relance terminée : ${res.reconciled ?? 0} récupérée(s), ${res.delivered ?? 0} envoyée(s), ${res.failed ?? 0} en échec, ${res.superseded ?? 0} obsolète(s).`,
+            `Retry finished: ${res.reconciled ?? 0} backfilled, ${res.delivered ?? 0} delivered, ${res.failed ?? 0} failed, ${res.superseded ?? 0} superseded.`,
           ),
         );
       }
@@ -168,19 +212,49 @@ export function PurgePreview() {
           <span className={`admin-severity ${data.failedAlerts.status === "unavailable" || data.failedAlerts.count > 0 ? "is-warning" : "is-info"}`}>
             {t("Alertes e-mail admin", "Admin email alerts")}
           </span>
-          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-            <span>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div>
               {data.failedAlerts.status === "unavailable"
                 ? t("Statut des alertes indisponible (erreur de lecture du journal d’envoi — vérifiez la migration ou les journaux serveur).", "Alert status unavailable (outbox read error — check migration or server logs).")
-                : data.failedAlerts.count === 0
-                  ? t("0 alerte e-mail en attente ou en échec (indépendant des demandes de suppression ci-dessous).", "0 pending or failed email alerts (independent from deletion requests below).")
-                  : t(`${data.failedAlerts.count} alerte(s) e-mail en attente ou en échec.`, `${data.failedAlerts.count} pending or failed email alert(s).`)}
-            </span>
-            {data.failedAlerts.status === "ok" && data.failedAlerts.count > 0 && (
-              <button type="button" className="button button-outline small-button" disabled={busy} onClick={() => void retryAlerts()}>
-                {t("Réessayer l’envoi (manuel)", "Retry sending (manual)")}
+                : data.alertHealth?.status === "ok"
+                  ? data.alertHealth.actionableTotal === 0
+                    ? t("0 alerte en attente/échec, 0 verrou expiré, 0 événement manquant (indépendant des demandes de suppression ci-dessous).", "0 pending/failed alerts, 0 expired leases, 0 missing events (independent from deletion requests below).")
+                    : t(
+                        `${data.alertHealth.pendingOrFailed} en attente/échec · ${data.alertHealth.expiredProcessing} verrou(s) expiré(s) · ${data.alertHealth.missingAlerts} événement(s) sans ligne dans la file.`,
+                        `${data.alertHealth.pendingOrFailed} pending/failed · ${data.alertHealth.expiredProcessing} expired lease(s) · ${data.alertHealth.missingAlerts} event(s) missing from outbox.`,
+                      )
+                  : data.failedAlerts.count === 0
+                    ? t("0 alerte e-mail en attente ou en échec (indépendant des demandes de suppression ci-dessous).", "0 pending or failed email alerts (independent from deletion requests below).")
+                    : t(`${data.failedAlerts.count} alerte(s) e-mail en attente ou en échec.`, `${data.failedAlerts.count} pending or failed email alert(s).`)}
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+              <button
+                type="button"
+                className="button button-outline small-button"
+                disabled={busy}
+                onClick={() => {
+                  setNotice(t("Vérification de la file d’alertes en cours…", "Auditing alert queue…"));
+                  setRevision((v) => v + 1);
+                }}
+              >
+                {t("Vérifier la file (sans envoi)", "Audit alert queue (no send)")}
               </button>
-            )}
+              {data.alertHealth?.status === "ok" && data.alertHealth.missingAlerts > 0 && (
+                <button
+                  type="button"
+                  className="button button-outline small-button"
+                  disabled={busy}
+                  onClick={() => void reconcileAlertsOnly()}
+                >
+                  {t("Synchroniser les manquants (sans envoi)", "Backfill missing (no send)")}
+                </button>
+              )}
+              {data.failedAlerts.status === "ok" && data.failedAlerts.count > 0 && (
+                <button type="button" className="button button-outline small-button" disabled={busy} onClick={() => void retryAlerts()}>
+                  {t("Réessayer l’envoi (manuel)", "Retry sending (manual)")}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}

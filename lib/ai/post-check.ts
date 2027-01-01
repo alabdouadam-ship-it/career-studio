@@ -1,13 +1,16 @@
 import type { JobMatch, TailoredCv } from "./schemas.ts";
 import {
+  findUnsupportedCrossProjectClaims,
   findUnsupportedFrequencyClaims,
   formatFrenchOrdinalDate,
+  polishEnglishWording,
   preserveSummaryComparators,
 } from "./content-guard.ts";
 import {
   classifyEligibilityEvidence,
   credentialBoundaryRegex,
   extractOfferMandatoryCredentials,
+  formatCredentialDeadlineForLocale,
   normalizeEligibilityConfirmations,
   type CredentialEvidenceItem,
   type EligibilityEvidenceState,
@@ -19,7 +22,8 @@ function buildCredentialQuestion(
   state: Exclude<EligibilityEvidenceState, "certified">,
   language: "fr" | "en",
 ): string {
-  const deadlinePart = cred.deadline ? ` ${cred.deadline}` : "";
+  const localizedDeadline = formatCredentialDeadlineForLocale(cred, language);
+  const deadlinePart = localizedDeadline ? ` ${localizedDeadline}` : "";
   const hasCertWord = /(?:certification|certificate|habilitation|dipl[ôo]me|licence|license)/i.test(cred.name);
 
   if (language === "en") {
@@ -43,6 +47,28 @@ function buildCredentialQuestion(
   return `Détiendrez-vous ${label}${deadlinePart} ?`;
 }
 
+function isQuestionIncompleteForCredential(
+  question: string,
+  cred: OfferMandatoryCredential,
+  language: "fr" | "en",
+): boolean {
+  const lower = question.toLowerCase();
+  if (cred.registrationInsufficient) {
+    const hasRegRule =
+      language === "fr"
+        ? /ne\s+suffit\s+pas/i.test(lower)
+        : /(?:insufficient|not\s+sufficient|not\s+enough)/i.test(lower);
+    if (!hasRegRule) return true;
+  }
+  const localizedDeadline = formatCredentialDeadlineForLocale(cred, language);
+  if (localizedDeadline) {
+    if (!lower.includes(localizedDeadline.toLowerCase())) return true;
+  }
+  if (language === "fr" && /\bby\s+\d{1,2}\s+[a-z]+\s+\d{4}\b/i.test(question)) return true;
+  if (language === "en" && /\bau\s+plus\s+tard\s+le\b/i.test(question)) return true;
+  return false;
+}
+
 function reconcileConfirmationsWithOffer(
   existing: string[] | undefined,
   offer: string,
@@ -64,7 +90,7 @@ function reconcileConfirmationsWithOffer(
       referenceDate: cred.deadlineIso,
     });
     const credRe = credentialBoundaryRegex(cred.name);
-    const alreadyMentioned = result.some((q) => credRe.test(q));
+    const existingIdx = result.findIndex((q) => credRe.test(q));
     if (state === "certified") {
       // ONLY remove an existing question when we have a high-confidence FULL-NAME match on a certified credential.
       for (let i = result.length - 1; i >= 0; i -= 1) {
@@ -74,8 +100,13 @@ function reconcileConfirmationsWithOffer(
       }
       continue;
     }
-    if (!alreadyMentioned && result.length < 10) {
-      result.push(buildCredentialQuestion(cred, state, language));
+    const canonicalQuestion = buildCredentialQuestion(cred, state, language);
+    if (existingIdx >= 0) {
+      if (isQuestionIncompleteForCredential(result[existingIdx], cred, language)) {
+        result[existingIdx] = canonicalQuestion;
+      }
+    } else if (result.length < 10) {
+      result.push(canonicalQuestion);
     }
   }
   return result;
@@ -113,7 +144,7 @@ export function postCheckGeneratedLetter(args: {
   let text =
     args.documentLanguage === "fr"
       ? formatFrenchOrdinalDate(args.letterText)
-      : args.letterText;
+      : polishEnglishWording(args.letterText);
 
   const confirmations = reconcileConfirmationsWithOffer(
     args.confirmations,
@@ -141,13 +172,37 @@ export function postCheckGeneratedLetter(args: {
     }
   }
 
+  const crossProjectClaims = findUnsupportedCrossProjectClaims(text, args.experiences);
+  for (const claim of crossProjectClaims) {
+    const softened = claim.sentence
+      .replace(/\bAcross\s+(?:these|all|my)\s+(?:projects|roles|positions),?\s*/i, "")
+      .replace(/\bconsistently\s+/i, "")
+      .replace(/\bDans\s+tous\s+mes\s+projets,?\s*/i, "")
+      .replace(/\bsyst[ée]matiquement\s+/i, "")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    const fixedSentence = softened ? softened[0].toUpperCase() + softened.slice(1) : claim.sentence;
+    if (fixedSentence !== claim.sentence && text.includes(claim.sentence)) {
+      text = text.replace(claim.sentence, fixedSentence);
+      const toolList = claim.tools.join(", ");
+      const reviewQuestion =
+        args.documentLanguage === "fr"
+          ? `Pouvez-vous préciser dans quel(s) poste(s) vous avez utilisé ${toolList} ? La généralisation « ${claim.phrase} » a été retirée faute de preuve sur plusieurs expériences.`
+          : `Can you confirm in which specific role(s) you used ${toolList}? The broad phrasing "${claim.phrase}" was softened because those tools are only documented in one experience.`;
+      if (!confirmations.includes(reviewQuestion) && confirmations.length < 10) {
+        confirmations.push(reviewQuestion);
+      }
+    }
+  }
+
   return { letterText: text, confirmations, strippedFrequencyClaims };
 }
 
 /**
  * Product-pipeline post-check for generated tailored CVs BEFORE saving/exporting:
  * 1) Applies unit-bound, language-aware comparator preservation to `summary`.
- * 2) Reconciles mandatory offer certifications & deadlines against structured 5-state profile evidence.
+ * 2) Applies deterministic English wording polish when `documentLanguage === "en"`.
+ * 3) Reconciles mandatory offer certifications & deadlines against structured 5-state profile evidence.
  */
 export function postCheckGeneratedCv(args: {
   cv: TailoredCv;
@@ -157,11 +212,12 @@ export function postCheckGeneratedCv(args: {
   credentials?: CredentialEvidenceItem[];
   documentLanguage: "fr" | "en";
 }): TailoredCv {
-  const summary = preserveSummaryComparators(
+  const rawSummary = preserveSummaryComparators(
     args.cv.summary,
     args.experiences,
     args.documentLanguage,
   );
+  const summary = args.documentLanguage === "en" ? polishEnglishWording(rawSummary) : rawSummary;
   const confirmations = reconcileConfirmationsWithOffer(
     args.cv.confirmations,
     args.offer,

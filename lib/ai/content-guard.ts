@@ -158,6 +158,8 @@ const AUDIT_TOOLS = [
   "React",
   "Kubernetes",
   "Docker",
+  "Git",
+  "Jira",
   "tests unitaires",
   "unit tests",
 ];
@@ -173,52 +175,136 @@ function sentenceNamesCompany(sentence: string, company: string): boolean {
   return re.test(sentence);
 }
 
+function experienceHasSingleClauseDailyProof(
+  exp: { description: string },
+  toolRe: RegExp,
+): boolean {
+  const clauses = exp.description
+    .split(/(?<=[.!?\n;])\s+|\n+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  return clauses.some(
+    (clause) =>
+      toolRe.test(clause) &&
+      DAILY_FREQ_RE.test(clause) &&
+      !CONFLICTING_LOWER_FREQ_RE.test(clause),
+  );
+}
+
 /**
- * Clause-level & company-aware audit for daily-frequency claims attached to a specific tool/duty
- * (e.g. "Chez Alpha, je travaille quotidiennement avec SQL").
- * A daily claim is supported ONLY when:
- * 1) If the letter sentence names an employer from `experiences`, the proof comes from THAT employer's experience.
- * 2) Within that experience, a SINGLE clause/sentence contains BOTH the tool AND a daily-frequency marker,
- *    WITHOUT a conflicting lower frequency (such as "mensuelles" / "monthly") in the same clause.
+ * Paragraph-scoped, clause-level, and company-aware audit for daily-frequency claims
+ * attached to a specific tool/duty:
+ * 1) Tracks active employer(s) across sentences within the same paragraph so
+ *    "I worked at Alpha. I used SQL daily." stays bound to Alpha.
+ * 2) Within the bound employer(s), requires a SINGLE clause containing BOTH the tool
+ *    and a daily marker WITHOUT a conflicting lower frequency ("mensuelles" / "monthly").
+ * 3) When a paragraph names NO employer at all, rejects unattributed daily claims if
+ *    different experiences conflict or mention the tool without daily proof.
  */
 export function findUnsupportedFrequencyClaims(
   letterText: string,
   experiences: Array<{ role?: string; company?: string; description: string }>,
 ): Array<{ tool: string; frequency: string; sentence: string }> {
   const findings: Array<{ tool: string; frequency: string; sentence: string }> = [];
-  const sentences = letterText.split(/(?<=[.!?\n])\s+/);
+  const paragraphs = letterText.split(/\n\s*\n+/);
 
-  for (const sentence of sentences) {
-    const freqMatch = sentence.match(DAILY_FREQ_RE);
-    if (!freqMatch) continue;
+  for (const paragraph of paragraphs) {
+    const sentences = paragraph
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    let paragraphEmployers: typeof experiences = [];
 
-    // Identify whether this sentence attributes the claim to a specific employer present in the profile.
-    const namedEmployers = experiences.filter(
-      (exp) => exp.company && sentenceNamesCompany(sentence, exp.company),
-    );
-    const candidateExperiences = namedEmployers.length > 0 ? namedEmployers : experiences;
+    for (const sentence of sentences) {
+      const namedEmployers = experiences.filter(
+        (exp) => exp.company && sentenceNamesCompany(sentence, exp.company),
+      );
+      if (namedEmployers.length > 0) {
+        paragraphEmployers = namedEmployers;
+      }
 
-    for (const tool of AUDIT_TOOLS) {
-      const toolRe = new RegExp(`(?<![a-z0-9])${escapeRegex(tool)}(?![a-z0-9])`, "i");
-      if (!toolRe.test(sentence)) continue;
+      const freqMatch = sentence.match(DAILY_FREQ_RE);
+      if (!freqMatch) continue;
 
-      const supportedInSingleClause = candidateExperiences.some((exp) => {
-        const clauses = exp.description
-          .split(/(?<=[.!?\n;])\s+|\n+/)
-          .map((c) => c.trim())
-          .filter(Boolean);
-        return clauses.some(
-          (clause) =>
-            toolRe.test(clause) &&
-            DAILY_FREQ_RE.test(clause) &&
-            !CONFLICTING_LOWER_FREQ_RE.test(clause),
-        );
-      });
+      for (const tool of AUDIT_TOOLS) {
+        const toolRe = new RegExp(`(?<![a-z0-9])${escapeRegex(tool)}(?![a-z0-9])`, "i");
+        if (!toolRe.test(sentence)) continue;
 
-      if (!supportedInSingleClause) {
-        findings.push({ tool, frequency: freqMatch[1], sentence: sentence.trim() });
+        let supported = false;
+        if (paragraphEmployers.length > 0) {
+          supported = paragraphEmployers.some((exp) =>
+            experienceHasSingleClauseDailyProof(exp, toolRe),
+          );
+        } else {
+          const expsWithTool = experiences.filter((exp) => toolRe.test(exp.description));
+          const hasDailyProof = expsWithTool.some((exp) =>
+            experienceHasSingleClauseDailyProof(exp, toolRe),
+          );
+          const hasConflictingOrNonDaily = expsWithTool.some(
+            (exp) => !experienceHasSingleClauseDailyProof(exp, toolRe),
+          );
+          supported = hasDailyProof && !hasConflictingOrNonDaily;
+        }
+
+        if (!supported) {
+          findings.push({ tool, frequency: freqMatch[1], sentence });
+        }
       }
     }
   }
   return findings;
+}
+
+const CROSS_PROJECT_GENERALIZER_RE =
+  /\b(across\s+(?:these|all|my)\s+(?:projects|roles|positions)|consistently\s+(?:used|applied|worked\s+with)|dans\s+tous\s+mes\s+projets|syst[ée]matiquement\s+utilis[ée])\b/i;
+
+/**
+ * Flags sentences claiming a tool was used "across these/all projects" or "consistently"
+ * when profile experiences only document that tool in a single employer/role.
+ */
+export function findUnsupportedCrossProjectClaims(
+  text: string,
+  experiences: Array<{ role?: string; company?: string; description: string }>,
+): Array<{ tools: string[]; phrase: string; sentence: string }> {
+  if (experiences.length < 2) return [];
+  const findings: Array<{ tools: string[]; phrase: string; sentence: string }> = [];
+  const sentences = text
+    .split(/(?<=[.!?\n])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  for (const sentence of sentences) {
+    const genMatch = sentence.match(CROSS_PROJECT_GENERALIZER_RE);
+    if (!genMatch) continue;
+    const overstatedTools: string[] = [];
+    for (const tool of AUDIT_TOOLS) {
+      const toolRe = new RegExp(`(?<![a-z0-9])${escapeRegex(tool)}(?![a-z0-9])`, "i");
+      if (!toolRe.test(sentence)) continue;
+      const matchingCount = experiences.filter((exp) =>
+        toolRe.test(`${exp.role ?? ""} ${exp.description}`),
+      ).length;
+      if (matchingCount < 2) {
+        overstatedTools.push(tool);
+      }
+    }
+    if (overstatedTools.length > 0) {
+      findings.push({ tools: overstatedTools, phrase: genMatch[1], sentence });
+    }
+  }
+  return findings;
+}
+
+/**
+ * Deterministic English wording polish for generated CVs and letters:
+ * softens unverified external-proof adjectives and awkward Franglais calques
+ * without altering any factual claim, metric, or proper noun.
+ */
+export function polishEnglishWording(text: string): string {
+  return text
+    .replace(/\bverified expertise\b/gi, "experience")
+    .replace(/\bconfirmed experience\b/gi, "experience")
+    .replace(/\ba solution utilized by\b/gi, "software used by")
+    .replace(/\bsolution utilized by\b/gi, "software used by")
+    .replace(/\bevolutive maintenance\b/gi, "feature enhancements and maintenance")
+    .replace(/\bcall detail records collection\b/gi, "the collection of call detail records");
 }

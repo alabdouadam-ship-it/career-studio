@@ -96,7 +96,7 @@ import {
 } from "@/components/ui/select";
 import { signOut } from "@/app/auth/actions";
 import { usePreferences, PreferenceControls, LanguageControls } from "@/components/preferences";
-import { PointsAvailabilityNotice, PointsBadge, PointsWallet, PointCost } from "@/components/points-wallet";
+import { PointsAvailabilityNotice, PointsBadge, PointsWallet, PointCost, useWalletPricingReady } from "@/components/points-wallet";
 import { WorkspaceSupport } from "./workspace-support";
 import { SupportNotifications } from "@/components/support-notifications";
 import { CareerCalendar } from "@/components/career-calendar";
@@ -5635,6 +5635,8 @@ function CreateDocumentsView({
   onShare: () => void;
 }) {
   const { t, locale } = usePreferences();
+  const pricing = useWalletPricingReady();
+  const paidActionBlocked = !pricing.ready;
   const wordCvPreview = useRef<HTMLDivElement>(null);
   const offerTextareaRef = useRef<HTMLTextAreaElement>(null);
   const latestLetterDraft = useRef(letterDraft);
@@ -5761,13 +5763,13 @@ function CreateDocumentsView({
                     {t("Adapt my documents to this offer")} <ArrowRight size={16} />
                   </button>
                   {jobMatch?.verdict !== "not_recommended" && (
-                    <button className="button button-outline" onClick={onPrepareInterview} type="button">
+                    <button className="button button-outline" disabled={paidActionBlocked} onClick={onPrepareInterview} type="button">
                       <Sparkles size={16} />
                       {t("Prepare for interview")}
                       <PointCost action="prepare_interview" />
                     </button>
                   )}
-                  <button className={"button " + (isMatchOutdated ? "button-outline" : "button-quiet")} disabled={!canAnalyze} onClick={onAnalyzeMatch} type="button">
+                  <button className={"button " + (isMatchOutdated ? "button-outline" : "button-quiet")} disabled={!canAnalyze || paidActionBlocked} onClick={onAnalyzeMatch} type="button">
                     {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                     {analyzingMatch ? t("Analyzing with AI…") : t("Analyze again")}
                     <PointCost action="analyze_job" pending={analyzingMatch} />
@@ -5775,7 +5777,7 @@ function CreateDocumentsView({
                 </>
               ) : (
                 <>
-                  <button className="button button-primary" disabled={!canAnalyze} onClick={onAnalyzeMatch} type="button">
+                  <button className="button button-primary" disabled={!canAnalyze || paidActionBlocked} onClick={onAnalyzeMatch} type="button">
                     {analyzingMatch ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                     {analyzingMatch ? t("Analyzing with AI…") : t("Analyze the offer")}
                     <PointCost action="analyze_job" pending={analyzingMatch} />
@@ -5912,7 +5914,7 @@ function CreateDocumentsView({
                 <button className="button button-primary" onClick={() => onStepChange("review")} type="button">
                   {t("See my documents")} <ArrowRight size={16} />
                 </button>
-                <button className="button button-outline" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
+                <button className="button button-outline" disabled={!selectedDocs.length || busy || paidActionBlocked} onClick={() => onGenerate(selectedDocs)} type="button">
                   <Sparkles size={16} />
                   {t("Regenerate")}
                   <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} />
@@ -5920,7 +5922,7 @@ function CreateDocumentsView({
               </>
             ) : (
               <>
-                <button className="button button-primary" disabled={!selectedDocs.length || busy} onClick={() => onGenerate(selectedDocs)} type="button">
+                <button className="button button-primary" disabled={!selectedDocs.length || busy || paidActionBlocked} onClick={() => onGenerate(selectedDocs)} type="button">
                   {busy ? <LoaderCircle className="spin" size={16} /> : <Sparkles size={16} />}
                   {busy ? t("Generating with AI…") : t("Generate")}
                   <PointCost action={selectedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} />
@@ -5943,7 +5945,7 @@ function CreateDocumentsView({
             <div className="studio-stale" role="status">
               <RotateCcw size={15} />
               <span><strong>{t("To review")}: {outdatedDocs.map(doc => t(doc === "cv" ? "CV" : "Letter")).join(" + ")}. </strong>{t(hasJobTarget ? "Your profile, the offer, your AI instructions or the document language changed since these documents were generated." : "Your profile, your AI instructions or the document language changed since these documents were generated.")}</span>
-              <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}<PointCost action={outdatedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} /></button>
+              <button className="button button-outline small-button" disabled={busy || paidActionBlocked} onClick={() => onGenerate(outdatedDocs)} type="button">{t("Regenerate")}<PointCost action={outdatedDocs.map(doc => doc === "cv" ? "rewrite_cv" : "generate_letter")} pending={busy} /></button>
             </div>
           )}
           <div>
@@ -5952,7 +5954,7 @@ function CreateDocumentsView({
                 <strong>{info.headline}</strong> {info.detail}{" "}
                 <button
                   className="button button-outline small-button"
-                  disabled={busy}
+                  disabled={busy || paidActionBlocked}
                   onClick={() => onGenerate([info.doc])}
                   type="button"
                 >
@@ -6061,14 +6063,14 @@ function CreateDocumentsView({
                   )}
                   {outputTab === "cv" ? (
                     hasJobTarget && cvReady && !isCvOutdated && (
-                      <button className="button button-outline small-button" disabled={busy} onClick={() => onGenerate(["cv"])} type="button">
+                      <button className="button button-outline small-button" disabled={busy || paidActionBlocked} onClick={() => onGenerate(["cv"])} type="button">
                         {generating.includes("cv") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
                         {generating.includes("cv") ? t("Tailoring with AI…") : tailoredCv ? t("Regenerate") : t("Tailor with AI")}
                         <PointCost action="rewrite_cv" pending={generating.includes("cv")} />
                       </button>
                     )
                   ) : !isLetterOutdated && (
-                    <button className="button button-outline small-button" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])} type="button">
+                    <button className="button button-outline small-button" disabled={busy || !letterReady || paidActionBlocked} onClick={() => onGenerate(["letter"])} type="button">
                       {generating.includes("letter") ? <LoaderCircle size={15} className="spin" /> : <Sparkles size={15} />}
                       {generating.includes("letter") ? t("Writing with AI…") : generated ? t("Regenerate") : t("Write with AI")}
                       <PointCost action="generate_letter" pending={generating.includes("letter")} />
@@ -6203,11 +6205,16 @@ function CreateDocumentsView({
                   <div className="letter-empty-icon"><Mail size={21} /></div>
                   <h3>{t("Your motivation letter")}</h3>
                   <p>{t("Generate a draft using your profile, job title, company, and the job offer.")}</p>
-                  <button className="button button-primary" disabled={busy || !letterReady} onClick={() => onGenerate(["letter"])} type="button">
+                  <button className="button button-primary" disabled={busy || !letterReady || paidActionBlocked} onClick={() => onGenerate(["letter"])} type="button">
                     {generating.includes("letter") ? <LoaderCircle size={16} className="spin" /> : <Sparkles size={16} />}
                     {generating.includes("letter") ? t("Writing with AI…") : t("Write with AI")}
                     <PointCost action="generate_letter" pending={generating.includes("letter")} />
                   </button>
+                  {pricing.error && (
+                    <button className="text-button" onClick={() => void pricing.refresh()} type="button">
+                      {locale === "fr" ? "Recharger le tarif" : "Reload pricing"}
+                    </button>
+                  )}
                 </div>
               )}
             </TabsContent>

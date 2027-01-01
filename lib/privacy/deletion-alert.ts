@@ -105,9 +105,12 @@ export type DeletionAlertStore = {
   ) => Promise<LeaseClaimOutcome>;
   /**
    * Optional reconciliation hook that backfills missing outbox rows from
-   * `account_deletion_requests` when an initial `recordPending` failed transiently.
+   * `account_deletion_requests` using a set-based SQL query BEFORE LIMIT.
+   * Returns `{ ok: true, reconciled }` or `{ ok: false, reason }` (never turns read errors into 0).
    */
-  reconcileMissingAlerts?: (limit?: number) => Promise<number>;
+  reconcileMissingAlerts?: (
+    limit?: number,
+  ) => Promise<number | { ok: true; reconciled: number } | { ok: false; reason: string }>;
 };
 
 const NON_TRANSIENT_REASONS = new Set([
@@ -368,11 +371,51 @@ export async function deliverDeletionAdminAlert(args: {
   return { delivered: false, providerAccepted: false, attempts, reason: lastReason };
 }
 
+async function runReconcileHook(
+  store: DeletionAlertStore,
+  limit: number,
+  log: (tag: string, fields: Record<string, unknown>) => void,
+): Promise<{ ok: true; reconciled: number } | { ok: false; reason: string }> {
+  if (!store.reconcileMissingAlerts) return { ok: true, reconciled: 0 };
+  try {
+    const raw = await store.reconcileMissingAlerts(limit);
+    if (typeof raw === "number") {
+      return { ok: true, reconciled: Number.isFinite(raw) && raw >= 0 ? raw : 0 };
+    }
+    if (raw && typeof raw === "object" && raw.ok === true) {
+      return { ok: true, reconciled: Number.isFinite(raw.reconciled) && raw.reconciled >= 0 ? raw.reconciled : 0 };
+    }
+    const reason = raw && typeof raw === "object" && "reason" in raw ? String(raw.reason || "reconcile_failed") : "reconcile_failed";
+    log("PRIVACY_DELETION_ALERT_RECONCILE_ERROR", { reason: redactForLog(reason, 120) });
+    return { ok: false, reason };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "reconcile_exception";
+    log("PRIVACY_DELETION_ALERT_RECONCILE_ERROR", { reason: redactForLog(reason, 120) });
+    return { ok: false, reason };
+  }
+}
+
+/**
+ * Runs ONLY missing-alert reconciliation (backfilling missing outbox rows without
+ * sending any email), so admins can audit/review historical backfills before sending.
+ */
+export async function reconcileDeletionAlertsOnly(args: {
+  store: DeletionAlertStore;
+  limit?: number;
+  logger?: (tag: string, fields: Record<string, unknown>) => void;
+}): Promise<{ ok: boolean; reconciled: number; reason?: string }> {
+  const log = args.logger ?? safeLogError;
+  const res = await runReconcileHook(args.store, args.limit ?? 25, log);
+  if (!res.ok) return { ok: false, reconciled: 0, reason: res.reason };
+  return { ok: true, reconciled: res.reconciled };
+}
+
 /**
  * Retries pending, failed, or lease-expired deletion admin alerts from the durable outbox.
  * - Uses an atomic lease (`claimForRetry`) with fencing token so concurrent workers never double-send.
  * - Distinguishes "current", "stale", and "unavailable" when checking `account_deletion_requests`:
  *   transient read errors NEVER supersede valid alerts.
+ * - Surfaces reconciliation failures honestly via `reconcileFailed` + `unavailable` (never silent 0).
  */
 export async function retryPendingDeletionAlerts(args: {
   store: DeletionAlertStore;
@@ -387,17 +430,19 @@ export async function retryPendingDeletionAlerts(args: {
   failed: number;
   superseded: number;
   unavailable: number;
+  reconciled: number;
+  reconcileFailed: boolean;
 }> {
   const log = args.logger ?? safeLogError;
   const owner = args.workerOwner ?? `retry-${randomUUID().slice(0, 8)}`;
-  if (args.store.reconcileMissingAlerts) {
-    await args.store.reconcileMissingAlerts(args.limit ?? 25).catch(() => 0);
-  }
+  const reconcileOutcome = await runReconcileHook(args.store, args.limit ?? 25, log);
+  const reconciled = reconcileOutcome.ok ? reconcileOutcome.reconciled : 0;
+  const reconcileFailed = !reconcileOutcome.ok;
   const rows = await args.store.listPendingOrFailed(args.limit ?? 25);
   let delivered = 0;
   let failed = 0;
   let superseded = 0;
-  let unavailable = 0;
+  let unavailable = reconcileFailed ? 1 : 0;
 
   for (const row of rows) {
     if (row.status === "delivered" || row.status === "superseded") continue;
@@ -472,7 +517,7 @@ export async function retryPendingDeletionAlerts(args: {
     else failed += 1;
   }
 
-  return { checked: rows.length, delivered, failed, superseded, unavailable };
+  return { checked: rows.length, delivered, failed, superseded, unavailable, reconciled, reconcileFailed };
 }
 
 type SupabaseLikeClient = {
@@ -606,38 +651,24 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
       return data === true ? "claimed" : "rejected";
     },
     async reconcileMissingAlerts(limit = 25) {
-      if (typeof db.rpc !== "function") return 0;
-      const { data: reqs, error } = await db
-        .from("account_deletion_requests")
-        .select("user_id,revision,cancelled_at,eligible_at")
-        .order("requested_at", { ascending: false })
-        .limit(limit);
-      if (error || !Array.isArray(reqs) || reqs.length === 0) return 0;
-      let reconciled = 0;
-      for (const req of reqs as Array<Record<string, unknown>>) {
-        const userId = String(req.user_id ?? "");
-        const revision = Number(req.revision ?? 0);
-        if (!userId || !revision) continue;
-        const action: "request" | "cancel" = req.cancelled_at ? "cancel" : "request";
-        const { data: existing } = await db
-          .from("deletion_admin_alerts")
-          .select("id")
-          .eq("user_id", userId)
-          .eq("revision", revision)
-          .eq("action", action)
-          .maybeSingle();
-        if (!existing) {
-          const { error: upsertErr } = await db.rpc("upsert_deletion_admin_alert_pending", {
-            p_user_id: userId,
-            p_revision: revision,
-            p_action: action,
-            p_mode: process.env.ACCOUNT_PURGE_ENABLED === "true" ? "enabled" : "simulation",
-            p_scheduled_for: typeof req.eligible_at === "string" ? req.eligible_at : null,
-          });
-          if (!upsertErr) reconciled += 1;
-        }
+      if (typeof db.rpc !== "function") {
+        return { ok: false, reason: "rpc_unavailable" };
       }
-      return reconciled;
+      const { data, error } = await db.rpc("reconcile_missing_deletion_alerts", {
+        p_limit: limit,
+        p_mode: process.env.ACCOUNT_PURGE_ENABLED === "true" ? "enabled" : "simulation",
+      });
+      if (error) {
+        const msg =
+          typeof error === "object" && error !== null && "message" in error
+            ? String((error as { message?: unknown }).message || "reconcile_rpc_error")
+            : "reconcile_rpc_error";
+        return { ok: false, reason: redactForLog(msg, 120) };
+      }
+      if (typeof data !== "number" || !Number.isFinite(data) || data < 0) {
+        return { ok: false, reason: "invalid_rpc_response" };
+      }
+      return { ok: true, reconciled: Math.floor(data) };
     },
   };
 }

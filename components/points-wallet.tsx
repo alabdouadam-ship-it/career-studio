@@ -7,9 +7,19 @@ import { usePreferences } from "@/components/preferences";
 import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
 import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
 
+let cachedWallet: Wallet | null = null;
 let walletRequest: Promise<Wallet> | null = null;
 function fetchWallet() {
-  walletRequest ??= fetch("/api/points", {cache:"no-store"}).then(async response => {if(!response.ok)throw new Error();return await response.json() as Wallet;}).finally(()=>{walletRequest=null;});
+  walletRequest ??= fetch("/api/points", { cache: "no-store" })
+    .then(async (response) => {
+      if (!response.ok) throw new Error();
+      const wallet = (await response.json()) as Wallet;
+      cachedWallet = wallet;
+      return wallet;
+    })
+    .finally(() => {
+      walletRequest = null;
+    });
   return walletRequest;
 }
 
@@ -30,7 +40,7 @@ function broadcastPointsUpdated() {
 }
 
 function useWallet() {
-  const [data, setData] = useState<Wallet | null>(null);
+  const [data, setData] = useState<Wallet | null>(() => cachedWallet);
   const [error, setError] = useState(false);
   const refresh = useCallback(async () => {
     try {
@@ -72,6 +82,20 @@ function useWallet() {
     };
   }, [refresh]);
   return { data, error, refresh };
+}
+
+/**
+ * Exposes whether wallet pricing has loaded cleanly so paid AI action buttons
+ * stay disabled until the user can see the actual point cost (or a clear error).
+ */
+export function useWalletPricingReady() {
+  const { data, error, refresh } = useWallet();
+  return {
+    ready: Boolean(data && !error),
+    loading: !data && !error,
+    error,
+    refresh,
+  };
 }
 
 export function PointCost({
