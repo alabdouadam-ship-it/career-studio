@@ -34,6 +34,8 @@ export type VoiceFreeQuota = {
   dailyLimitSeconds?: number;
 };
 export type FairUseQuota = {
+  extractProfileUsed24h?: number;
+  extractProfileLimit24h?: number;
   extractProfileUsed30d: number;
   extractProfileLimit30d: number;
   structureExperienceUsed30d: number;
@@ -88,6 +90,26 @@ export function effectiveActionPrice(
     if ((wallet.voiceFree?.remainingSeconds ?? 0) > 0) return 0;
     const perMinute = wallet.prices.transcribe ?? wallet.voiceFree?.paidPointsPerMinute ?? 1;
     return transcribeMinutesForSeconds(options?.durationSeconds ?? 60) * perMinute;
+  }
+  if (action === "extract_profile" && wallet.fairUse) {
+    const used24h = wallet.fairUse.extractProfileUsed24h ?? 0;
+    const limit24h = wallet.fairUse.extractProfileLimit24h ?? 3;
+    const used30d = wallet.fairUse.extractProfileUsed30d ?? 0;
+    const limit30d = wallet.fairUse.extractProfileLimit30d ?? 15;
+    if (used24h < limit24h && used30d < limit30d) return 0;
+    return wallet.prices.extract_profile ?? 25;
+  }
+  if (action === "structure_experience" && wallet.fairUse) {
+    const used30d = wallet.fairUse.structureExperienceUsed30d ?? 0;
+    const limit30d = wallet.fairUse.structureExperienceLimit30d ?? 30;
+    if (used30d < limit30d) return 0;
+    return wallet.prices.structure_experience ?? 5;
+  }
+  if (action === "review_experience" && wallet.fairUse) {
+    const used30d = wallet.fairUse.reviewExperienceUsed30d ?? 0;
+    const limit30d = wallet.fairUse.reviewExperienceLimit30d ?? 30;
+    if (used30d < limit30d) return 0;
+    return wallet.prices.review_experience ?? 3;
   }
   if (action === "regenerate_experience") {
     const freeLimit = wallet.fairUse?.freeRegenerationsPerExperience ?? 3;

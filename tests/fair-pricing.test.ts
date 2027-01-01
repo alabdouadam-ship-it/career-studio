@@ -19,11 +19,11 @@ function makeWallet(overrides: Partial<Wallet> = {}): Wallet {
     analyze_job: 10,
     rewrite_cv: 10,
     generate_letter: 10,
-    extract_profile: 0,
+    extract_profile: 25,
     prepare_interview: 10,
-    structure_experience: 0,
+    structure_experience: 5,
     regenerate_experience: 3,
-    review_experience: 0,
+    review_experience: 3,
     contextualize_transcript: 0,
     transcribe: 1,
   };
@@ -47,12 +47,14 @@ function makeWallet(overrides: Partial<Wallet> = {}): Wallet {
       paidPointsPerMinute: 1,
     },
     fairUse: {
+      extractProfileUsed24h: 0,
+      extractProfileLimit24h: 3,
       extractProfileUsed30d: 0,
-      extractProfileLimit30d: 3,
+      extractProfileLimit30d: 15,
       structureExperienceUsed30d: 0,
-      structureExperienceLimit30d: 20,
+      structureExperienceLimit30d: 30,
       reviewExperienceUsed30d: 0,
-      reviewExperienceLimit30d: 15,
+      reviewExperienceLimit30d: 30,
       freeRegenerationsPerExperience: 3,
     },
     lots: [],
@@ -225,4 +227,111 @@ test("executePaidOperation forwards p_units for multi-minute transcribe and maps
   assert.match(pointsMessage("points_voice_limit_free", "en"), /30 min\/day.*come back tomorrow/i);
   assert.match(pointsMessage("points_voice_limit_safety", "fr"), /8 h.*pause/i);
   assert.match(pointsMessage("points_voice_limit_safety", "en"), /8-hour.*break/i);
+});
+
+test("extract_profile is free up to 3/day and 15/month, then 25 pts with balance check", async () => {
+  const base = makeWallet({ balance: 20 });
+  // Within both daily (0 < 3) and monthly (0 < 15) limits -> 0 pts
+  assert.equal(effectiveActionPrice("extract_profile", base), 0);
+
+  // Hit daily limit (3 in 24h) even though monthly is 3 < 15 -> 25 pts
+  const hitDaily = makeWallet({
+    balance: 20,
+    fairUse: { ...base.fairUse!, extractProfileUsed24h: 3, extractProfileUsed30d: 3 },
+  });
+  assert.equal(effectiveActionPrice("extract_profile", hitDaily), 25);
+
+  // Hit monthly limit (15 in 30d) even though daily is 0 < 3 -> 25 pts
+  const hitMonthly = makeWallet({
+    balance: 20,
+    fairUse: { ...base.fairUse!, extractProfileUsed24h: 0, extractProfileUsed30d: 15 },
+  });
+  assert.equal(effectiveActionPrice("extract_profile", hitMonthly), 25);
+
+  const originalFetch = globalThis.fetch;
+  try {
+    let currentWallet = hitDaily;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === "/api/points/status") return Response.json({ enabled: true });
+      if (url === "/api/points") return Response.json(currentWallet);
+      throw new Error("unexpected url " + url);
+    }) as typeof fetch;
+
+    // Over daily cap with balance=20 (<25) -> blocked before sending
+    await assert.rejects(
+      authorizePoints("extract_profile", "cv-over-daily-low", "fr"),
+      /solde de points est insuffisant/i,
+    );
+
+    // Over daily cap with balance=30 (>=25) -> authorized at 25 pts
+    currentWallet = { ...hitDaily, balance: 30 };
+    const auth = await authorizePoints("extract_profile", "cv-over-daily-ok", "fr");
+    assert.equal(auth.headers["X-Points-Price"], "25");
+    auth.complete();
+
+    // Within quota -> authorized at 0 pts even with balance=0
+    currentWallet = { ...base, balance: 0 };
+    const freeAuth = await authorizePoints("extract_profile", "cv-within-quota", "fr");
+    assert.equal(freeAuth.headers["X-Points-Price"], "0");
+    freeAuth.complete();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("structure_experience (30/30d -> 5 pts) and review_experience (30/30d -> 3 pts) transition cleanly to paid", async () => {
+  const base = makeWallet({ balance: 4 });
+  assert.equal(effectiveActionPrice("structure_experience", base), 0);
+  assert.equal(effectiveActionPrice("review_experience", base), 0);
+
+  const overStructure = makeWallet({
+    balance: 4,
+    fairUse: { ...base.fairUse!, structureExperienceUsed30d: 30 },
+  });
+  assert.equal(effectiveActionPrice("structure_experience", overStructure), 5);
+
+  const overReview = makeWallet({
+    balance: 2,
+    fairUse: { ...base.fairUse!, reviewExperienceUsed30d: 30 },
+  });
+  assert.equal(effectiveActionPrice("review_experience", overReview), 3);
+
+  const originalFetch = globalThis.fetch;
+  try {
+    let currentWallet = overStructure;
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url === "/api/points/status") return Response.json({ enabled: true });
+      if (url === "/api/points") return Response.json(currentWallet);
+      throw new Error("unexpected url " + url);
+    }) as typeof fetch;
+
+    // structure_experience over 30/month with balance=4 (<5) -> blocked
+    await assert.rejects(
+      authorizePoints("structure_experience", "struct-over-low", "fr"),
+      /solde de points est insuffisant/i,
+    );
+
+    // structure_experience over 30/month with balance=10 (>=5) -> authorized at 5 pts
+    currentWallet = { ...overStructure, balance: 10 };
+    const structAuth = await authorizePoints("structure_experience", "struct-over-ok", "fr");
+    assert.equal(structAuth.headers["X-Points-Price"], "5");
+    structAuth.complete();
+
+    // review_experience over 30/month with balance=2 (<3) -> blocked
+    currentWallet = overReview;
+    await assert.rejects(
+      authorizePoints("review_experience", "review-over-low", "fr"),
+      /solde de points est insuffisant/i,
+    );
+
+    // review_experience over 30/month with balance=5 (>=3) -> authorized at 3 pts
+    currentWallet = { ...overReview, balance: 5 };
+    const reviewAuth = await authorizePoints("review_experience", "review-over-ok", "fr");
+    assert.equal(reviewAuth.headers["X-Points-Price"], "3");
+    reviewAuth.complete();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
