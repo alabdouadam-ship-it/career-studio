@@ -235,6 +235,7 @@ export function SupportHelpCenter({
         <div className="help-search-box">
           <Search size={17} className="help-search-icon" aria-hidden="true" />
           <input
+            dir="auto"
             type="search"
             className="help-search-input"
             value={faqQuery}
@@ -428,7 +429,9 @@ export function SupportHelpCenter({
                   key={msg.id}
                   className={`help-bubble ${msg.role === "user" ? "help-bubble-user" : "help-bubble-bot"}`}
                 >
-                  <p>{msg.text}</p>
+                  {msg.text.split(/\n+/).filter(Boolean).map((para, idx) => (
+                    <p key={idx} dir="auto">{para}</p>
+                  ))}
 
                   {msg.role === "assistant" && relatedItems.length > 0 && (
                     <div className="help-bubble-actions">
@@ -482,6 +485,7 @@ export function SupportHelpCenter({
           >
             <input
               ref={chatInputRef}
+              dir="auto"
               type="text"
               value={chatInput}
               onChange={(e) => setChatInput(e.target.value)}

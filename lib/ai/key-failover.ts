@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { pointsDb } from "@/lib/points/server";
 import { notifyAdminEmail } from "@/lib/email";
+import { safeLogError } from "@/lib/safe-log";
 import { getRuntimeSecret, getRuntimeSecretEntry, getRuntimeSecretMeta } from "@/lib/runtime-secrets";
 import { detectStripeMode, type StripeMode } from "@/lib/stripe-shared";
 import type { SecretSource } from "@/lib/runtime-secrets-shared";
@@ -264,18 +265,15 @@ export async function handleGeminiKeyFailover(event: KeyFailoverEvent): Promise<
   const nowIso = new Date().toISOString();
   setCachedActiveKey(event.toSlot);
 
-  console.error(
-    "[AI_KEY_FAILOVER]",
-    JSON.stringify({
-      service: event.service,
-      provider: event.provider,
-      model: event.model,
-      fromSlot: event.fromSlot,
-      toSlot: event.toSlot,
-      code: event.code,
-      detail: event.detail,
-    }),
-  );
+  safeLogError("AI_KEY_FAILOVER", {
+    service: event.service,
+    provider: event.provider,
+    model: event.model,
+    fromSlot: event.fromSlot,
+    toSlot: event.toSlot,
+    code: event.code,
+    detail: event.detail,
+  });
 
   // Persist active key flip so all Cloud Run instances switch immediately.
   try {

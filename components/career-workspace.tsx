@@ -226,7 +226,8 @@ import {
   usableCareerEntries,
   type ApplicationOperation,
 } from "@/lib/career/recovered-work";
-import { clearRecovery } from "@/lib/recovery";
+import { broadcastRecoveryChanged, clearRecovery } from "@/lib/recovery";
+import { clearAccountLocalCopies, type LocalClearResult } from "@/lib/career/local-clear";
 import { clearVoiceRecovery, deleteVoiceRecovery, listVoiceRecovery, suspendVoiceRecovery, resumeVoiceRecovery, type VoiceRecoveryRecord } from "@/lib/voice/recovery";
 
 import { CvLayoutControls, CvTemplateSelect } from "./cv-layout-controls";
@@ -900,7 +901,7 @@ export default function CareerWorkspace({
   const [documentLanguage, setDocumentLanguage] = useState<DocumentLanguage>(initialApplication.documentLanguage);
   const [generated, setGenerated] = useState(initialApplication.letterGenerated);
   const [letterDraft, setLetterDraft] = useState(initialApplication.letterText);
-  const [letterConfirmations, setLetterConfirmations] = useState<string[]>([]);
+  const [letterConfirmations, setLetterConfirmations] = useState<string[]>(initialApplication.letterConfirmations ?? []);
   const [tailoredCv, setTailoredCv] = useState<TailoredCv | null>(initialApplication.tailoredCv);
   const [generating, setGenerating] = useState<GeneratedDoc[]>([]);
   const [generationNotices, setGenerationNotices] = useState<string[]>([]);
@@ -1199,11 +1200,15 @@ export default function CareerWorkspace({
     }
   }
 
-  /** Removes this account's local copies (sign-out, clearing the workspace). */
-  async function forgetLocalCopies() {
-    if (!ownerId) return;
-    clearRecovery(localStorage, ownerId);
-    await clearVoiceRecovery(ownerId);
+  /** Removes this account's local copies (sign-out, clearing the workspace) and reports per-store status. */
+  async function forgetLocalCopies(): Promise<LocalClearResult> {
+    if (!ownerId) return { draftsCleared: true, voiceCleared: true, ok: true };
+    return clearAccountLocalCopies({
+      ownerId,
+      storage: localStorage,
+      clearVoice: clearVoiceRecovery,
+      broadcast: broadcastRecoveryChanged,
+    });
   }
 
   // The mobile navigation drawer closes with Escape.
@@ -1252,7 +1257,7 @@ export default function CareerWorkspace({
     cvStructure: CV_STRUCTURES.find((value) => value === structure) ?? "single",
     showLinkedinQr, documentLanguage,
     tailoredCv, tailoredCvKey: cvSnapshot,
-    letterText: letterDraft, letterGenerated: generated, letterKey: letterSnapshot,
+    letterText: letterDraft, letterGenerated: generated, letterKey: letterSnapshot, letterConfirmations,
     matchReport: jobMatch, matchKey: jobMatchSnapshot,
   };
   const applicationJson = canonicalApplicationJson(currentApplication);
@@ -1478,7 +1483,7 @@ export default function CareerWorkspace({
     setTailoredCv(app.tailoredCv);
     setCvSnapshot(app.tailoredCvKey);
     setLetterDraft(app.letterText);
-    setLetterConfirmations([]);
+    setLetterConfirmations(app.letterConfirmations ?? []);
     setGenerated(app.letterGenerated);
     setLetterSnapshot(app.letterKey);
     setJobMatch(app.matchReport);
@@ -2194,8 +2199,8 @@ export default function CareerWorkspace({
           setLetterDraft(text);
           setLetterConfirmations(parsed.confirmations);
           setLetterSnapshot(startLetterKey);
-          application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey };
-          recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000) });
+          application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey, letterConfirmations: parsed.confirmations };
+          recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000), confirmations: parsed.confirmations });
           setGenerated(true);
         }
       } else if (letterResult.status === "rejected") notices.push("letter:" + reason(letterResult));
@@ -2551,7 +2556,7 @@ export default function CareerWorkspace({
       const area = document.getElementById("print-area");
       const pages = mode !== "letter" && area ? await measureCvPages(area) : null;
       const warnings = preExportWarnings({
-        mode, profile: workspace.profile, cvOutdated: freshCvOutdated, letterOutdated: freshLetterOutdated, cvPages: pages, cvConfirmations: freshApp.tailoredCv?.confirmations, letterConfirmations, letterText: freshApp.letterText,
+        mode, profile: workspace.profile, cvOutdated: freshCvOutdated, letterOutdated: freshLetterOutdated, cvPages: pages, cvConfirmations: freshApp.tailoredCv?.confirmations, letterConfirmations: freshApp.letterConfirmations ?? letterConfirmations, letterText: freshApp.letterText,
         // The letter's recipient is checked against the selected offer and the other applications' companies.
         company: freshApp.company, otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company), employers: workspace.experiences.map((item) => item.company),
         experiences: workspace.experiences, education: workspace.education,
@@ -2586,7 +2591,7 @@ export default function CareerWorkspace({
         cvPages: null,
         checkCvLength: false,
         cvConfirmations: freshApp.tailoredCv?.confirmations,
-        letterConfirmations,
+        letterConfirmations: freshApp.letterConfirmations ?? letterConfirmations,
         letterText: freshApp.letterText,
         company: freshApp.company,
         otherCompanies: applicationList.filter((item) => item.id !== applicationId).map((item) => item.company),
@@ -3756,6 +3761,7 @@ export default function CareerWorkspace({
               <>
                 <StudioHeader
                   general={!hasJobTarget(currentApplication)}
+                  emptyOffer={studioStep === "offer" && !hasJobTarget(currentApplication)}
                   applications={applicationList}
                   currentId={applicationId}
                   busy={switchingApplication || generating.length > 0 || analyzingMatch}
@@ -3824,6 +3830,7 @@ export default function CareerWorkspace({
                   isLetterOutdated={isLetterOutdated}
                   letterDraft={letterDraft}
                   letterConfirmations={letterConfirmations}
+                  onResolveLetterConfirmation={(point) => setLetterConfirmations((cur) => cur.filter((item) => item !== point))}
                   tailoredCv={tailoredCv}
                   cvInstructions={cvInstructions}
                   letterInstructions={letterInstructions}
@@ -3895,9 +3902,10 @@ export default function CareerWorkspace({
                 importedFileName={workspace.importedFileName}
                 onExport={exportBackup}
                 onClearLocalDevice={async () => {
-                  await forgetLocalCopies().catch(() => undefined);
-                  setVoiceRecoveries([]);
-                  setRestoredLocalDraft(null);
+                  const res = await forgetLocalCopies();
+                  if (res.voiceCleared) setVoiceRecoveries([]);
+                  if (res.draftsCleared) setRestoredLocalDraft(null);
+                  return res;
                 }}
                 onClear={clearWorkspace}
                 clearDisabled={clearBlocked}
@@ -5383,6 +5391,7 @@ function CreateDocumentsView({
   isLetterOutdated,
   letterDraft,
   letterConfirmations,
+  onResolveLetterConfirmation,
   tailoredCv,
   cvInstructions,
   letterInstructions,
@@ -5443,6 +5452,7 @@ function CreateDocumentsView({
   isLetterOutdated: boolean;
   letterDraft: string;
   letterConfirmations: string[];
+  onResolveLetterConfirmation: (point: string) => void;
   tailoredCv: TailoredCv | null;
   cvInstructions: string;
   letterInstructions: string;
@@ -5480,6 +5490,7 @@ function CreateDocumentsView({
   useEffect(() => {
     if (step === "offer" && focusOfferTick > 0) {
       offerTextareaRef.current?.focus();
+      offerTextareaRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
   }, [step, focusOfferTick]);
   const [wordBusy, setWordBusy] = useState(false);
@@ -5898,17 +5909,23 @@ function CreateDocumentsView({
                 </div></ResponsiveTools>
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button className="button button-primary small-button" disabled={busy || wordBusy} type="button">
+                    <button className="button button-primary studio-export-trigger" disabled={busy || wordBusy} type="button">
                       {wordBusy ? <LoaderCircle size={15} className="spin" /> : <ArrowDownToLine size={15} />}
                       {locale === "fr" ? "Exporter" : "Export"}
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem disabled={!cvReady} onSelect={() => onPrint("cv")}><FileText size={15} /> PDF — {t("CV")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={!letterExportable} onSelect={() => onPrint("letter")}><Mail size={15} /> PDF — {t("Letter")}</DropdownMenuItem>
-                    <DropdownMenuItem disabled={!cvReady || !letterExportable} onSelect={() => onPrint("both")}><Printer size={15} /> PDF — {t("CV and letter")}</DropdownMenuItem>
+                    <DropdownMenuItem disabled={!cvReady} onSelect={() => onPrint("cv")}>
+                      <FileText size={15} /> PDF — {t("CV")}{!cvReady ? (locale === "fr" ? " (profil vide)" : " (empty profile)") : ""}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem disabled={!letterExportable} onSelect={() => onPrint("letter")}>
+                      <Mail size={15} /> PDF — {t("Letter")}{!letterExportable ? (locale === "fr" ? " (non générée)" : " (not generated)") : ""}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem disabled={!cvReady || !letterExportable} onSelect={() => onPrint("both")}>
+                      <Printer size={15} /> PDF — {t("CV and letter")}{(!cvReady || !letterExportable) ? (locale === "fr" ? " (incomplet)" : " (incomplete)") : ""}
+                    </DropdownMenuItem>
                     <DropdownMenuItem disabled={wordBusy || (outputTab === "cv" ? !cvReady : !letterExportable)} onSelect={triggerWordExport}>
-                      <FileText size={15} /> {locale === "fr" ? `Word (.docx) — ${outputTab === "cv" ? "CV" : "Lettre"}` : `Word (.docx) — ${outputTab === "cv" ? "CV" : "Letter"}`}
+                      <FileText size={15} /> {locale === "fr" ? `Word (.docx) — ${outputTab === "cv" ? "CV actif" : "Lettre active"}` : `Word (.docx) — ${outputTab === "cv" ? "Active CV" : "Active letter"}`}
                     </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -5946,7 +5963,13 @@ function CreateDocumentsView({
               </div>
             </TabsContent>
             <TabsContent value="letter" className="document-preview-wrap">
-              <AiConfirmationNotice points={Array.from(new Set([...letterConfirmations, ...confirmationMarkers(letterDraft)]))} />
+              <AiConfirmationNotice
+                compact
+                points={Array.from(new Set([...letterConfirmations, ...confirmationMarkers(letterDraft)]))}
+                onResolve={(point) => {
+                  if (letterConfirmations.includes(point)) onResolveLetterConfirmation(point);
+                }}
+              />
               {generated ? (
                 <div className="letter-editor">
                   <div className="letter-editor-help"><Pencil size={14} /> {t("Edit the draft before printing.")}</div>
@@ -6456,6 +6479,7 @@ function HistoryView({
 // switching and managing applications, and the three steps with their status.
 function StudioHeader({
   general,
+  emptyOffer = false,
   applications,
   currentId,
   busy,
@@ -6476,6 +6500,7 @@ function StudioHeader({
   documentsStatus,
 }: {
   general: boolean;
+  emptyOffer?: boolean;
   applications: ApplicationSummary[];
   currentId: string;
   busy: boolean;
@@ -6513,7 +6538,7 @@ function StudioHeader({
     { id: "review", label: "Review and export", status: "" },
   ];
   return (
-    <section className={"panel studio-header" + (step === "review" ? " is-review" : "")} aria-label={t(isOfferMode ? "Applications" : "My documents")}>
+    <section className={"panel studio-header" + (step === "review" ? " is-review" : "") + (emptyOffer ? " is-empty-offer" : "")} aria-label={t(isOfferMode ? "Applications" : "My documents")}>
       <div className="studio-mode-bar">
         <div className="studio-mode-switch" role="group" aria-label={fr ? "Type de parcours" : "Document track"}>
           <button
@@ -6727,7 +6752,9 @@ function JobMatchReport({
 
   const requiredGaps = report.gaps.filter((item) => item.importance === "required");
   const unconfirmedChecks = report.checks ?? [];
-  const showMandatoryAlert = requiredGaps.length > 0 || (unconfirmedChecks.length > 0 && report.score >= 50);
+  const requiredChecks = unconfirmedChecks.filter((item) => item.importance === "required");
+  const preferredChecks = unconfirmedChecks.filter((item) => item.importance !== "required");
+  const showMandatoryAlert = requiredGaps.length > 0 || requiredChecks.length > 0 || (preferredChecks.length > 0 && report.score >= 50);
 
   return (
     <article className="match-report" aria-busy={analyzing}>
@@ -6745,19 +6772,23 @@ function JobMatchReport({
             ? `${report.strengths.length} point${report.strengths.length > 1 ? "s" : ""} fort${report.strengths.length > 1 ? "s" : ""}`
             : `${report.strengths.length} match${report.strengths.length === 1 ? "" : "es"}`}
         </span>
-        <span className={"match-summary-chip" + (requiredGaps.length > 0 ? " is-warn" : " is-neutral")}>
+        <span className={"match-summary-chip" + (requiredGaps.length > 0 || requiredChecks.length > 0 ? " is-warn" : " is-neutral")}>
           {requiredGaps.length > 0
             ? (locale === "fr"
               ? `${requiredGaps.length} prérequis obligatoire${requiredGaps.length > 1 ? "s" : ""} manquant${requiredGaps.length > 1 ? "s" : ""}`
               : `${requiredGaps.length} required gap${requiredGaps.length > 1 ? "s" : ""}`)
-            : (locale === "fr" ? "Aucun bloquant confirmé" : "No confirmed blocker")}
+            : requiredChecks.length > 0
+              ? (locale === "fr"
+                ? `${requiredChecks.length} prérequis obligatoire${requiredChecks.length > 1 ? "s" : ""} non documenté${requiredChecks.length > 1 ? "s" : ""}`
+                : `${requiredChecks.length} mandatory check${requiredChecks.length > 1 ? "s" : ""} undocumented`)
+              : (locale === "fr" ? "Aucun bloquant confirmé" : "No confirmed blocker")}
         </span>
-        {unconfirmedChecks.length > 0 && (
-          <span className="match-summary-chip is-warn">
+        {preferredChecks.length > 0 && (
+          <span className="match-summary-chip is-neutral">
             <CircleHelp size={13} aria-hidden="true" />
             {locale === "fr"
-              ? `${unconfirmedChecks.length} à confirmer`
-              : `${unconfirmedChecks.length} to confirm`}
+              ? `${preferredChecks.length} compétence${preferredChecks.length > 1 ? "s" : ""} appréciée${preferredChecks.length > 1 ? "s" : ""} à préciser`
+              : `${preferredChecks.length} preferred skill${preferredChecks.length > 1 ? "s" : ""} to clarify`}
           </span>
         )}
       </div>
@@ -6767,23 +6798,45 @@ function JobMatchReport({
             <div className="match-mandatory-group">
               <strong>
                 {locale === "fr"
-                  ? `⚠️ ${requiredGaps.length} prérequis obligatoire${requiredGaps.length > 1 ? "s" : ""} à vérifier ou combler :`
-                  : `⚠️ ${requiredGaps.length} mandatory requirement${requiredGaps.length > 1 ? "s" : ""} to address:`}
+                  ? `⚠️ ${requiredGaps.length} prérequis obligatoire${requiredGaps.length > 1 ? "s" : ""} manquant${requiredGaps.length > 1 ? "s" : ""} :`
+                  : `⚠️ ${requiredGaps.length} missing mandatory requirement${requiredGaps.length > 1 ? "s" : ""}:`}
               </strong>
               <ul>
                 {requiredGaps.slice(0, 4).map((item, idx) => <li key={"req-" + idx}>{item.point}</li>)}
               </ul>
             </div>
           )}
-          {unconfirmedChecks.length > 0 && (
+          {requiredChecks.length > 0 && (
             <div className="match-mandatory-group">
               <strong>
                 {locale === "fr"
-                  ? `⚠️ ${unconfirmedChecks.length} point${unconfirmedChecks.length > 1 ? "s" : ""} non documenté${unconfirmedChecks.length > 1 ? "s" : ""} à confirmer avant de postuler :`
-                  : `⚠️ ${unconfirmedChecks.length} undocumented requirement${unconfirmedChecks.length > 1 ? "s" : ""} to confirm before applying:`}
+                  ? `⚠️ ${requiredChecks.length} condition${requiredChecks.length > 1 ? "s" : ""} obligatoire${requiredChecks.length > 1 ? "s" : ""} non documentée${requiredChecks.length > 1 ? "s" : ""} (à confirmer avant de postuler) :`
+                  : `⚠️ ${requiredChecks.length} undocumented mandatory requirement${requiredChecks.length > 1 ? "s" : ""} (confirm before applying):`}
               </strong>
               <ul>
-                {unconfirmedChecks.slice(0, 4).map((item, idx) => <li key={"chk-" + idx}>{item.point}</li>)}
+                {requiredChecks.slice(0, 4).map((item, idx) => (
+                  <li key={"req-chk-" + idx}>
+                    <strong>{item.point}</strong>
+                    {item.sourceQuote ? <> — <em>« {item.sourceQuote} »</em></> : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {preferredChecks.length > 0 && (
+            <div className="match-mandatory-group">
+              <strong>
+                {locale === "fr"
+                  ? `${preferredChecks.length} critère${preferredChecks.length > 1 ? "s" : ""} apprécié${preferredChecks.length > 1 ? "s" : ""} (non obligatoire${preferredChecks.length > 1 ? "s" : ""}) à préciser :`
+                  : `${preferredChecks.length} preferred criterion${preferredChecks.length > 1 ? "s" : ""} (optional) to clarify:`}
+              </strong>
+              <ul>
+                {preferredChecks.slice(0, 4).map((item, idx) => (
+                  <li key={"pref-chk-" + idx}>
+                    {item.point}
+                    {item.sourceQuote ? <> — <em>« {item.sourceQuote} »</em></> : null}
+                  </li>
+                ))}
               </ul>
             </div>
           )}
@@ -6999,14 +7052,38 @@ function SettingsView({
   saveStatus: string;
   importedFileName: string;
   onExport: () => void;
-  onClearLocalDevice: () => Promise<void>;
+  onClearLocalDevice: () => Promise<LocalClearResult>;
   onClear: () => void;
   clearDisabled: boolean;
   importsPanel: ReactNode;
 }) {
   const { t, locale } = usePreferences();
-  const [deviceCleared, setDeviceCleared] = useState(false);
+  const [deviceClearState, setDeviceClearState] = useState<LocalClearResult | null>(null);
+  const [deviceClearBusy, setDeviceClearBusy] = useState(false);
   const text = (fr: string, en: string) => locale === "fr" ? fr : en;
+  async function handleClearLocalDevice(skipConfirm = false) {
+    if (deviceClearBusy) return;
+    if (
+      !skipConfirm &&
+      !window.confirm(
+        text(
+          "Effacer les brouillons locaux et les enregistrements audio interrompus de ce compte sur cet appareil ? Vos données enregistrées sur le serveur restent intactes. Enregistrez d’abord toute modification en cours.",
+          "Clear unsaved local drafts and interrupted audio recordings for this account on this device? Your saved account data on the server stays untouched. Save any active edits first.",
+        ),
+      )
+    ) {
+      return;
+    }
+    setDeviceClearBusy(true);
+    try {
+      const res = await onClearLocalDevice();
+      setDeviceClearState(res);
+    } catch {
+      setDeviceClearState({ draftsCleared: false, voiceCleared: false, ok: false });
+    } finally {
+      setDeviceClearBusy(false);
+    }
+  }
   const shortcut = (href: string, title: string, description: string) => (
     <a className="settings-shortcut" href={href}>
       <span><strong>{title}</strong><small>{description}</small></span>
@@ -7043,18 +7120,35 @@ function SettingsView({
               <button className="button button-primary" onClick={onExport} type="button"><ArrowDownToLine size={16} /> {t("Download my profile (JSON)")}</button>
               <button
                 className="button button-outline"
-                onClick={() => {
-                  void onClearLocalDevice().then(() => setDeviceCleared(true));
-                }}
+                disabled={deviceClearBusy}
+                onClick={() => void handleClearLocalDevice(false)}
                 type="button"
               >
                 <Trash2 size={16} /> {t("Clear local data on this device")}
               </button>
             </div>
-            {deviceCleared && (
+            {deviceClearState?.ok && (
               <p className="field-help" role="status">
                 {t("Local drafts and temporary recordings on this device have been cleared. Your saved account data is untouched.")}
               </p>
+            )}
+            {deviceClearState && !deviceClearState.ok && (
+              <div className="inline-error" role="alert">
+                <span>
+                  {text(
+                    `Effacement partiel sur cet appareil : ${!deviceClearState.draftsCleared ? "brouillons locaux non effacés" : "brouillons locaux effacés"} · ${!deviceClearState.voiceCleared ? "enregistrements audio non effacés" : "enregistrements audio effacés"}.`,
+                    `Partial clear on this device: ${!deviceClearState.draftsCleared ? "local drafts could not be cleared" : "local drafts cleared"} · ${!deviceClearState.voiceCleared ? "voice recordings could not be cleared" : "voice recordings cleared"}.`,
+                  )}
+                </span>{" "}
+                <button
+                  type="button"
+                  className="button button-outline small-button"
+                  disabled={deviceClearBusy}
+                  onClick={() => void handleClearLocalDevice(true)}
+                >
+                  {t("Retry")}
+                </button>
+              </div>
             )}
             <div className="settings-shortcuts">
               {shortcut("/privacy/rights", t("My data and rights"), text("Exporter toutes vos données ou demander leur rectification et l’effacement du compte.", "Export all your data or request corrections and account erasure."))}

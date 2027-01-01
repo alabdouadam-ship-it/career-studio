@@ -52,6 +52,11 @@ export function CvImportsPanel({
       <div className="eyebrow">{t("IMPORTED CVS")}</div>
       <h2>{t("Your imported CVs")}</h2>
       <p>{t("Each import keeps its date, file name, and extracted text. The file itself is not stored.")}</p>
+      <p className="field-help">
+        {locale === "fr"
+          ? "Supprimer uniquement l’import efface immédiatement le texte brut extrait (extracted_text / unassigned_text) tout en conservant vos expériences et compétences déjà enregistrées dans votre profil. Les sauvegardes techniques suivent la durée de rétention documentée."
+          : "Deleting the import only immediately removes the stored raw extracted text while keeping all structured experiences and skills in your profile. Technical backups follow the documented retention policy."}
+      </p>
       {error && <p className="inline-error" role="alert">{t(error)}</p>}
       {imports.length ? (
         <ul className="cv-imports-list">

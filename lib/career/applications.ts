@@ -40,6 +40,8 @@ export type Application = {
   letterText: string;
   letterGenerated: boolean;
   letterKey: string;
+  /** Structured confirmation questions for the current letter version, kept outside letterText. */
+  letterConfirmations?: string[];
   matchReport: JobMatch | null;
   matchKey: string;
 };
@@ -86,7 +88,7 @@ export function emptyApplication(id: string, documentLanguage: DocumentLanguage 
   return {
     id, name: "", jobTitle: "", company: "", jobOffer: "", cvInstructions: "", letterInstructions: "",
     includeCv: true, includeLetter: true, includeImportedText: false, cvTheme: "cobalt", cvStructure: "single", showLinkedinQr: false, documentLanguage,
-    tailoredCv: null, tailoredCvKey: "", letterText: "", letterGenerated: false, letterKey: "", matchReport: null, matchKey: "",
+    tailoredCv: null, tailoredCvKey: "", letterText: "", letterGenerated: false, letterKey: "", letterConfirmations: [], matchReport: null, matchKey: "",
   };
 }
 
@@ -131,19 +133,23 @@ const applicationRow = z.object({
   letter_text: str,
   letter_generated: z.preprocess((value) => value === true, z.boolean()),
   letter_key: str,
+  letter_confirmations: z.preprocess(
+    (value) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => safeSlice(item.trim(), 500)).slice(0, 10) : []),
+    z.array(z.string()),
+  ),
   match_report: storedJson(jobMatchSchema),
   match_key: str,
 });
 
 export const APPLICATION_COLUMNS =
-  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, match_report, match_key, show_linkedin_qr, document_language, cv_layout";
+  "id, name, job_title, company, job_offer, cv_instructions, letter_instructions, include_cv, include_letter, include_imported_text, cv_theme, cv_structure, tailored_cv, tailored_cv_key, letter_text, letter_generated, letter_key, letter_confirmations, match_report, match_key, show_linkedin_qr, document_language, cv_layout";
 
 /**
- * Columns added by later migrations (name, show_linkedin_qr, document_language)
+ * Columns added by later migrations (name, show_linkedin_qr, document_language, cv_layout, letter_confirmations)
  * removed, so the workspace still loads when those migrations are not applied yet.
  */
 export function legacyApplicationColumns(columns: string) {
-  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "").replace(/, document_language\b/, "").replace(/, cv_layout\b/, "");
+  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "").replace(/, document_language\b/, "").replace(/, cv_layout\b/, "").replace(/, letter_confirmations\b/, "");
 }
 
 /** Removes one column from a select list, for a migration that is not applied yet. */
@@ -166,7 +172,7 @@ export function applicationFromRow(row: unknown): Application | null {
     includeCv: r.include_cv, includeLetter: r.include_letter, includeImportedText: r.include_imported_text,
     cvTheme: r.cv_theme, ...(r.cv_layout ? { cvLayout: r.cv_layout } : {}), cvStructure: r.cv_structure, showLinkedinQr: r.show_linkedin_qr, documentLanguage: r.document_language,
     tailoredCv: r.tailored_cv, tailoredCvKey: r.tailored_cv_key,
-    letterText: r.letter_text, letterGenerated: r.letter_generated, letterKey: r.letter_key,
+    letterText: r.letter_text, letterGenerated: r.letter_generated, letterKey: r.letter_key, letterConfirmations: r.letter_confirmations,
     matchReport: r.match_report, matchKey: r.match_key,
   };
 }
@@ -183,7 +189,10 @@ export function canonicalJson(value: unknown): string {
 }
 
 export function canonicalApplicationJson(app: Application): string {
-  return canonicalJson(app);
+  const normalized = app.letterConfirmations?.length
+    ? app
+    : { ...app, letterConfirmations: undefined };
+  return canonicalJson(normalized);
 }
 
 export function summaryFromRow(row: unknown): ApplicationSummary | null {
@@ -209,6 +218,7 @@ export const applicationInputSchema = z.object({
   documentLanguage: z.enum(DOCUMENT_LANGUAGES).default("fr"),
   tailoredCv: tailoredCvSchema.nullable(), tailoredCvKey: key,
   letterText: z.string().max(30000), letterGenerated: z.boolean(), letterKey: key,
+  letterConfirmations: z.array(z.string().trim().min(1).max(500)).max(10).optional(),
   matchReport: jobMatchSchema.nullable(), matchKey: key,
 });
 
@@ -220,6 +230,7 @@ export function applicationToRow(app: z.infer<typeof applicationInputSchema>) {
     cv_layout: app.cvLayout ?? null, cv_theme: app.cvTheme, cv_structure: app.cvStructure, show_linkedin_qr: app.showLinkedinQr, document_language: app.documentLanguage,
     tailored_cv: app.tailoredCv, tailored_cv_key: app.tailoredCvKey,
     letter_text: app.letterText, letter_generated: app.letterGenerated, letter_key: app.letterKey,
+    letter_confirmations: app.letterConfirmations ?? [],
     match_report: app.matchReport, match_key: app.matchKey,
   };
 }

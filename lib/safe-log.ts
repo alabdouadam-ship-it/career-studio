@@ -20,3 +20,25 @@ export function redactForLog(input: string, maxLen = 220): string {
     .trim();
   return cleaned.length > maxLen ? cleaned.slice(0, maxLen) + "…" : cleaned;
 }
+
+/** Formats a safe, redacted structured diagnostic payload without PII, tokens, or raw document text. */
+export function formatSafeLogFields(fields: Record<string, unknown>, maxLen = 180): Record<string, string | number | boolean | null> {
+  const out: Record<string, string | number | boolean | null> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === null || typeof value === "boolean" || typeof value === "number") {
+      out[key] = value;
+    } else if (value instanceof Error) {
+      out[key] = redactForLog(`${value.name}: ${value.message}`, maxLen);
+    } else if (typeof value === "string") {
+      out[key] = redactForLog(value, maxLen);
+    } else if (value !== undefined) {
+      out[key] = redactForLog(String(value), maxLen);
+    }
+  }
+  return out;
+}
+
+/** Emits a single-line redacted operational error log. */
+export function safeLogError(tag: string, fields: Record<string, unknown>): void {
+  console.error(`[${tag}]`, JSON.stringify(formatSafeLogFields(fields)));
+}

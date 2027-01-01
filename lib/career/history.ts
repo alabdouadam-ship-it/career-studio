@@ -23,6 +23,7 @@ export type HistoryEntry = HistorySummary & {
   matchReport: JobMatch | null;
   tailoredCv: TailoredCv | null;
   letterText: string;
+  letterConfirmations?: string[];
 };
 
 export const HISTORY_SUMMARY_COLUMNS = "id, application_id, kind, method, job_title, company, score, verdict, created_at";
@@ -61,12 +62,20 @@ export function historyEntryFromRow(row: unknown): HistoryEntry | null {
   // Stored AI results are re-validated; anything unusable is not shown.
   const report = summary.kind === "match_report" ? jobMatchSchema.safeParse(raw.content) : null;
   const cv = summary.kind === "tailored_cv" ? tailoredCvSchema.safeParse(raw.content) : null;
+  const letterMeta =
+    summary.kind === "letter" && raw.content && typeof raw.content === "object" && "confirmations" in (raw.content as Record<string, unknown>)
+      ? (raw.content as { confirmations?: unknown }).confirmations
+      : undefined;
+  const letterConfirmations = Array.isArray(letterMeta)
+    ? letterMeta.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 10)
+    : [];
   return {
     ...summary,
     jobOffer: typeof raw.job_offer === "string" ? raw.job_offer : "",
     matchReport: report?.success ? report.data : null,
     tailoredCv: cv?.success ? cv.data : null,
     letterText: typeof raw.letter_text === "string" ? raw.letter_text : "",
+    ...(summary.kind === "letter" ? { letterConfirmations } : {}),
   };
 }
 
@@ -74,7 +83,12 @@ export function historyEntryFromRow(row: unknown): HistoryEntry | null {
 export const historyInputSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("match_report"), report: jobMatchSchema }),
   z.object({ kind: z.literal("tailored_cv"), cv: tailoredCvSchema }),
-  z.object({ kind: z.literal("letter"), method: z.enum(["ai", "template"]), text: z.string().min(1).max(30000) }),
+  z.object({
+    kind: z.literal("letter"),
+    method: z.enum(["ai", "template"]),
+    text: z.string().min(1).max(30000),
+    confirmations: z.array(z.string().trim().min(1).max(500)).max(10).optional(),
+  }),
 ]).and(z.object({ id: z.string().uuid() }));
 export type HistoryInput = z.infer<typeof historyInputSchema>;
 
@@ -92,7 +106,14 @@ export function historyToRow(
     job_offer: app.jobOffer,
     score: entry.kind === "match_report" ? entry.report.score : null,
     verdict: entry.kind === "match_report" ? entry.report.verdict : null,
-    content: entry.kind === "match_report" ? entry.report : entry.kind === "tailored_cv" ? entry.cv : null,
+    content:
+      entry.kind === "match_report"
+        ? entry.report
+        : entry.kind === "tailored_cv"
+          ? entry.cv
+          : entry.confirmations?.length
+            ? { confirmations: entry.confirmations }
+            : null,
     letter_text: entry.kind === "letter" ? entry.text : "",
   };
 }

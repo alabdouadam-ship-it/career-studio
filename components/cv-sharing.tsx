@@ -10,7 +10,7 @@ import { AiConfirmationNotice } from "@/components/ai-confirmation-notice";
 import { confirmationMarkers } from "@/lib/ai/confirmations";
 import { SharedDocuments } from "@/components/shared-documents";
 import { usePreferences } from "@/components/preferences";
-import { buildSharedCv, DEFAULT_SHARE_OPTIONS, detectFreeTextContactDetails, SHARE_FIELDS, SHARE_PRESETS, shareStatus, usesApplication, type CvShare, type SharedCv, type ShareSettings } from "@/lib/career/sharing";
+import { buildSharedCv, detectFreeTextContactDetails, SHARE_FIELDS, SHARE_PRESETS, shareStatus, usesApplication, type CvShare, type SharedCv, type ShareSettings } from "@/lib/career/sharing";
 import { CV_STRUCTURES, CV_THEMES, DOCUMENT_LANGUAGE_NAMES, type DocumentLanguage, type Application, type ApplicationSummary } from "@/lib/career/applications";
 import { loadApplication } from "@/app/actions/applications";
 import { applicationLabel } from "@/lib/career/applications";
@@ -55,7 +55,8 @@ export function CvSharing({ presentation = "dialog", initialMode = "create", sou
   }
   const [panel, setPanel] = useState(initialMode);
   const [documentMode, setDocumentMode] = useState<"cv" | "letter" | "both">("cv");
-  const [options, setOptions] = useState(DEFAULT_SHARE_OPTIONS);
+  // Privacy by default (SEC-06): new sharing links start with Minimal (no personal contact or location fields).
+  const [options, setOptions] = useState(SHARE_PRESETS.minimal);
   const [kind, setKind] = useState(tailored ? "tailored" : "general");
   const [label, setLabel] = useState(data.profile.name || "CV");
   const [target, setTarget] = useState("");
@@ -72,6 +73,7 @@ export function CvSharing({ presentation = "dialog", initialMode = "create", sou
       cvPages: null, checkCvLength: false,
       hiddenContactFields: ["email", "phone", "location"].filter(field => !config.options[field as "email" | "phone" | "location"]),
       cvConfirmations: config.kind === "tailored" ? tailored?.confirmations : [],
+      letterConfirmations: source.letterConfirmations ?? [],
       cvOutdated: config.kind === "tailored" && source.id === sourceApplication.id && outdated,
       letterOutdated: source.id === sourceApplication.id && letterOutdated,
       company: source.company, otherCompanies: applications.filter(item => item.id !== source.id).map(item => item.company),
@@ -194,6 +196,18 @@ export function CvSharing({ presentation = "dialog", initialMode = "create", sou
           <button type="button" className="button button-outline small-button" onClick={() => setOptions(SHARE_PRESETS.complete)}>{t("Complete")}</button>
         </div>
         <fieldset className="share-checkboxes"><legend>{t("Information included in the shared documents")}</legend>{SHARE_FIELDS.filter((field) => documentMode !== "letter" || ["email", "phone", "location"].includes(field)).map((field) => <label key={field}><input type="checkbox" checked={options[field]} onChange={(event) => setOptions({ ...options, [field]: event.target.checked })} /> {t(labels[field])}</label>)}</fieldset>
+        <p className="field-help" role="status">
+          {locale === "fr" ? "Champs qui seront publiés : " : "Fields that will be published: "}
+          <strong>
+            {SHARE_FIELDS.filter((field) => (documentMode !== "letter" || ["email", "phone", "location"].includes(field)) && options[field])
+              .map((field) => t(labels[field]))
+              .join(", ") || (locale === "fr" ? "Aucun champ optionnel" : "No optional fields")}
+          </strong>
+          {" · "}
+          {options.location
+            ? (locale === "fr" ? "Ville/localisation visible" : "City/location visible")
+            : (locale === "fr" ? "Ville/localisation masquée" : "City/location hidden")}
+        </p>
       </fieldset>
       {freeTextContacts.length > 0 && (
         <p className="inline-error" role="alert">
@@ -203,7 +217,7 @@ export function CvSharing({ presentation = "dialog", initialMode = "create", sou
       {language !== locale && <p className="field-help">{t("Document language: ")}<span lang={language}>{DOCUMENT_LANGUAGE_NAMES[language]}</span></p>}
       {documentMode !== "letter" && kind === "tailored" && source.id === sourceApplication.id && outdated && <p className="inline-error">{t("This tailored CV is outdated. Review it before sharing.")}</p>}
       {documentMode !== "cv" && source.id === sourceApplication.id && letterOutdated && <p className="inline-error">{t("This letter is outdated. Review it before sharing.")}</p>}
-      {((documentMode !== "letter" && kind === "tailored" && tailored?.confirmations?.length) || (documentMode !== "cv" && confirmationMarkers(letter).length > 0)) ? <AiConfirmationNotice points={[...(documentMode !== "letter" && kind === "tailored" ? tailored?.confirmations ?? [] : []), ...(documentMode !== "cv" ? confirmationMarkers(letter) : [])]} /> : null}
+      {((documentMode !== "letter" && kind === "tailored" && tailored?.confirmations?.length) || (documentMode !== "cv" && ((source.letterConfirmations?.length ?? 0) > 0 || confirmationMarkers(letter).length > 0))) ? <AiConfirmationNotice points={Array.from(new Set([...(documentMode !== "letter" && kind === "tailored" ? tailored?.confirmations ?? [] : []), ...(documentMode !== "cv" ? [...(source.letterConfirmations ?? []), ...confirmationMarkers(letter)] : [])]))} /> : null}
       {!snapshot && <p role="alert">{t("Check the shared documents name and content.")}</p>}
       <p className="field-help">{t("Review the preview, including contact details written inside descriptions.")}</p>
       {snapshot && <details><summary>{t("Preview exactly what will be shared")}</summary><div className="share-preview"><SharedDocuments snapshot={snapshot} /></div></details>}

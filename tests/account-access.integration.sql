@@ -1,6 +1,22 @@
 \set ON_ERROR_STOP on
 begin;
-insert into auth.users(id,raw_app_meta_data) values('11111111-1111-4111-8111-111111111111','{"role":"admin"}'),('22222222-2222-4222-8222-222222222222','{}');
+insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data) values
+ ('11111111-1111-4111-8111-111111111111','admin-access@example.test',now(),'{"role":"admin"}'),
+ ('22222222-2222-4222-8222-222222222222','user-access@example.test',now(),'{}'),
+ ('44444444-4444-4444-8444-444444444444','untyped-access@example.test',now(),'{}');
+insert into public.private_signup_invitations(email) values
+ ('admin-access@example.test'),('user-access@example.test')
+ on conflict do nothing;
+select public.enroll_account_kind('11111111-1111-4111-8111-111111111111','candidate');
+select public.enroll_account_kind('22222222-2222-4222-8222-222222222222','candidate');
+-- Negative check: an uninvited/untyped user must still be rejected by enforce_account_access().
+set local role authenticated;
+select set_config('request.jwt.claim.sub','44444444-4444-4444-8444-444444444444',true);
+select set_config('request.path','/voice_usage',true);
+do $$ begin
+ begin perform public.enforce_account_access(); raise exception 'Untyped user allowed'; exception when insufficient_privilege then null; end;
+end $$;
+reset role;
 insert into public.voice_usage(user_id,seconds) values('22222222-2222-4222-8222-222222222222',60);
 insert into public.shared_cvs(user_id,token,label,snapshot) values('22222222-2222-4222-8222-222222222222',repeat('a',64),'Test','{"test":true}');
 insert into public.calendar_invitations(user_id,token,label) values('22222222-2222-4222-8222-222222222222',repeat('b',64),'Test');

@@ -70,3 +70,52 @@ export function minimizedCareerFacts(data: CareerData, task: MinimizedAiTask) {
     },
   };
 }
+
+const AI_PII_EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const AI_PII_LINKEDIN_RE = /https?:\/\/(?:www\.)?linkedin\.com\/in\/[^\s"'<>),]+/gi;
+// Explicit international (+33..., +1...) or national (06..., 07...) phone numbers (>= 9 digits);
+// intentionally avoids years (2021-2024), ISO standards (ISO 27001), or metrics (75 ms, 40%).
+const AI_PII_PHONE_RE = /(?<![\w/])(?:\+\d{1,3}[\s().-]?(?:\d[\s().-]?){7,13}\d|0[1-9](?:[\s().-]?\d){8,11})(?!\w)/g;
+const STRIPPED_PROFILE_KEYS = new Set(["email", "phone", "website", "linkedin", "drivingLicense"]);
+
+function scrubStringPii(value: string): string {
+  return value
+    .replace(AI_PII_EMAIL_RE, "[email]")
+    .replace(AI_PII_LINKEDIN_RE, "[linkedin]")
+    .replace(AI_PII_PHONE_RE, "[phone]");
+}
+
+function scrubJsonValue(value: unknown, insideProfile = false): unknown {
+  if (typeof value === "string") return scrubStringPii(value);
+  if (Array.isArray(value)) return value.map((item) => scrubJsonValue(item, false));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (insideProfile && STRIPPED_PROFILE_KEYS.has(key)) continue;
+      out[key] = scrubJsonValue(entry, key === "profile");
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * Server-side data minimization enforced at the AI API boundary (GDPR Art. 5(1)(c)):
+ * removes structured personal contact fields and embedded emails/phones/LinkedIn URLs
+ * before forwarding to external AI providers, while preserving `extract_profile`
+ * (where the user explicitly asks to extract their own contact fields) and keeping
+ * professional metrics, dates, skills, and standards intact.
+ */
+export function scrubPiiFromAiContext(context: string, task: string): string {
+  if (!context || task === "extract_profile") return context;
+  const trimmed = context.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      return JSON.stringify(scrubJsonValue(parsed));
+    } catch {
+      // Fall through to plain-text scrubbing if not valid JSON.
+    }
+  }
+  return scrubStringPii(context);
+}

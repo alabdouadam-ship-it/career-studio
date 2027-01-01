@@ -123,7 +123,12 @@ export const jobMatchSchema = z.object({
   }), 20),
   recommendation: text(2000),
   scoreExplanation: text(1500).optional().default(""),
-  checks: z.array(z.object({ point: text(300), question: text(600) })).max(12).optional().default([]),
+  checks: z.array(z.object({
+    point: text(300),
+    question: text(600),
+    importance: z.preprocess((value) => (value === "required" ? "required" : "preferred"), z.enum(["required", "preferred"])).optional().default("preferred"),
+    sourceQuote: text(300).optional().default(""),
+  })).max(12).optional().default([]),
 });
 export type JobMatch = z.infer<typeof jobMatchSchema>;
 

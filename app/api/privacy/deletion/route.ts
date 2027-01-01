@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { checkOrigin } from "@/lib/points/server";
 import { notifyAdminEmail } from "@/lib/email";
+import { deliverDeletionAdminAlert } from "@/lib/privacy/deletion-alert";
 import { z } from "zod";
 const headers = { "Cache-Control": "private, no-store" };
 export async function GET() {
@@ -19,21 +20,17 @@ export async function POST(request: Request) {
   if (!parsed?.success) return Response.json({ error: "invalid" }, { status: 400, headers });
   const { data, error } = await db.rpc("change_my_account_deletion", { p_action: parsed.data.action, p_revision: parsed.data.revision });
   const mode = process.env.ACCOUNT_PURGE_ENABLED === "true" ? data?.mode : "simulation";
+  let notification: { delivered: boolean } | undefined;
   if (!error) {
-    const isReq = parsed.data.action === "request";
-    void notifyAdminEmail({
-      subject: isReq ? "[RGPD] Demande de suppression de compte" : "[RGPD] Annulation de demande de suppression",
-      body: [
-        `Action : ${parsed.data.action}`,
-        `Identifiant compte : ${userRes.data.user.id}`,
-        `Mode purge automatique : ${mode ?? "simulation"}`,
-        typeof data?.scheduled_for === "string" ? `Échéance prévue : ${data.scheduled_for}` : "",
-        "",
-        "Ouvrez la console Rétention & Purge pour suivre l’échéance et la procédure manuelle si nécessaire.",
-      ].filter(Boolean).join("\n"),
-      ctaPath: "/admin/retention",
-      ctaLabel: "Ouvrir Rétention & Purge",
-    }).catch(() => {});
+    const alert = await deliverDeletionAdminAlert({
+      action: parsed.data.action,
+      userId: userRes.data.user.id,
+      revision: typeof data?.revision === "number" ? data.revision : parsed.data.revision + 1,
+      mode: mode ?? "simulation",
+      scheduledFor: typeof data?.scheduled_for === "string" ? data.scheduled_for : null,
+      send: notifyAdminEmail,
+    });
+    notification = { delivered: alert.delivered };
   }
-  return Response.json(error ? { error: error.code === "40001" ? "changed" : error.code === "42501" ? "protected" : "unavailable" } : { ...data, mode }, { status: error ? error.code === "40001" ? 409 : error.code === "42501" ? 403 : 503 : 200, headers });
+  return Response.json(error ? { error: error.code === "40001" ? "changed" : error.code === "42501" ? "protected" : "unavailable" } : { ...data, mode, notification }, { status: error ? error.code === "40001" ? 409 : error.code === "42501" ? 403 : 503 : 200, headers });
 }

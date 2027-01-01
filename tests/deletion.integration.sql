@@ -1,9 +1,15 @@
 \set ON_ERROR_STOP on
 begin;
-insert into auth.users(id,email,created_at,raw_app_meta_data) values
- ('11111111-1111-4111-8111-111111111111','admin@example.test',now(),'{"role":"admin"}'),
- ('22222222-2222-4222-8222-222222222222','user@example.test',now(),'{}'),
- ('33333333-3333-4333-8333-333333333333','inactive@example.test',now()-interval '13 months','{}');
+insert into auth.users(id,email,email_confirmed_at,created_at,raw_app_meta_data) values
+ ('11111111-1111-4111-8111-111111111111','admin@example.test',now(),now(),'{"role":"admin"}'),
+ ('22222222-2222-4222-8222-222222222222','user@example.test',now(),now(),'{}'),
+ ('33333333-3333-4333-8333-333333333333','inactive@example.test',now(),now()-interval '13 months','{}');
+insert into public.private_signup_invitations(email) values
+ ('admin@example.test'),('user@example.test'),('inactive@example.test')
+ on conflict do nothing;
+select public.enroll_account_kind('11111111-1111-4111-8111-111111111111','candidate');
+select public.enroll_account_kind('22222222-2222-4222-8222-222222222222','candidate');
+select public.enroll_account_kind('33333333-3333-4333-8333-333333333333','candidate');
 insert into public.shared_cvs(user_id,token,label,snapshot) values('22222222-2222-4222-8222-222222222222',repeat('a',64),'Test','{"test":true}');
 insert into public.calendar_invitations(user_id,token,label) values('22222222-2222-4222-8222-222222222222',repeat('b',64),'Test');
 insert into public.voice_usage(user_id,seconds) values('22222222-2222-4222-8222-222222222222',60);

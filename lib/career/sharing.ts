@@ -38,7 +38,7 @@ export type ShareOptions = Record<(typeof SHARE_FIELDS)[number], boolean>;
 export const DEFAULT_SHARE_OPTIONS: ShareOptions = { drivingLicense: false, email: true, phone: false, location: true, website: true, linkedin: true, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: false };
 
 export const SHARE_PRESETS: Record<"minimal" | "recruiter" | "complete", ShareOptions> = {
-  minimal: { drivingLicense: false, email: false, phone: false, location: true, website: false, linkedin: false, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: false },
+  minimal: { drivingLicense: false, email: false, phone: false, location: false, website: false, linkedin: false, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: false },
   recruiter: { ...DEFAULT_SHARE_OPTIONS },
   complete: { drivingLicense: true, email: true, phone: true, location: true, website: true, linkedin: true, summary: true, experiences: true, education: true, skills: true, credentials: true, hobbies: true },
 };

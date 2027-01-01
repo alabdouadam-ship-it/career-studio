@@ -1,6 +1,13 @@
 -- Disposable local database only. Apply all migrations first. Everything rolls back.
 begin;
-insert into auth.users(id) values ('11111111-1111-4111-8111-111111111111'),('22222222-2222-4222-8222-222222222222');
+insert into auth.users(id,email,email_confirmed_at) values
+ ('11111111-1111-4111-8111-111111111111','vh-one@example.test',now()),
+ ('22222222-2222-4222-8222-222222222222','vh-two@example.test',now());
+insert into public.private_signup_invitations(email) values
+ ('vh-one@example.test'),('vh-two@example.test')
+ on conflict do nothing;
+select public.enroll_account_kind('11111111-1111-4111-8111-111111111111','candidate');
+select public.enroll_account_kind('22222222-2222-4222-8222-222222222222','candidate');
 set local role authenticated;
 select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
 insert into public.career_profiles(user_id,name) values(auth.uid(),'Original name');

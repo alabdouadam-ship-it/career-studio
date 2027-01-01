@@ -7,6 +7,7 @@ import type { PointAction } from "@/lib/points/catalog";
 import {accountKind} from "@/lib/account-kind";
 import { recordProductEvent } from "@/lib/telemetry";
 import { redactForLog } from "@/lib/safe-log";
+import { scrubPiiFromAiContext } from "@/lib/career/facts";
 
 export const runtime = "nodejs";
 
@@ -51,14 +52,18 @@ export async function POST(request: Request) {
     if (!parsed.success) return json({ error: { code: "invalid_request", message: "Check the task and supplied information." } }, 400);
     const kind=await accountKind(supabase);
     if(parsed.data.task!=="interview_report"&&parsed.data.task!=="contextualize_transcript"&&parsed.data.task.startsWith("recruiter_")!==(kind==="recruiter"))return json({error:{code:"forbidden",message:"This action is not available for this account type."}},403);
-    const run = () => generateAI(parsed.data, {
+    const minimizedRequest = {
+      ...parsed.data,
+      context: scrubPiiFromAiContext(parsed.data.context, parsed.data.task),
+    };
+    const run = () => generateAI(minimizedRequest, {
       userId: data.user.id,
       signal: request.signal,
       client: supabase,
       accountKind: kind,
       accessVerified: true,
     });
-    const inputHash = hashInput(JSON.stringify(parsed.data));
+    const inputHash = hashInput(JSON.stringify(minimizedRequest));
     let action = parsed.data.task as PointAction;
     activeAction = action;
     const parent = request.headers.get("x-points-regenerate");

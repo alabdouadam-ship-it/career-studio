@@ -1,5 +1,6 @@
 import "server-only";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { redactForLog } from "../safe-log";
 import { careerDataFromRows, cvImportSummaryFromRow } from "./rows";
 import type { CareerData, CvImportSummary } from "./types";
 import {
@@ -95,9 +96,10 @@ export async function loadApplicationRowResult(
     return supabase.from("applications").select(withUpdatedAt).eq("id", id).maybeSingle();
   };
   let result = await select(APPLICATION_COLUMNS);
-  if (result.error?.code === "42703") result = await select(withoutColumn(APPLICATION_COLUMNS, "cv_layout"));
+  if (result.error?.code === "42703") result = await select(withoutColumn(APPLICATION_COLUMNS, "letter_confirmations"));
+  if (result.error?.code === "42703") result = await select(withoutColumn(withoutColumn(APPLICATION_COLUMNS, "letter_confirmations"), "cv_layout"));
   // Only the newest column missing: keep the name and QR setting.
-  if (result.error?.code === "42703") result = await select(withoutColumn(withoutColumn(APPLICATION_COLUMNS, "cv_layout"), "document_language"));
+  if (result.error?.code === "42703") result = await select(withoutColumn(withoutColumn(withoutColumn(APPLICATION_COLUMNS, "letter_confirmations"), "cv_layout"), "document_language"));
   if (result.error?.code === "42703") result = await select(legacyApplicationColumns(APPLICATION_COLUMNS));
   if (result.error) {
     const code = result.error.code;
@@ -126,7 +128,18 @@ export async function loadApplicationRow(supabase: SupabaseClient, id: string): 
  * keeps working (documents then follow the stored default, French).
  */
 export async function upsertApplicationRow(supabase: SupabaseClient, row: Record<string, unknown>) {
-  const saved = await supabase.from("applications").upsert(row, { onConflict: "id" }).select("updated_at").maybeSingle();
+  let saved = await supabase.from("applications").upsert(row, { onConflict: "id" }).select("updated_at").maybeSingle();
+  if (isMissingColumn(saved.error) && "letter_confirmations" in row) {
+    console.error("applications.letter_confirmations is missing; apply the latest Supabase migrations.");
+    const withoutConf = { ...row };
+    delete withoutConf.letter_confirmations;
+    saved = await supabase.from("applications").upsert(withoutConf, { onConflict: "id" }).select("updated_at").maybeSingle();
+    if (!isMissingColumn(saved.error) || !("document_language" in withoutConf)) return saved;
+    console.error("applications.document_language is missing; apply the latest Supabase migrations.");
+    const legacy = { ...withoutConf };
+    delete legacy.document_language;
+    return supabase.from("applications").upsert(legacy, { onConflict: "id" }).select("updated_at").maybeSingle();
+  }
   if (!isMissingColumn(saved.error) || !("document_language" in row)) return saved;
   console.error("applications.document_language is missing; apply the latest Supabase migrations.");
   const legacy = { ...row };
@@ -154,7 +167,18 @@ export async function updateApplicationRowChecked(
       .eq("updated_at", expectedUpdatedAt)
       .select("updated_at")
       .maybeSingle();
-  const saved = await run(payload);
+  let saved = await run(payload);
+  if (isMissingColumn(saved.error) && "letter_confirmations" in payload) {
+    console.error("applications.letter_confirmations is missing; apply the latest Supabase migrations.");
+    const withoutConf = { ...payload };
+    delete withoutConf.letter_confirmations;
+    saved = await run(withoutConf);
+    if (!isMissingColumn(saved.error) || !("document_language" in withoutConf)) return saved;
+    console.error("applications.document_language is missing; apply the latest Supabase migrations.");
+    const legacy = { ...withoutConf };
+    delete legacy.document_language;
+    return run(legacy);
+  }
   if (!isMissingColumn(saved.error) || !("document_language" in payload)) return saved;
   console.error("applications.document_language is missing; apply the latest Supabase migrations.");
   const legacy = { ...payload };
@@ -177,8 +201,9 @@ const SESSION_CODES = new Set(["PGRST301", "PGRST303"]);
 /** A load error, as a session problem when the token was refused. The reason is logged, never the token. */
 function loadFailure(what: string, error: { code?: string; message?: string }) {
   if (SESSION_CODES.has(error.code ?? "")) {
-    console.error(`${what}: session token refused (${error.code}: ${error.message ?? "no details"}).`);
-    return new SessionRejectedError(`${error.code}: ${error.message ?? ""}`);
+    const safeMsg = redactForLog(error.message ?? "no details", 140);
+    console.error(`${what}: session token refused (${error.code}: ${safeMsg}).`);
+    return new SessionRejectedError(`${error.code}: ${safeMsg}`);
   }
   return new Error(`${what} could not be loaded (${error.code ?? "unknown"}).`);
 }
