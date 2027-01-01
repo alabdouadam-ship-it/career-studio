@@ -14,10 +14,10 @@ export async function loadRouting():Promise<RoutingConfig>{
   if(!parsed.success)throw new AIError("routing_unavailable","AI routing is temporarily unavailable. Please try again.",503);
   return parsed.data;
 }
-const keyNames={gemini:"GEMINI_API_KEY",openai:"OPENAI_API_KEY",anthropic:"ANTHROPIC_API_KEY",openrouter:"OPENROUTER_API_KEY",compatible:"AI_COMPATIBLE_API_KEY"};
+const keyNames={gemini:"GEMINI_API_KEY",openai:"OPENAI_API_KEY",anthropic:"ANTHROPIC_API_KEY",openrouter:"OPENROUTER_API_KEY",mistral:"MISTRAL_API_KEY",compatible:"AI_COMPATIBLE_API_KEY"};
 function targetEnv(config:RoutingConfig,keyId:string,target:Target){
   const key=config.keys.find(k=>k.id===keyId)!;
-  return {...process.env,AI_PROVIDER:target.provider,AI_MODEL:target.model,AI_TIMEOUT_MS:String(target.timeoutMs),AI_FALLBACK_MODEL:"",[keyNames[target.provider]]:process.env[key.secretEnv],AI_COMPATIBLE_BASE_URL:target.baseUrl};
+  return {...process.env,AI_PROVIDER:target.provider,AI_MODEL:target.model,AI_TIMEOUT_MS:String(target.timeoutMs),AI_FALLBACK_MODEL:"",[keyNames[target.provider]]:process.env[key.secretEnv],AI_COMPATIBLE_BASE_URL:target.baseUrl,MISTRAL_BASE_URL:target.provider==="mistral"?target.baseUrl:process.env.MISTRAL_BASE_URL};
 }
 function databaseRouting(){
   const db=pointsDb();

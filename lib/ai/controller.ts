@@ -1,6 +1,6 @@
 import "server-only";
 import {allowanceMessage} from "./allowance-message";
-import { resolveConfig, runAI, buildPrompt, AIError, type AIRequest } from "./engine";
+import { resolveConfig, resolveFallbackConfig, shouldFallbackToAlternateProvider, runAI, buildPrompt, AIError, type AIRequest, type AIConfig } from "./engine";
 import { applyActiveGeminiKey, getRuntimeAiEnv, handleGeminiKeyFailover } from "./key-failover";
 import { budgetContext } from "./budget-context";
 import { reserveProviderEstimate } from "./budget-server";
@@ -9,6 +9,8 @@ import { createClient } from "@/lib/supabase/server";
 import { accountAccess, aiServiceAvailable } from "@/lib/account-access";
 import { routedText, routingEnabled } from "./routing-server";
 import { recordAiTelemetry } from "../telemetry";
+import { getRuntimeSecret } from "@/lib/runtime-secrets";
+import { safeLogError } from "@/lib/safe-log";
 
 export type GenerateAIContext = {
   userId: string;
@@ -66,20 +68,43 @@ async function generateWithBudget(request: AIRequest, context: GenerateAIContext
       throw err;
     }
   }
-  const runtimeEnv=await getRuntimeAiEnv();
-  const config=await applyActiveGeminiKey(resolveConfig(runtimeEnv,request.task));
-  const prompt=buildPrompt(request);
-  let usageInfo: { provider: string; model: string; usage?: { inputTokens: number; outputTokens: number } } | undefined;
-  try {
-    const result = await runAI(request,config,fetch,undefined,{
-      signal:context.signal,
-      beforeAttempt:async(model)=>{
-        await beforeAttempt(config.maxTokens);
-        await reserveProviderEstimate({provider:config.provider==="compatible"?new URL(config.baseUrl!).origin:config.provider,model,kind:"text",inputTokens:Buffer.byteLength(prompt.system+prompt.user,"utf8"),outputTokens:config.maxTokens});
+  const runtimeEnv = { ...(await getRuntimeAiEnv()) };
+  if (runtimeEnv.AI_PROVIDER?.trim() === "mistral" || runtimeEnv.AI_FALLBACK_PROVIDER?.trim() === "mistral") {
+    const mistralKey = await getRuntimeSecret("MISTRAL_API_KEY");
+    if (mistralKey) runtimeEnv.MISTRAL_API_KEY = mistralKey;
+  }
+  if (runtimeEnv.AI_PROVIDER?.trim() === "gemini" || runtimeEnv.AI_FALLBACK_PROVIDER?.trim() === "gemini") {
+    const [geminiKey, geminiFallbackKey] = await Promise.all([
+      getRuntimeSecret("GEMINI_API_KEY"),
+      getRuntimeSecret("GEMINI_API_KEY_FALLBACK"),
+    ]);
+    if (geminiKey) runtimeEnv.GEMINI_API_KEY = geminiKey;
+    if (geminiFallbackKey) runtimeEnv.GEMINI_API_KEY_FALLBACK = geminiFallbackKey;
+  }
+  const config = await applyActiveGeminiKey(resolveConfig(runtimeEnv, request.task));
+  const prompt = buildPrompt(request);
+  const executeWithConfig = async (activeConfig: AIConfig) => {
+    let usageInfo: { provider: string; model: string; usage?: { inputTokens: number; outputTokens: number } } | undefined;
+    const result = await runAI(request, activeConfig, fetch, undefined, {
+      signal: context.signal,
+      beforeAttempt: async (model) => {
+        await beforeAttempt(activeConfig.maxTokens);
+        await reserveProviderEstimate({
+          provider: activeConfig.provider === "compatible" ? new URL(activeConfig.baseUrl!).origin : activeConfig.provider,
+          model,
+          kind: "text",
+          inputTokens: Buffer.byteLength(prompt.system + prompt.user, "utf8"),
+          outputTokens: activeConfig.maxTokens,
+        });
       },
-      onUsage:(info)=>{ usageInfo = info; },
-      onKeyFailover:(info)=>handleGeminiKeyFailover({service:"text",...info}),
+      onUsage: (info) => { usageInfo = info; },
+      onKeyFailover: (info) => handleGeminiKeyFailover({ service: "text", ...info }),
     });
+    return { result, usageInfo };
+  };
+
+  try {
+    const { result, usageInfo } = await executeWithConfig(config);
     void recordAiTelemetry({
       userId: context.userId,
       task: request.task,
@@ -92,6 +117,46 @@ async function generateWithBudget(request: AIRequest, context: GenerateAIContext
     });
     return result;
   } catch (err) {
+    if (!context.signal?.aborted && err instanceof AIError && shouldFallbackToAlternateProvider(err.code)) {
+      const rawFallback = resolveFallbackConfig(runtimeEnv, request.task);
+      if (rawFallback) {
+        const fallbackConfig = await applyActiveGeminiKey(rawFallback);
+        safeLogError("AI_PROVIDER_FALLBACK", {
+          task: request.task,
+          fromProvider: config.provider,
+          fromModel: config.model,
+          toProvider: fallbackConfig.provider,
+          toModel: fallbackConfig.model,
+          code: err.code,
+          detail: err.detail,
+        });
+        try {
+          const { result, usageInfo } = await executeWithConfig(fallbackConfig);
+          void recordAiTelemetry({
+            userId: context.userId,
+            task: request.task,
+            provider: usageInfo?.provider ?? fallbackConfig.provider,
+            model: usageInfo?.model ?? fallbackConfig.model,
+            inputTokens: usageInfo?.usage?.inputTokens ?? 0,
+            outputTokens: usageInfo?.usage?.outputTokens ?? 0,
+            latencyMs: Date.now() - startedAt,
+            status: "ok",
+          });
+          return result;
+        } catch (fallbackErr) {
+          void recordAiTelemetry({
+            userId: context.userId,
+            task: request.task,
+            provider: fallbackConfig.provider,
+            model: fallbackConfig.model,
+            latencyMs: Date.now() - startedAt,
+            status: "error",
+            errorCode: fallbackErr instanceof AIError ? fallbackErr.code : "unknown",
+          });
+          throw fallbackErr;
+        }
+      }
+    }
     void recordAiTelemetry({
       userId: context.userId,
       task: request.task,

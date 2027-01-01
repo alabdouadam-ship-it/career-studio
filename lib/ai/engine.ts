@@ -13,7 +13,8 @@ export const requestSchema = z.object({
   instructions: z.string().trim().max(3000).optional(),
 }).strict();
 export type AIRequest = z.infer<typeof requestSchema>;
-export type Provider = "openai" | "anthropic" | "openrouter" | "gemini" | "compatible";
+export type Provider = "openai" | "anthropic" | "openrouter" | "gemini" | "mistral" | "compatible";
+export const MISTRAL_DEFAULT_BASE_URL = "https://api.eu.mistral.ai/v1";
 export type AIConfig = {
   provider: Provider;
   model: string;
@@ -37,6 +38,12 @@ export const TASK_OUTPUT_TOKENS: Record<AIRequest["task"],number> = {
 };
 
 export const FAST_TASKS = new Set<AIRequest["task"]>(["name_application", "contextualize_transcript"]);
+export const MISTRAL_FAST_TASKS = new Set<AIRequest["task"]>([
+  "extract_profile",
+  "structure_experience",
+  "name_application",
+  "contextualize_transcript",
+]);
 
 export const TASK_TEMPERATURE: Record<AIRequest["task"], number> = {
   extract_profile: 0.15,
@@ -73,18 +80,19 @@ export class AIError extends Error {
 // This is the routing seam for future task/user policy. No client-supplied
 // provider, model, endpoint, or credentials may override this configuration.
 export function resolveConfig(env: Record<string, string | undefined>, task?: AIRequest["task"]): AIConfig {
-  const provider = z.enum(["openai", "anthropic", "openrouter", "gemini", "compatible"]).safeParse(env.AI_PROVIDER);
+  const provider = z.enum(["openai", "anthropic", "openrouter", "gemini", "mistral", "compatible"]).safeParse(env.AI_PROVIDER);
   const mainModel = env.AI_MODEL?.trim();
   if (!provider.success || !mainModel) throw new AIError("not_configured", "AI is not configured yet.", 503);
   const fastModel = env.AI_FAST_MODEL?.trim();
-  const useFast = Boolean(task && FAST_TASKS.has(task) && fastModel && fastModel !== mainModel);
+  const fastTaskSet = provider.data === "mistral" ? MISTRAL_FAST_TASKS : FAST_TASKS;
+  const useFast = Boolean(task && fastTaskSet.has(task) && fastModel && fastModel !== mainModel);
   const model = useFast ? fastModel! : mainModel;
   const fallbackModels = useFast
     ? [mainModel, ...modelList(env.AI_FALLBACK_MODEL)].filter((name, idx, arr) => name !== fastModel && arr.indexOf(name) === idx)
     : modelList(env.AI_FALLBACK_MODEL).filter((name) => name !== mainModel);
   const keys: Record<Provider, string> = {
     openai: "OPENAI_API_KEY", anthropic: "ANTHROPIC_API_KEY",
-    openrouter: "OPENROUTER_API_KEY", gemini: "GEMINI_API_KEY", compatible: "AI_COMPATIBLE_API_KEY",
+    openrouter: "OPENROUTER_API_KEY", gemini: "GEMINI_API_KEY", mistral: "MISTRAL_API_KEY", compatible: "AI_COMPATIBLE_API_KEY",
   };
   const apiKey = env[keys[provider.data]]?.trim();
   if (!apiKey) throw new AIError("not_configured", "AI is not configured yet.", 503);
@@ -95,9 +103,10 @@ export function resolveConfig(env: Record<string, string | undefined>, task?: AI
     throw new AIError("invalid_configuration", "AI configuration needs attention.", 503);
   }
   let baseUrl: string | undefined;
-  if (provider.data === "compatible") {
+  if (provider.data === "compatible" || provider.data === "mistral") {
+    const rawUrl = provider.data === "mistral" ? (env.MISTRAL_BASE_URL?.trim() || MISTRAL_DEFAULT_BASE_URL) : (env.AI_COMPATIBLE_BASE_URL || "");
     try {
-      const url = new URL(env.AI_COMPATIBLE_BASE_URL || "");
+      const url = new URL(rawUrl);
       if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) throw new Error();
       baseUrl = url.toString().replace(/\/$/, "");
     } catch { throw new AIError("invalid_configuration", "AI configuration needs attention.", 503); }
@@ -112,6 +121,41 @@ export function resolveConfig(env: Record<string, string | undefined>, task?: AI
     fallbackApiKey,
     keySlot: provider.data === "gemini" ? "primary" : undefined,
   };
+}
+
+export function resolveFallbackConfig(env: Record<string, string | undefined>, task?: AIRequest["task"]): AIConfig | null {
+  const fallbackProvider = env.AI_FALLBACK_PROVIDER?.trim();
+  if (!fallbackProvider || fallbackProvider === env.AI_PROVIDER?.trim()) return null;
+  const fallbackModel = env.AI_FALLBACK_PROVIDER_MODEL?.trim() || env.AI_FALLBACK_MODEL?.trim();
+  if (!fallbackModel) return null;
+  const fallbackEnv: Record<string, string | undefined> = {
+    ...env,
+    AI_PROVIDER: fallbackProvider,
+    AI_MODEL: fallbackModel,
+    AI_FAST_MODEL: env.AI_FALLBACK_PROVIDER_FAST_MODEL?.trim() || "",
+    AI_FALLBACK_MODEL: env.AI_FALLBACK_PROVIDER_FALLBACK_MODEL?.trim() || "",
+  };
+  try {
+    return resolveConfig(fallbackEnv, task);
+  } catch {
+    return null;
+  }
+}
+
+const PROVIDER_FALLBACK_CODES = new Set([
+  "busy",
+  "provider_unavailable",
+  "provider_unreachable",
+  "provider_access",
+  "provider_error",
+  "model_unavailable",
+  "timeout",
+  "invalid_response",
+  "incomplete_response",
+]);
+
+export function shouldFallbackToAlternateProvider(code: string): boolean {
+  return PROVIDER_FALLBACK_CODES.has(code);
 }
 
 const tasks: Record<AIRequest["task"], string> = {
@@ -254,13 +298,24 @@ export function buildPrompt(request: AIRequest): { system: string; user: string 
 export type AITokenUsage = { inputTokens: number; outputTokens: number };
 
 const blockSchema = z.object({ type: z.string(), text: z.string().optional(), thought: z.boolean().optional() });
+const choiceContentPartSchema = z.object({ type: z.string(), text: z.string().optional(), thinking: z.unknown().optional() });
 const responseSchema = z.object({
   error: z.unknown().optional(), status: z.string().optional(), stop_reason: z.string().nullable().optional(),
   output: z.array(z.object({ type: z.string(), content: z.array(blockSchema).optional() })).optional(),
   content: z.array(blockSchema).optional(),
-  choices: z.array(z.object({ finish_reason: z.string().nullable().optional(), message: z.object({ content: z.string().nullable().optional(), refusal: z.string().nullable().optional() }) })).optional(),
+  choices: z.array(z.object({
+    finish_reason: z.string().nullable().optional(),
+    message: z.object({
+      content: z.union([z.string(), z.array(choiceContentPartSchema)]).nullable().optional(),
+      refusal: z.string().nullable().optional(),
+    }),
+  })).optional(),
   candidates: z.array(z.object({ finishReason: z.string().optional(), content: z.object({ parts: z.array(z.object({ text: z.string().optional(), thought: z.boolean().optional() })) }).optional() })).optional(),
-  usageMetadata: z.object({ promptTokenCount: z.number().optional(), candidatesTokenCount: z.number().optional() }).optional(),
+  usageMetadata: z.object({
+    promptTokenCount: z.number().optional(),
+    candidatesTokenCount: z.number().optional(),
+    thoughtsTokenCount: z.number().optional(),
+  }).optional(),
   usage: z.object({
     input_tokens: z.number().optional(),
     output_tokens: z.number().optional(),
@@ -269,13 +324,29 @@ const responseSchema = z.object({
   }).optional(),
 });
 
+export function extractChoiceMessageText(
+  content: string | Array<{ type: string; text?: string }> | null | undefined,
+): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .filter((part) => part.type === "text" && typeof part.text === "string")
+      .map((part) => part.text ?? "")
+      .join("\n");
+  }
+  return "";
+}
+
 export function extractTokenUsage(data: {
-  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
   usage?: { input_tokens?: number; output_tokens?: number; prompt_tokens?: number; completion_tokens?: number };
 }): AITokenUsage | undefined {
   if (data.usageMetadata) {
     const inputTokens = Math.max(0, Math.round(data.usageMetadata.promptTokenCount ?? 0));
-    const outputTokens = Math.max(0, Math.round(data.usageMetadata.candidatesTokenCount ?? 0));
+    const outputTokens = Math.max(
+      0,
+      Math.round((data.usageMetadata.candidatesTokenCount ?? 0) + (data.usageMetadata.thoughtsTokenCount ?? 0)),
+    );
     if (inputTokens > 0 || outputTokens > 0) return { inputTokens, outputTokens };
   }
   if (data.usage) {
@@ -410,6 +481,26 @@ export async function runOnce(
       generationConfig.responseMimeType = "application/json";
     }
     body = { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: "user", parts: [{ text: user }] }], generationConfig };
+  } else if (config.provider === "mistral" || (config.provider === "compatible" && /^mistral-/i.test(config.model))) {
+    const base = config.baseUrl || MISTRAL_DEFAULT_BASE_URL;
+    url = `${base}/chat/completions`;
+    headers.Authorization = `Bearer ${config.apiKey}`;
+    const isMistral5 = /^mistral-5/i.test(config.model);
+    const mistralBody: Record<string, unknown> = {
+      model: config.model,
+      messages: [{ role: "system", content: system }, { role: "user", content: user }],
+      max_tokens: isMistral5 ? Math.max(config.maxTokens, 2048) : config.maxTokens,
+      stream: false,
+    };
+    if (isMistral5) {
+      mistralBody.reasoning_effort = "low";
+    } else {
+      mistralBody.temperature = TASK_TEMPERATURE[request.task];
+    }
+    if (structured[request.task]) {
+      mistralBody.response_format = { type: "json_object" };
+    }
+    body = mistralBody;
   } else {
     url = `${config.provider === "openrouter" ? "https://openrouter.ai/api/v1" : config.baseUrl}/chat/completions`;
     headers.Authorization = `Bearer ${config.apiKey}`;
@@ -441,8 +532,8 @@ export async function runOnce(
       text = (data.content || []).filter(item => item.type === "text").map(item => item.text || "").join("\n");
     } else if (config.provider === "gemini" && data.candidates?.[0]?.finishReason === "STOP") {
       text = (data.candidates[0].content?.parts || []).filter(item => !item.thought).map(item => item.text || "").join("\n");
-    } else if ((config.provider === "openrouter" || config.provider === "compatible") && data.choices?.[0]?.finish_reason === "stop" && !data.choices[0].message.refusal) {
-      text = data.choices[0].message.content || "";
+    } else if ((config.provider === "openrouter" || config.provider === "compatible" || config.provider === "mistral") && data.choices?.[0]?.finish_reason === "stop" && !data.choices[0].message.refusal) {
+      text = extractChoiceMessageText(data.choices[0].message.content);
     }
     if (!text.trim() || text.length > 100000) throw new AIError("incomplete_response", "AI did not return a complete draft. Please try again.");
     const usage = extractTokenUsage(data);

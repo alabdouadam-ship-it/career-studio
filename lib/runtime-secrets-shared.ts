@@ -1,6 +1,7 @@
 export type RuntimeSecretKey =
   | "GEMINI_API_KEY"
   | "GEMINI_API_KEY_FALLBACK"
+  | "MISTRAL_API_KEY"
   | "RESEND_API_KEY"
   | "STRIPE_SECRET_KEY"
   | "STRIPE_WEBHOOK_SECRET";
@@ -16,6 +17,7 @@ export type SecretMeta = {
 export const DEFAULT_SECRET_NAMES: Record<RuntimeSecretKey, string> = {
   GEMINI_API_KEY: "career-studio-gemini-api-key",
   GEMINI_API_KEY_FALLBACK: "career-studio-gemini-api-key-fallback",
+  MISTRAL_API_KEY: "career-studio-mistral-api-key",
   RESEND_API_KEY: "career-studio-resend-api-key",
   STRIPE_SECRET_KEY: "career-studio-stripe-secret-key",
   STRIPE_WEBHOOK_SECRET: "career-studio-stripe-webhook-secret",

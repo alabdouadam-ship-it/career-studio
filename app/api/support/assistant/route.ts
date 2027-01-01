@@ -2,6 +2,8 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkOrigin, wallet } from "@/lib/points/server";
 import { applyActiveGeminiKey } from "@/lib/ai/key-failover";
+import { getRuntimeSecret } from "@/lib/runtime-secrets";
+import { runSupportAssistantAI } from "@/lib/ai/support-chat";
 import { buildSupportKnowledgePrompt, formatDirectPricingReply, isPurePricingQuestion, matchSupportFaq, type SupportLivePricing } from "@/lib/support-faq";
 
 export const runtime = "nodejs";
@@ -41,52 +43,6 @@ function isRateLimited(userId: string): boolean {
     }
   }
   return false;
-}
-
-async function callGeminiSupport(
-  apiKey: string,
-  model: string,
-  systemPrompt: string,
-  history: Array<{ role: "user" | "assistant"; text: string }>,
-  message: string,
-): Promise<{ ok: true; text: string } | { ok: false; status: number }> {
-  const contents = [
-    ...history.map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
-      parts: [{ text: m.text }],
-    })),
-    { role: "user", parts: [{ text: message }] },
-  ];
-
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: {
-          temperature: 0.2,
-          maxOutputTokens: 360,
-        },
-      }),
-      signal: AbortSignal.timeout(12_000),
-      cache: "no-store",
-    },
-  );
-
-  if (!res.ok) return { ok: false, status: res.status };
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = (data.candidates?.[0]?.content?.parts ?? [])
-    .map((p) => p.text ?? "")
-    .join("")
-    .trim();
-
-  if (!text) return { ok: false, status: 502 };
-  return { ok: true, text };
 }
 
 function buildKbFallback(
@@ -177,20 +133,39 @@ export async function POST(request: Request) {
       }
     }
 
-    const keyConfig = await applyActiveGeminiKey<{
-      provider: string;
-      apiKey: string;
-      fallbackApiKey?: string;
-    }>({ provider: "gemini", apiKey: "" });
-    const model = process.env.AI_FAST_MODEL?.trim() || "gemini-3.1-flash-lite";
+    const primaryProvider = process.env.AI_PROVIDER?.trim() || "gemini";
+    const [mistralApiKey, keyConfig] = await Promise.all([
+      primaryProvider === "mistral" ? getRuntimeSecret("MISTRAL_API_KEY") : Promise.resolve(""),
+      applyActiveGeminiKey<{
+        provider: string;
+        apiKey: string;
+        fallbackApiKey?: string;
+      }>({ provider: "gemini", apiKey: "" }),
+    ]);
+    const mistralModel =
+      primaryProvider === "mistral"
+        ? process.env.AI_FAST_MODEL?.trim() || "mistral-5-nano"
+        : "mistral-5-nano";
+    const geminiModel =
+      primaryProvider === "mistral"
+        ? process.env.AI_FALLBACK_PROVIDER_FAST_MODEL?.trim() || "gemini-3.1-flash-lite"
+        : process.env.AI_FAST_MODEL?.trim() || "gemini-3.1-flash-lite";
 
-    if (keyConfig.apiKey) {
+    if (mistralApiKey || keyConfig.apiKey) {
       const systemPrompt = buildSupportKnowledgePrompt(locale, match.related, livePricing);
       try {
-        let aiRes = await callGeminiSupport(keyConfig.apiKey, model, systemPrompt, history, message);
-        if (!aiRes.ok && keyConfig.fallbackApiKey && [401, 403, 429, 503].includes(aiRes.status)) {
-          aiRes = await callGeminiSupport(keyConfig.fallbackApiKey, model, systemPrompt, history, message);
-        }
+        const aiRes = await runSupportAssistantAI({
+          primaryProvider,
+          mistralApiKey,
+          mistralBaseUrl: process.env.MISTRAL_BASE_URL,
+          mistralModel,
+          geminiApiKey: keyConfig.apiKey,
+          geminiFallbackApiKey: keyConfig.fallbackApiKey,
+          geminiModel,
+          systemPrompt,
+          history,
+          message,
+        });
         if (aiRes.ok) {
           return Response.json(
             {

@@ -94,14 +94,32 @@ export function isValidModelSpec(raw: string, allowCommaList = false): boolean {
   return parts.every((part) => SINGLE_MODEL_RE.test(part) && !part.includes(".."));
 }
 
+function isCompatibleTextModelOverride(provider: string | undefined, modelListValue: string): boolean {
+  const trimmed = modelListValue.trim();
+  if (!trimmed) return false;
+  if (provider?.trim() === "mistral") {
+    // Ignore stale Gemini overrides persisted in ai_gemini_key_policy when Mistral is primary.
+    const parts = trimmed.split(",").map((p) => p.trim()).filter(Boolean);
+    if (parts.some((p) => /^gemini-/i.test(p))) return false;
+  }
+  return true;
+}
+
 export function mergeModelEnv(
   env: Record<string, string | undefined>,
   overrides: AiModelOverrides,
 ): Record<string, string | undefined> {
   const next: Record<string, string | undefined> = { ...env };
-  if (overrides.aiModel.trim()) next.AI_MODEL = overrides.aiModel.trim();
-  if (overrides.aiFallbackModel.trim()) next.AI_FALLBACK_MODEL = overrides.aiFallbackModel.trim();
-  if (overrides.aiFastModel.trim()) next.AI_FAST_MODEL = overrides.aiFastModel.trim();
+  const textProvider = env.AI_PROVIDER;
+  if (isCompatibleTextModelOverride(textProvider, overrides.aiModel)) {
+    next.AI_MODEL = overrides.aiModel.trim();
+  }
+  if (isCompatibleTextModelOverride(textProvider, overrides.aiFallbackModel)) {
+    next.AI_FALLBACK_MODEL = overrides.aiFallbackModel.trim();
+  }
+  if (isCompatibleTextModelOverride(textProvider, overrides.aiFastModel)) {
+    next.AI_FAST_MODEL = overrides.aiFastModel.trim();
+  }
   if (overrides.transcriptionModel.trim()) next.TRANSCRIPTION_MODEL = overrides.transcriptionModel.trim();
   if (overrides.transcriptionFallbackModel.trim()) {
     next.TRANSCRIPTION_FALLBACK_MODEL = overrides.transcriptionFallbackModel.trim();

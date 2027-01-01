@@ -1,7 +1,7 @@
 param(
  [string]$PublicUrl = 'https://qkdefxsbthsqqoqkwoln.supabase.co',
  [string]$PublicKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFrZGVmeHNidGhzcXFvcWt3b2xuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA1MDQ3NTQsImV4cCI6MjEwNjA4MDc1NH0.DZnv9ZcKqDsIoPBYQEPaiIH42fe0tIponBxryVQ12Yc',
- [string]$Secrets = 'SUPABASE_SERVICE_ROLE_KEY=career-supabase-service-role:1,GEMINI_API_KEY=career-studio-gemini-api-key:1',
+ [string]$Secrets = 'SUPABASE_SERVICE_ROLE_KEY=career-supabase-service-role:1,GEMINI_API_KEY=career-studio-gemini-api-key:1,MISTRAL_API_KEY=career-studio-mistral-api-key:1',
  [switch]$ValidateOnly
 )
 $ErrorActionPreference = 'Stop'

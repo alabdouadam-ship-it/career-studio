@@ -1,6 +1,6 @@
 import { z } from "zod";
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,60}$/);
-const provider = z.enum(["gemini","openai","anthropic","openrouter","compatible"]);
+const provider = z.enum(["gemini","openai","anthropic","openrouter","mistral","compatible"]);
 export const textTasks = ["interview_report","recruiter_draft_job","recruiter_match_cv","prepare_interview","generate_letter","rewrite_cv","analyze_job","extract_profile","name_application","structure_experience","contextualize_transcript","review_experience"] as const;
 const tasks = z.enum(["*", ...textTasks]);
 export const routingSchema = z.object({
@@ -20,6 +20,9 @@ export const routingSchema = z.object({
     if(target.provider==="compatible"){
       try{const url=new URL(target.baseUrl??"");if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||!target.label)throw new Error();}
       catch{ctx.addIssue({code:"custom",message:"Compatible providers need an HTTPS base URL and a public label"});}
+    }else if(target.provider==="mistral"&&target.baseUrl){
+      try{const url=new URL(target.baseUrl);if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash)throw new Error();}
+      catch{ctx.addIssue({code:"custom",message:"Mistral custom endpoints must be valid HTTPS URLs"});}
     }else if(target.baseUrl)ctx.addIssue({code:"custom",message:"Custom endpoints are only supported for compatible providers"});
   }
 });

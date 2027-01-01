@@ -23,6 +23,7 @@ test("decodeSecretPayload decodes base64 UTF-8 and trims surrounding whitespace"
 
 test("resolveSecretName uses defaults and validates optional env overrides", () => {
   assert.equal(resolveSecretName("GEMINI_API_KEY", {}), DEFAULT_SECRET_NAMES.GEMINI_API_KEY);
+  assert.equal(resolveSecretName("MISTRAL_API_KEY", {}), "career-studio-mistral-api-key");
   assert.equal(
     resolveSecretName("GEMINI_API_KEY_FALLBACK", { SECRET_NAME_GEMINI_API_KEY_FALLBACK: "custom-secret_2" }),
     "custom-secret_2",

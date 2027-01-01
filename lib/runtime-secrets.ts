@@ -140,6 +140,7 @@ export async function reloadRuntimeSecrets(): Promise<Record<RuntimeSecretKey, S
   const keys: RuntimeSecretKey[] = [
     "GEMINI_API_KEY",
     "GEMINI_API_KEY_FALLBACK",
+    "MISTRAL_API_KEY",
     "RESEND_API_KEY",
     "STRIPE_SECRET_KEY",
     "STRIPE_WEBHOOK_SECRET",
@@ -148,8 +149,9 @@ export async function reloadRuntimeSecrets(): Promise<Record<RuntimeSecretKey, S
   return {
     GEMINI_API_KEY: results[0].meta,
     GEMINI_API_KEY_FALLBACK: results[1].meta,
-    RESEND_API_KEY: results[2].meta,
-    STRIPE_SECRET_KEY: results[3].meta,
-    STRIPE_WEBHOOK_SECRET: results[4].meta,
+    MISTRAL_API_KEY: results[2].meta,
+    RESEND_API_KEY: results[3].meta,
+    STRIPE_SECRET_KEY: results[4].meta,
+    STRIPE_WEBHOOK_SECRET: results[5].meta,
   };
 }
