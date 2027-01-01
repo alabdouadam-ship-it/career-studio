@@ -1,6 +1,12 @@
 import "server-only";
 import {allowanceMessage} from "./allowance-message";
 import { resolveConfig, resolveFallbackConfig, shouldFallbackToAlternateProvider, runAI, buildPrompt, AIError, type AIRequest, type AIConfig } from "./engine";
+import {
+  contextTooLargeMessage,
+  maxContextCharsForTask,
+  nameApplicationLimitMessage,
+} from "./free-abuse-guards";
+import { checkAndRecordNameApplicationQuota } from "./free-abuse-guards-server";
 import { applyActiveGeminiKey, getRuntimeAiEnv, handleGeminiKeyFailover } from "./key-failover";
 import { budgetContext } from "./budget-context";
 import { reserveProviderEstimate } from "./budget-server";
@@ -31,6 +37,15 @@ async function generateWithBudget(request: AIRequest, context: GenerateAIContext
   const client = context.client ?? (await createClient());
   const kind = context.accountKind ?? (await accountKind(client));
   if(request.task!=="interview_report"&&request.task!=="contextualize_transcript"&&request.task.startsWith("recruiter_")!==(kind==="recruiter"))throw new AIError("forbidden","This action is not available for this account type.",403);
+  if (request.context.trim().length > maxContextCharsForTask(request.task)) {
+    throw new AIError("context_too_large", contextTooLargeMessage(request.task, request.language), 413);
+  }
+  if (request.task === "name_application") {
+    const allowed = await checkAndRecordNameApplicationQuota(context.userId);
+    if (!allowed) {
+      throw new AIError("user_budget", nameApplicationLimitMessage(request.language), 429);
+    }
+  }
   let firstAttempt = true;
   const beforeAttempt=async(tokens:number)=>{
     if (!(firstAttempt && context.accessVerified)) {

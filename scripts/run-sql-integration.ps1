@@ -82,7 +82,8 @@ try {
     "tests\deletion.integration.sql",
     "tests\deletion-alert-outbox.integration.sql",
     "tests\account-access.integration.sql",
-    "tests\version-history.integration.sql"
+    "tests\version-history.integration.sql",
+    "tests\voice-free-cap.integration.sql"
   )
 
   $failures = 0
@@ -101,7 +102,7 @@ try {
     Write-Error "$failures SQL integration test(s) failed."
     exit 1
   }
-  Write-Output "ALL 6 SQL integration tests PASSED cleanly from empty DB (with local pg_cron stub)."
+  Write-Output "ALL 7 SQL integration tests PASSED cleanly from empty DB (with local pg_cron stub)."
 } finally {
   Cleanup
 }

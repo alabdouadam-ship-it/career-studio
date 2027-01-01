@@ -4,6 +4,9 @@ import { checkOrigin, wallet } from "@/lib/points/server";
 import { applyActiveGeminiKey } from "@/lib/ai/key-failover";
 import { getRuntimeSecret } from "@/lib/runtime-secrets";
 import { runSupportAssistantAI } from "@/lib/ai/support-chat";
+import { supportRateLimitMessage } from "@/lib/ai/free-abuse-guards";
+import { checkSupportAssistantQuota, recordSupportAssistantAttempt } from "@/lib/ai/free-abuse-guards-server";
+import { recordAiTelemetry } from "@/lib/telemetry";
 import { buildSupportKnowledgePrompt, formatDirectPricingReply, isPurePricingQuestion, matchSupportFaq, type SupportLivePricing } from "@/lib/support-faq";
 
 export const runtime = "nodejs";
@@ -23,32 +26,10 @@ const requestSchema = z.object({
     .default([]),
 });
 
-const RATE_WINDOW_MS = 10 * 60 * 1000;
-const RATE_MAX_REQUESTS = 15;
-const rateBuckets = new Map<string, number[]>();
-
-function isRateLimited(userId: string): boolean {
-  const now = Date.now();
-  const cutoff = now - RATE_WINDOW_MS;
-  const recent = (rateBuckets.get(userId) ?? []).filter((ts) => ts > cutoff);
-  if (recent.length >= RATE_MAX_REQUESTS) {
-    rateBuckets.set(userId, recent);
-    return true;
-  }
-  recent.push(now);
-  rateBuckets.set(userId, recent);
-  if (rateBuckets.size > 2000) {
-    for (const [k, list] of rateBuckets) {
-      if (!list.some((ts) => ts > cutoff)) rateBuckets.delete(k);
-    }
-  }
-  return false;
-}
-
 function buildKbFallback(
   message: string,
   locale: "fr" | "en",
-  rateLimited = false,
+  rateLimitReason: false | "burst" | "daily" = false,
   livePricing?: SupportLivePricing,
 ): { reply: string; relatedFaqIds: string[]; suggestTicket: boolean } {
   const directPrice = formatDirectPricingReply(message, locale, livePricing);
@@ -67,14 +48,11 @@ function buildKbFallback(
       suggestTicket: false,
     };
   }
-  const baseReply =
-    locale === "fr"
-      ? rateLimited
-        ? "Vous avez atteint la limite temporaire de l’assistant IA. Vous pouvez consulter les catégories de la FAQ ci-contre pour trouver votre réponse."
-        : "Pouvez-vous préciser un peu votre question (par exemple : points, packs Stripe, CV IA, audio, extension ou confidentialité) ? Vous pouvez aussi parcourir les catégories de la FAQ."
-      : rateLimited
-        ? "You reached the temporary AI assistant limit. You can browse the FAQ categories right next to this window to find your answer."
-        : "Could you share a bit more detail (for example: points, Stripe packs, AI CVs, voice minutes, browser extensions, or privacy)? You can also browse the FAQ categories.";
+  const baseReply = rateLimitReason
+    ? supportRateLimitMessage(locale, rateLimitReason)
+    : locale === "fr"
+      ? "Pouvez-vous préciser un peu votre question (par exemple : points, packs Stripe, CV IA, audio, extension ou confidentialité) ? Vous pouvez aussi parcourir les catégories de la FAQ."
+      : "Could you share a bit more detail (for example: points, Stripe packs, AI CVs, voice minutes, browser extensions, or privacy)? You can also browse the FAQ categories.";
 
   return {
     reply: match.best ? `${match.best.a[locale]}\n\n${baseReply}` : baseReply,
@@ -98,11 +76,6 @@ export async function POST(request: Request) {
     }
 
     const { message, locale, history } = parsed.data;
-    if (isRateLimited(data.user.id)) {
-      const kb = buildKbFallback(message, locale, true);
-      return Response.json({ ok: true, ...kb, source: "kb" as const }, { headers });
-    }
-
     const match = matchSupportFaq(message, locale);
     let livePricing: SupportLivePricing | undefined;
     try {
@@ -133,6 +106,12 @@ export async function POST(request: Request) {
       }
     }
 
+    const quota = await checkSupportAssistantQuota(data.user.id);
+    if (!quota.allowed) {
+      const kb = buildKbFallback(message, locale, quota.reason, livePricing);
+      return Response.json({ ok: true, ...kb, source: "kb" as const }, { headers });
+    }
+
     const primaryProvider = process.env.AI_PROVIDER?.trim() || "gemini";
     const [mistralApiKey, keyConfig] = await Promise.all([
       primaryProvider === "mistral" ? getRuntimeSecret("MISTRAL_API_KEY") : Promise.resolve(""),
@@ -153,6 +132,8 @@ export async function POST(request: Request) {
 
     if (mistralApiKey || keyConfig.apiKey) {
       const systemPrompt = buildSupportKnowledgePrompt(locale, match.related, livePricing);
+      recordSupportAssistantAttempt(data.user.id);
+      const startedAt = Date.now();
       try {
         const aiRes = await runSupportAssistantAI({
           primaryProvider,
@@ -167,6 +148,14 @@ export async function POST(request: Request) {
           message,
         });
         if (aiRes.ok) {
+          void recordAiTelemetry({
+            userId: data.user.id,
+            task: "support_assistant",
+            provider: aiRes.provider,
+            model: aiRes.model,
+            latencyMs: Date.now() - startedAt,
+            status: "ok",
+          });
           return Response.json(
             {
               ok: true,

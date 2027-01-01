@@ -22,6 +22,7 @@ export function actionLabel(action: string, locale: string) {
 }
 export type VoiceFreeQuota = {
   welcomeSeconds: number;
+  maxSeconds?: number;
   purchasedSeconds: number;
   earnedSeconds?: number;
   spentPoints?: number;
@@ -56,9 +57,12 @@ export type Wallet = {
   packs: PointPack[];
   policy: { welcome: number; validity_days: number; purchased_validity_days?: number };
 };
-/** Every 2 points spent earns 1 free voice minute (= +5 min per 10 points spent). */
+/** Maximum accumulated free voice minutes (300 min = 5 h). */
+export const MAX_FREE_VOICE_MINUTES = 300;
+export const MAX_FREE_VOICE_SECONDS = MAX_FREE_VOICE_MINUTES * 60;
+/** Every 2 points spent earns 1 free voice minute (= +5 min per 10 points spent), capped at 300 min max. */
 export function packFreeVoiceMinutes(points: number): number {
-  return Number.isFinite(points) && points > 0 ? Math.floor(points / 2) : 0;
+  return Number.isFinite(points) && points > 0 ? Math.min(MAX_FREE_VOICE_MINUTES, Math.floor(points / 2)) : 0;
 }
 export function transcribeMinutesForSeconds(seconds: number): number {
   if (!Number.isFinite(seconds) || seconds <= 0) return 1;

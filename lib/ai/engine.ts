@@ -34,7 +34,7 @@ export const TASK_OUTPUT_TOKENS: Record<AIRequest["task"],number> = {
   interview_report:4096,
   recruiter_draft_job:8192,recruiter_match_cv:8192,
   prepare_interview:8192, name_application:512, generate_letter:4096, analyze_job:4096, review_experience:4096,
-  structure_experience:8192, contextualize_transcript:16384, rewrite_cv:16384, extract_profile:32768,
+  structure_experience:8192, contextualize_transcript:8192, rewrite_cv:16384, extract_profile:32768,
 };
 
 export const FAST_TASKS = new Set<AIRequest["task"]>(["name_application", "contextualize_transcript"]);

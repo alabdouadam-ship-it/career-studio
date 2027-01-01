@@ -1,25 +1,22 @@
 import type { AIRequest } from "./engine.ts";
 import { translate, type Locale } from "../i18n.ts";
 import { authorizePoints, pointsFailure, type AuthorizePointsOptions } from "../points/client.ts";
+import { contextTooLargeMessage, maxContextCharsForTask } from "./free-abuse-guards.ts";
 
 export const MAX_AI_CONTEXT_CHARS = 60000;
 
 export function validateAIContextLength(
-  request: Pick<AIRequest, "context" | "language">,
+  request: Pick<AIRequest, "context" | "language"> & { task?: AIRequest["task"] },
   messageLanguage?: Locale,
 ): void {
-  if (request.context.trim().length > MAX_AI_CONTEXT_CHARS) {
-    throw new Error(
-      translate(
-        messageLanguage ?? request.language ?? "fr",
-        "The profile and offer exceed 60,000 characters. Shorten the supplied text before trying again.",
-      ),
-    );
+  const limit = maxContextCharsForTask(request.task);
+  if (request.context.trim().length > limit) {
+    throw new Error(contextTooLargeMessage(request.task, messageLanguage ?? request.language ?? "fr"));
   }
 }
 
 export function validateAIRequestsBatch(
-  requests: Array<Pick<AIRequest, "context" | "language">>,
+  requests: Array<Pick<AIRequest, "context" | "language"> & { task?: AIRequest["task"] }>,
   messageLanguage?: Locale,
 ): void {
   for (const request of requests) {

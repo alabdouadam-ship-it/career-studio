@@ -88,7 +88,7 @@ test("points: free voice minutes authorize transcribe at 0 points even when bala
 test("points: pack free voice minutes and effective price helpers",()=>{
  assert.equal(packFreeVoiceMinutes(200),100);
  assert.equal(packFreeVoiceMinutes(500),250);
- assert.equal(packFreeVoiceMinutes(1100),550);
+ assert.equal(packFreeVoiceMinutes(1100),300);
  assert.equal(packFreeVoiceMinutes(1),0);
  const prices={interview_report:10,recruiter_draft_job:10,recruiter_match_cv:10,analyze_job:10,rewrite_cv:10,generate_letter:10,extract_profile:10,prepare_interview:10,structure_experience:5,regenerate_experience:3,review_experience:3,contextualize_transcript:2,transcribe:5};
  assert.equal(effectiveActionPrice("transcribe",{prices,voiceFree:{welcomeSeconds:1800,purchasedSeconds:0,totalSeconds:1800,usedSeconds:0,remainingSeconds:1800}}),0);

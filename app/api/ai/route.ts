@@ -2,6 +2,12 @@ import { createClient } from "@/lib/supabase/server";
 import { accountAccess, aiServiceAvailable } from "@/lib/account-access";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError, requestSchema } from "@/lib/ai/engine";
+import {
+  contextTooLargeMessage,
+  contextualizeMonthlyLimitMessage,
+  maxContextCharsForTask,
+} from "@/lib/ai/free-abuse-guards";
+import { checkAndRecordContextualizeQuota } from "@/lib/ai/free-abuse-guards-server";
 import { paidOperation, hashInput, pointFailure, PointsError, pointsDb, pointsEnabled } from "@/lib/points/server";
 import type { PointAction } from "@/lib/points/catalog";
 import {accountKind} from "@/lib/account-kind";
@@ -52,6 +58,21 @@ export async function POST(request: Request) {
     if (!parsed.success) return json({ error: { code: "invalid_request", message: "Check the task and supplied information." } }, 400);
     const kind=await accountKind(supabase);
     if(parsed.data.task!=="interview_report"&&parsed.data.task!=="contextualize_transcript"&&parsed.data.task.startsWith("recruiter_")!==(kind==="recruiter"))return json({error:{code:"forbidden",message:"This action is not available for this account type."}},403);
+    if (parsed.data.context.trim().length > maxContextCharsForTask(parsed.data.task)) {
+      return json(
+        { error: { code: "context_too_large", message: contextTooLargeMessage(parsed.data.task, parsed.data.language) } },
+        413,
+      );
+    }
+    if (parsed.data.task === "contextualize_transcript") {
+      const allowed = await checkAndRecordContextualizeQuota(data.user.id);
+      if (!allowed) {
+        return json(
+          { error: { code: "user_budget", message: contextualizeMonthlyLimitMessage(parsed.data.language) } },
+          429,
+        );
+      }
+    }
     const minimizedRequest = {
       ...parsed.data,
       context: scrubPiiFromAiContext(parsed.data.context, parsed.data.task),

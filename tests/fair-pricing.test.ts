@@ -66,11 +66,12 @@ function makeWallet(overrides: Partial<Wallet> = {}): Wallet {
   };
 }
 
-test("packFreeVoiceMinutes awards 5 minutes per 10 points spent (1 min per 2 points)", () => {
+test("packFreeVoiceMinutes awards 5 minutes per 10 points spent (1 min per 2 points) up to 300 min max", () => {
   assert.equal(packFreeVoiceMinutes(10), 5);
   assert.equal(packFreeVoiceMinutes(200), 100);
   assert.equal(packFreeVoiceMinutes(500), 250);
-  assert.equal(packFreeVoiceMinutes(1100), 550);
+  assert.equal(packFreeVoiceMinutes(600), 300);
+  assert.equal(packFreeVoiceMinutes(1100), 300);
   assert.equal(packFreeVoiceMinutes(0), 0);
 });
 

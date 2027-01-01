@@ -6,6 +6,7 @@ import { saveSession } from "@/lib/career/save-session";
 import { z } from "zod";
 import { generateAI } from "@/lib/ai/controller";
 import { AIError } from "@/lib/ai/engine";
+import { buildBoundedNameApplicationContext } from "@/lib/ai/free-abuse-guards";
 import { applicationNameSchema } from "@/lib/ai/schemas";
 import { loadApplicationRowResult, loadApplicationSummariesOnly, loadHistory, updateApplicationRowChecked, upsertApplicationRow } from "@/lib/career/server";
 import {
@@ -38,8 +39,8 @@ async function aiName(userId: string, input: z.infer<typeof nameInput>): Promise
   try {
     const result = await generateAI({
       task: "name_application",
-      // The start of an offer is enough to name it and keeps the request small.
-      context: JSON.stringify({ jobTitle: input.jobTitle, company: input.company, jobOffer: input.jobOffer.slice(0, 8000) }),
+      // The start of an offer is enough to name it and keeps the request within the 4,000-char ceiling.
+      context: buildBoundedNameApplicationContext(input),
       language: input.language,
     }, { userId });
     const name = cleanApplicationName(applicationNameSchema.parse(JSON.parse(result.text)).name);
