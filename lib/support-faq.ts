@@ -585,7 +585,7 @@ export function formatDirectPricingReply(
     if (asksBundle && hasAnalyze && hasCv && hasLetter) {
       const docs = p.rewrite_cv! + p.generate_letter!;
       const total = p.analyze_job! + docs;
-      return `تحليل العرض ${p.analyze_job} نقاط، والسيرة والخطاب معًا ${docs}. الإجمالي ${total} نقطة حسب سعر حسابك الحالي.`;
+      return `يكلف تحليل العرض ${p.analyze_job} نقاط، وإعداد السيرة والخطاب معًا ${docs} نقطة، بإجمالي ${total} نقطة حسب سعر حسابك الحالي.`;
     }
     if (hasAnalyze) {
       return `تحليل عرض واحد يكلف ${p.analyze_job} نقاط حسب سعر حسابك الحالي.`;

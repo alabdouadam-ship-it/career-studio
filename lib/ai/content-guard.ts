@@ -18,54 +18,128 @@ export function formatFrenchOrdinalDate(text: string): string {
     .replace(LINE_START_1_MONTH_RE, "$1$21er $3");
 }
 
-const COMPARATOR_PHRASE_RE =
-  /\b(plus de|au moins|moins de|près de|environ|more than|over|at least|under)\s+(\d[\d\s\u00a0.,]*\d|\d+)/gi;
+type ComparatorKind = "gt" | "gte" | "lt" | "approx";
+
+function normalizeComparatorKind(raw: string): ComparatorKind {
+  const s = raw.toLowerCase().trim();
+  if (s === "plus de" || s === "more than" || s === "over" || s === ">") return "gt";
+  if (s === "au moins" || s === "at least" || s === "≥") return "gte";
+  if (s === "moins de" || s === "fewer than" || s === "less than" || s === "under" || s === "<") return "lt";
+  return "approx";
+}
+
+function renderComparator(kind: ComparatorKind, language: "fr" | "en"): string {
+  if (language === "en") {
+    switch (kind) {
+      case "gt": return "more than";
+      case "gte": return "at least";
+      case "lt": return "fewer than";
+      case "approx": return "around";
+    }
+  }
+  switch (kind) {
+    case "gt": return "plus de";
+    case "gte": return "au moins";
+    case "lt": return "moins de";
+    case "approx": return "environ";
+  }
+}
+
+function canonicalUnitFamily(rawUnit: string): string {
+  const u = rawUnit
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z€$£]+/g, "");
+  if (!u) return "";
+  if (["utilisateurs", "utilisateur", "personnes", "personne", "clients", "client", "users", "user", "people", "customers", "customer", "abonnes", "abonne", "subscribers"].includes(u)) {
+    return "users";
+  }
+  if (["euros", "euro", "eur", "€", "dollars", "dollar", "usd", "$", "£", "gbp", "k€", "m€"].includes(u)) {
+    return "currency";
+  }
+  if (["requetes", "requete", "demandes", "demande", "tickets", "ticket", "requests", "request", "appels", "calls"].includes(u)) {
+    return "requests";
+  }
+  if (["projets", "projet", "projects", "project"].includes(u)) return "projects";
+  if (["employes", "employe", "collaborateurs", "collaborateur", "salaries", "employees", "employee", "staff"].includes(u)) {
+    return "staff";
+  }
+  if (["pays", "countries", "country"].includes(u)) return "countries";
+  if (["entreprises", "entreprise", "societes", "societe", "companies", "company"].includes(u)) return "companies";
+  // Fallback to normalized stem (strip trailing plural 's')
+  return u.length > 3 && u.endsWith("s") ? u.slice(0, -1) : u;
+}
+
+const NUMBER_WITH_UNIT_RE =
+  /(?:(plus\s+de|au\s+moins|moins\s+de|pr[èe]s\s+de|environ|more\s+than|over|at\s+least|fewer\s+than|less\s+than|under|nearly|around|[><≥≤])\s*)?(\d[\d\s\u00a0.,]*\d|\d+)\s+(?:d['’]\s*)?([A-Za-zÀ-ÿ€$£]+)/gi;
 
 const PRECEDING_COMPARATOR_RE =
-  /(?:plus de|au moins|moins de|près de|environ|more than|over|at least|under|[><≥≤])\s*$/i;
+  /(?:plus\s+de|au\s+moins|moins\s+de|pr[èe]s\s+de|environ|more\s+than|over|at\s+least|fewer\s+than|less\s+than|under|nearly|around|[><≥≤])\s*$/i;
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function normalizeDigits(num: string): string {
+  return num.replace(/[\s\u00a0.,]/g, "");
 }
 
 /**
- * Preserves exact numeric comparators (such as "plus de 70 000" or "more than 70,000")
- * from experience descriptions when a generated CV summary drops the comparator and
- * cites the bare number ("70 000") instead.
+ * Unit-bound, language-aware, idempotent comparator preservation:
+ * Restores a numeric comparator (e.g. "plus de 70 000 utilisateurs" -> "more than 70,000 users" in EN)
+ * ONLY when:
+ * 1) The number in `summary` is immediately followed by a unit in the SAME canonical unit family
+ *    as the comparator occurrence in `experiences[]` (so "Budget de 70 000 euros" is NEVER touched
+ *    by "plus de 70 000 utilisateurs").
+ * 2) The same `(number, unitFamily)` is unambiguous (not also listed as an exact figure or with
+ *    a conflicting comparator in `experiences[]`).
+ * 3) No comparator already precedes the number in `summary` (100% idempotent).
  */
 export function preserveSummaryComparators(
   summary: string,
   experiences: Array<{ description: string }>,
+  documentLanguage: "fr" | "en" = "fr",
 ): string {
   if (!summary.trim() || !experiences.length) return summary;
-  const corpus = experiences.map((e) => e.description).join("\n");
-  const seen = new Map<string, string>();
-  let match: RegExpExecArray | null;
-  COMPARATOR_PHRASE_RE.lastIndex = 0;
-  while ((match = COMPARATOR_PHRASE_RE.exec(corpus)) !== null) {
-    const comparator = match[1].trim();
-    const num = match[2].trim();
-    const normalizedNum = num.replace(/[\s\u00a0]/g, "");
-    if (normalizedNum.length >= 3 && !seen.has(normalizedNum)) {
-      seen.set(normalizedNum, comparator);
+
+  const comparatorByKey = new Map<string, ComparatorKind | "ambiguous">();
+  const exactKeys = new Set<string>();
+
+  for (const exp of experiences) {
+    NUMBER_WITH_UNIT_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = NUMBER_WITH_UNIT_RE.exec(exp.description)) !== null) {
+      const rawComp = m[1]?.trim() ?? "";
+      const digits = normalizeDigits(m[2]);
+      const unitFamily = canonicalUnitFamily(m[3]);
+      if (digits.length < 2 || !unitFamily) continue;
+      const key = `${digits}:${unitFamily}`;
+      if (rawComp) {
+        const kind = normalizeComparatorKind(rawComp);
+        const prev = comparatorByKey.get(key);
+        if (!prev) comparatorByKey.set(key, kind);
+        else if (prev !== kind) comparatorByKey.set(key, "ambiguous");
+      } else {
+        exactKeys.add(key);
+      }
     }
   }
-  if (!seen.size) return summary;
 
-  let updated = summary;
-  for (const [normalizedNum, comparator] of seen) {
-    const flexibleNumPattern = normalizedNum
-      .split("")
-      .map((ch) => escapeRegex(ch))
-      .join("[\\s\\u00a0.,]?");
-    const re = new RegExp(`(?<!\\d)(${flexibleNumPattern})(?!\\d)`, "g");
-    updated = updated.replace(re, (found, _group, offset, fullStr) => {
-      const before = String(fullStr).slice(Math.max(0, Number(offset) - 24), Number(offset));
-      if (PRECEDING_COMPARATOR_RE.test(before)) return found;
-      return `${comparator} ${found}`;
-    });
-  }
-  return updated;
+  if (!comparatorByKey.size) return summary;
+
+  NUMBER_WITH_UNIT_RE.lastIndex = 0;
+  return summary.replace(
+    NUMBER_WITH_UNIT_RE,
+    (fullMatch, existingComp: string | undefined, numText: string, unitText: string, offset: number, whole: string) => {
+      if (existingComp) return fullMatch;
+      const before = whole.slice(Math.max(0, offset - 24), offset);
+      if (PRECEDING_COMPARATOR_RE.test(before)) return fullMatch;
+      const digits = normalizeDigits(numText);
+      const unitFamily = canonicalUnitFamily(unitText);
+      const key = `${digits}:${unitFamily}`;
+      if (exactKeys.has(key)) return fullMatch;
+      const kind = comparatorByKey.get(key);
+      if (!kind || kind === "ambiguous") return fullMatch;
+      return `${renderComparator(kind, documentLanguage)} ${fullMatch}`;
+    },
+  );
 }
 
 const DAILY_FREQ_RE =
@@ -84,6 +158,10 @@ const AUDIT_TOOLS = [
   "tests unitaires",
   "unit tests",
 ];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 /**
  * Audits a generated letter for daily-frequency claims attached to a specific tool/duty

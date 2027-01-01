@@ -2981,6 +2981,22 @@ html[data-ui-theme="dark"] .auth-card .auth-button { color: #1f1f1f; }
     page-break-before: always;
   }
 
+  .resume-section h2,
+  .resume-section-head {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .resume-skill-group,
+  .resume-skills-list,
+  .resume-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
   .resume-paper,
   .letter-paper {
     width: 100% !important;

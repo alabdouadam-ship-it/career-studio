@@ -133,17 +133,27 @@ export function normalizeEligibilityConfirmations(
 const REGISTRATION_ONLY_RE =
   /(?:inscrit(?:e)?\s+[àa]\s+l['’]examen|inscription\s+[àa]\s+l['’]examen|en\s+cours\s+de\s+pr[ée]paration|pr[ée]voit\s+de\s+passer|registered\s+for\s+the\s+exam|exam\s+registration\s+only|preparing\s+for\s+the\s+exam|scheduled\s+to\s+take)/i;
 
+const NEGATED_CREDENTIAL_RE =
+  /(?:je\s+n['’]ai\s+pas|ne\s+d[ée]tiens?\s+pas|pas\s+encore\s+(?:obtenu|certifi[ée])|sans\s+(?:la\s+)?certification|non\s+certifi[ée]|aucune?\s+certification|do\s+not\s+(?:hold|have)|don['’]t\s+(?:hold|have)|not\s+(?:yet\s+)?certified|without\s+(?:the\s+)?certification|\bno\s+[a-z0-9]+\s+certification)/i;
+
+export type EligibilityEvidenceState =
+  | "certified"
+  | "registration_only"
+  | "negated"
+  | "undocumented";
+
 /**
- * Classifies profile evidence for a mandatory certification into 3 distinct states:
- * - "certified": profile documents holding the certification (not merely registered).
- * - "registration_only": profile only mentions exam registration/preparation (NOT sufficient when registrationInsufficient is true).
+ * Classifies profile evidence for a mandatory certification into 4 distinct states:
+ * - "certified": profile documents holding the certification (not negated, not merely registered).
+ * - "registration_only": profile only mentions exam registration/preparation (NOT sufficient when offer rejects registration alone).
+ * - "negated": profile explicitly states the candidate does NOT hold the certification.
  * - "undocumented": credential is not mentioned in the supplied profile.
  */
 export function classifyEligibilityEvidence(args: {
   profileText: string;
   credentialName: string;
   registrationInsufficient?: boolean;
-}): "certified" | "registration_only" | "undocumented" {
+}): EligibilityEvidenceState {
   const normProfile = args.profileText.trim();
   const normCred = args.credentialName.trim();
   if (!normProfile || !normCred) return "undocumented";
@@ -155,8 +165,65 @@ export function classifyEligibilityEvidence(args: {
     .split(/\n+/)
     .filter((line) => credRe.test(line));
   const combined = matchingLines.join(" ");
+  if (NEGATED_CREDENTIAL_RE.test(combined)) {
+    return "negated";
+  }
   if (REGISTRATION_ONLY_RE.test(combined)) {
     return "registration_only";
   }
   return "certified";
+}
+
+export type OfferMandatoryCredential = {
+  name: string;
+  deadline: string;
+  sourceQuote: string;
+  registrationInsufficient: boolean;
+};
+
+const MANDATORY_CRED_CLAUSE_RE =
+  /(?:certification|habilitation|dipl[ôo]me|licence|degree|certificate)\s+([A-Za-zÀ-ÿ0-9+#&/-]+(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,3}?)(?=\s+(?:est\s+)?(?:obligatoire|exig[ée]e?|indispensable|requise?|mandatory|required)\b)/gi;
+
+/**
+ * Extracts mandatory certifications/credentials from a job offer together with
+ * each credential's own sentence-local deadline and registration-sufficiency rule.
+ */
+export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryCredential[] {
+  const text = offer.trim();
+  if (!text) return [];
+  const clauses = text
+    .split(/(?<=[.!?\n;])\s+/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+  const globalRegInsufficient = REGISTRATION_INSUFFICIENT_RE.test(text);
+  const found: OfferMandatoryCredential[] = [];
+  const seen = new Set<string>();
+
+  for (let i = 0; i < clauses.length; i += 1) {
+    const clause = clauses[i];
+    const nextClause = clauses[i + 1] ?? "";
+    MANDATORY_CRED_CLAUSE_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = MANDATORY_CRED_CLAUSE_RE.exec(clause)) !== null) {
+      const name = m[1].trim();
+      const key = name.toLowerCase();
+      if (!name || seen.has(key)) continue;
+      seen.add(key);
+      const deadline =
+        clause.match(OFFER_DEADLINE_FR_RE)?.[1]?.trim() ??
+        clause.match(OFFER_DEADLINE_EN_RE)?.[1]?.trim() ??
+        "";
+      const regInsufficient =
+        REGISTRATION_INSUFFICIENT_RE.test(clause) ||
+        REGISTRATION_INSUFFICIENT_RE.test(nextClause) ||
+        globalRegInsufficient;
+      found.push({
+        name,
+        deadline,
+        sourceQuote: clause.slice(0, 240),
+        registrationInsufficient: regInsufficient,
+      });
+    }
+  }
+  return found;
 }

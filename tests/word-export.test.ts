@@ -55,7 +55,8 @@ test("buildLetterWordBlocks avoids duplicating embedded sender details and highl
   "Cordialement,\nAdam Al abdou",
  ].join("\n\n");
  const blocks=buildLetterWordBlocks(letterWithHeader,profile);
- assert.equal(blocks[0]?.kind,undefined,"embedded sender header must not be duplicated with a Title block");
+ const nameMatches=JSON.stringify(blocks).match(/Adam Al abdou/g)||[];
+ assert.equal(nameMatches.length,2,"sender name appears once in top header and once in closing signature (never duplicated)");
  assert.ok(blocks.length>=6,"letter should produce multiple distinct paragraphs");
  const xml=entry(Buffer.from(await (await makeWordDocument(blocks,"fr")).arrayBuffer()),"word/document.xml");
  assert.equal((xml.match(/adam@example\.com/g)||[]).length,1,"email appears only once");

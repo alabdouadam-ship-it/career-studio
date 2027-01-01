@@ -85,12 +85,12 @@ test("P1-PRIVACY: resolveFailedAlertsStatus distinguishes real 0 from read error
     async listPendingOrFailed() { return row.status === "failed" || row.status === "pending" ? [{ ...row }] : []; },
     async isRequestStillCurrent() { return "current"; },
     async claimForRetry(_entry, owner, token) {
-      if (row.status === "processing" || claimedOnce) return false;
+      if (row.status === "processing" || claimedOnce) return "rejected";
       claimedOnce = true;
       row.status = "processing";
       row.leaseOwner = owner;
       row.leaseToken = token;
-      return true;
+      return "claimed";
     },
   };
 

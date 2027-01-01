@@ -49,7 +49,7 @@ function createLeasedAlertStore(args: {
     async claimForRetry(entry, owner, leaseToken, leaseSeconds = 120) {
       const k = key(entry);
       const row = rows.get(k);
-      if (!row) return false;
+      if (!row) return "rejected";
       const now = Date.now();
       const expired = row.status === "processing" && (!row.leaseExpiresAtMs || row.leaseExpiresAtMs < now);
       if (row.status === "pending" || row.status === "failed" || expired) {
@@ -60,9 +60,9 @@ function createLeasedAlertStore(args: {
           leaseToken,
           leaseExpiresAtMs: now + leaseSeconds * 1000,
         });
-        return true;
+        return "claimed";
       }
-      return false;
+      return "rejected";
     },
     async markDelivered(entry) {
       const k = key(entry);
@@ -305,6 +305,7 @@ test("P1-CONTENT: 3 synthetic eligibility cases (FR/EN), multi-deadline matching
   const restoredSummary = preserveSummaryComparators(
     "Développeur ayant conçu un logiciel utilisé par 70 000 personnes.",
     [{ description: "Logiciel DR utilisé par plus de 70 000 personnes pour le calcul de l’IR et de l’IFI." }],
+    "fr",
   );
   assert.match(restoredSummary, /plus de 70 000/);
 
@@ -335,7 +336,7 @@ test("P2-SUPPORT: Pure pricing questions get ultra-concise account-accurate repl
     "fr",
     { prices: { analyze_job: 10, rewrite_cv: 10, generate_letter: 10 } },
   );
-  assert.equal(bundle, "تحليل العرض 10 نقاط، والسيرة والخطاب معًا 20. الإجمالي 30 نقطة حسب سعر حسابك الحالي.");
+  assert.equal(bundle, "يكلف تحليل العرض 10 نقاط، وإعداد السيرة والخطاب معًا 20 نقطة، بإجمالي 30 نقطة حسب سعر حسابك الحالي.");
 
   const single = formatDirectPricingReply(
     "كم نقطة يكلف تحليل عرض واحد؟",

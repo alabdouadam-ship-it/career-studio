@@ -1,4 +1,12 @@
 import { stripInvisibleControlChars } from "./text-safe.ts";
+import {
+  detectLetterHeaderPresence,
+  prepareLetterForExport,
+  type LetterHeaderOptions,
+  type LetterHeaderPresence,
+} from "./career/letter-header.ts";
+
+export { detectLetterHeaderPresence, type LetterHeaderOptions, type LetterHeaderPresence };
 
 export type WordBlock = {
   text: string;
@@ -93,156 +101,34 @@ export function documentBlocks(element: HTMLElement): WordBlock[] {
 }
 
 const DRAFT_PLACEHOLDER_SPLIT = /(\[(?:à confirmer|a confirmer|to confirm)[^\]]*\])/gi;
-const LETTER_LANDMARK_RE =
-  /^(?:objet\s*:|subject\s*:|madame\s*,\s*monsieur|madame\s*,|monsieur\s*,|dear\s+|bonjour\s*,|cordialement|bien cordialement|veuillez agréer|sincèrement|sincerely|best regards|kind regards|warm regards)/i;
-const INLINE_LANDMARK_RE =
-  /(?<=\s)(?=(?:Objet\s*:|Subject\s*:|Madame,\s*Monsieur,|Dear\s+[^,\n]{1,60},|Cordialement,|Bien cordialement,|Sincèrement,|Sincerely,|Best regards,|Kind regards,|Warm regards,))/g;
 
 /**
- * Structures a motivation letter for editable Word (.docx) export:
- * - Never duplicates sender name/email/phone if already embedded at the top of the letter.
+ * Structures a motivation letter for editable Word (.docx) export using the
+ * unified sender-header model shared with PDF (`LetterDocument`):
+ * - Never duplicates sender name/email/phone/location between header and top of body.
  * - Splits into genuine paragraphs (preserving single line breaks inside blocks as <w:br/>).
  * - Segments wall-of-text drafts at standard FR/EN letter landmarks so Word output stays readable.
  */
-export type LetterHeaderOptions = {
-  includeName?: boolean;
-  includeEmail?: boolean;
-  includePhone?: boolean;
-  includeLocation?: boolean;
-};
-
-export type LetterHeaderPresence = {
-  hasName: boolean;
-  hasEmail: boolean;
-  hasPhone: boolean;
-  hasLocation: boolean;
-  missingContactFields: Array<"email" | "phone" | "location">;
-};
-
-/**
- * Checks each sender header field independently against the top lines of a letter draft
- * so a partial header (e.g. name only) never silently drops missing email/phone/location.
- */
-export function detectLetterHeaderPresence(
-  letterText: string,
-  profile: { name?: string; email?: string; phone?: string; location?: string },
-): LetterHeaderPresence {
-  const normalized = letterText.replace(/\r\n?/g, "\n").trim();
-  const firstLines = normalized.split("\n").slice(0, 6).join("\n");
-  const headLower = firstLines.slice(0, 400).toLowerCase();
-  const shortHeadLower = normalized.split("\n").slice(0, 3).join("\n").slice(0, 220).toLowerCase();
-  const headDigits = firstLines.slice(0, 400).replace(/\D+/g, "");
-
-  const nameClean = (profile.name ?? "").trim();
-  const emailClean = (profile.email ?? "").trim();
-  const phoneClean = (profile.phone ?? "").trim();
-  const phoneDigits = phoneClean.replace(/\D+/g, "");
-  const locationClean = (profile.location ?? "").trim();
-
-  const hasName = Boolean(nameClean.length >= 3 && shortHeadLower.includes(nameClean.toLowerCase()));
-  const hasEmail = Boolean(emailClean.length >= 5 && headLower.includes(emailClean.toLowerCase()));
-  const hasPhone = Boolean(phoneDigits.length >= 6 && headDigits.includes(phoneDigits));
-  const hasLocation = Boolean(locationClean.length >= 2 && headLower.includes(locationClean.toLowerCase()));
-
-  const missingContactFields: Array<"email" | "phone" | "location"> = [];
-  if (emailClean && !hasEmail) missingContactFields.push("email");
-  if (phoneClean && !hasPhone) missingContactFields.push("phone");
-  if (locationClean && !hasLocation) missingContactFields.push("location");
-
-  return { hasName, hasEmail, hasPhone, hasLocation, missingContactFields };
-}
-
 export function buildLetterWordBlocks(
   letterText: string,
   profile: { name?: string; email?: string; phone?: string; location?: string },
   options?: LetterHeaderOptions,
 ): WordBlock[] {
-  const normalized = letterText.replace(/\r\n?/g, "\n").trim();
-  if (!normalized) return [];
-
-  const nameClean = (profile.name ?? "").trim();
-  const emailClean = (profile.email ?? "").trim();
-  const phoneClean = (profile.phone ?? "").trim();
-  const locationClean = (profile.location ?? "").trim();
-
-  const presence = detectLetterHeaderPresence(normalized, profile);
-  const wantName = (options?.includeName ?? true) && Boolean(nameClean) && !presence.hasName;
-  const wantEmail = (options?.includeEmail ?? true) && Boolean(emailClean) && !presence.hasEmail;
-  const wantPhone = (options?.includePhone ?? true) && Boolean(phoneClean) && !presence.hasPhone;
-  const wantLocation = (options?.includeLocation ?? true) && Boolean(locationClean) && !presence.hasLocation;
-
-  let paragraphs = normalized
-    .split(/\n[ \t]*\n+/)
-    .map((part) => part.trim())
-    .filter(Boolean);
-
-  if (paragraphs.length === 1 && normalized.length > 180) {
-    if (normalized.includes("\n")) {
-      const grouped: string[] = [];
-      let current: string[] = [];
-      for (const rawLine of normalized.split("\n")) {
-        const line = rawLine.trim();
-        if (!line) {
-          if (current.length) {
-            grouped.push(current.join("\n"));
-            current = [];
-          }
-          continue;
-        }
-        if (current.length && LETTER_LANDMARK_RE.test(line)) {
-          grouped.push(current.join("\n"));
-          current = [line];
-        } else {
-          current.push(line);
-        }
-      }
-      if (current.length) grouped.push(current.join("\n"));
-      if (grouped.length > 1) paragraphs = grouped;
-    } else {
-      const segmented = normalized
-        .split(INLINE_LANDMARK_RE)
-        .map((part) => part.trim())
-        .filter(Boolean);
-      if (segmented.length > 1) paragraphs = segmented;
-    }
+  const prepared = prepareLetterForExport(letterText, profile, options);
+  if (!prepared.senderName && !prepared.contactParts.length && !prepared.bodyParagraphs.length) {
+    return [];
   }
-
-  const missingContactLine = [
-    wantEmail ? emailClean : "",
-    wantPhone ? phoneClean : "",
-    wantLocation ? locationClean : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
 
   const blocks: WordBlock[] = [];
-  if (wantName) {
-    blocks.push({ text: nameClean, kind: "title" });
+  if (prepared.senderName) {
+    blocks.push({ text: prepared.senderName, kind: "title" });
   }
-
-  const firstParaIsSenderHeader =
-    presence.hasName &&
-    paragraphs.length > 0 &&
-    paragraphs[0].length <= 240 &&
-    !LETTER_LANDMARK_RE.test(paragraphs[0]);
-
-  if (firstParaIsSenderHeader) {
-    blocks.push({ text: paragraphs[0] });
-    if (missingContactLine) {
-      blocks.push({ text: missingContactLine, kind: "subtitle" });
-    }
-    for (const para of paragraphs.slice(1)) {
-      blocks.push({ text: para });
-    }
-  } else {
-    if (missingContactLine) {
-      blocks.push({ text: missingContactLine, kind: "subtitle" });
-    }
-    for (const para of paragraphs) {
-      blocks.push({ text: para });
-    }
+  if (prepared.contactParts.length > 0) {
+    blocks.push({ text: prepared.contactParts.join(" · "), kind: "subtitle" });
   }
-
+  for (const para of prepared.bodyParagraphs) {
+    blocks.push({ text: para });
+  }
   return blocks;
 }
 

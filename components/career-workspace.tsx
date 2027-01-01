@@ -4,6 +4,8 @@ import { WorkspaceCommandPalette } from "@/components/workspace-command-palette"
 import { loadSecondaryData } from "@/app/actions/workspace-secondary";
 import { DrivingLicenceControl } from "./driving-licence-control";
 import { buildLetterWordBlocks, detectLetterHeaderPresence, type LetterHeaderOptions } from "@/lib/word-export";
+import { prepareLetterForExport } from "@/lib/career/letter-header";
+import { buildExportFileBase } from "@/lib/career/export-filename";
 import { AccountActivity } from "./account-activity";
 import { ResponsiveTools } from "@/components/responsive-tools";
 import { useConfirmAction } from "@/components/confirm-action";
@@ -108,8 +110,7 @@ import { loadTrackers } from "@/app/actions/tracker";
 import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from "@/lib/career/tracker";
 import { requestAI } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, parseGeneratedLetter, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
-import { normalizeEligibilityConfirmations } from "@/lib/ai/eligibility";
-import { formatFrenchOrdinalDate, preserveSummaryComparators } from "@/lib/ai/content-guard";
+import { postCheckGeneratedCv, postCheckGeneratedLetter, postCheckJobMatch } from "@/lib/ai/post-check";
 import { extractDocumentText } from "@/lib/document-text";
 import { safeSlice, stripInvisibleControlChars } from "@/lib/text-safe";
 
@@ -233,7 +234,7 @@ import { clearAccountLocalCopies, type LocalClearResult } from "@/lib/career/loc
 import { clearVoiceRecovery, deleteVoiceRecovery, listVoiceRecovery, suspendVoiceRecovery, resumeVoiceRecovery, type VoiceRecoveryRecord } from "@/lib/voice/recovery";
 
 import { CvLayoutControls, CvTemplateSelect } from "./cv-layout-controls";
-import type { CvLayout } from "@/lib/career/cv-layout";
+import { DEFAULT_CV_LAYOUT, type CvLayout } from "@/lib/career/cv-layout";
 
 import { MemberDirectory } from "./member-directory";
 
@@ -1768,7 +1769,20 @@ export default function CareerWorkspace({
         context: JSON.stringify({ ...minimizedCareerFacts(workspace, "analyze_job"), jobTitle, company, jobOffer }),
         language: locale,
       });
-      const report = jobMatchSchema.parse(JSON.parse(result.text));
+      const profileEvidenceText = [
+        workspace.profile.summary,
+        ...workspace.credentials.map((c) => `${c.name} ${c.issuer} ${c.notes}`),
+        ...workspace.education.map((e) => `${e.qualification} ${e.institution} ${e.details}`),
+        ...workspace.experiences.map((e) => `${e.role} ${e.company} ${e.description}`),
+        ...workspace.skills.map((s) => s.name),
+      ].filter(Boolean).join("\n");
+      const rawReport = jobMatchSchema.parse(JSON.parse(result.text));
+      const report = postCheckJobMatch({
+        report: rawReport,
+        offer: startApplication.jobOffer,
+        profileText: profileEvidenceText,
+        locale,
+      });
       setJobMatch(report);
       setJobMatchSnapshot(startKey);
       setMatchFocusTick((n) => n + 1);
@@ -2164,18 +2178,27 @@ export default function CareerWorkspace({
     const reason = (result: PromiseRejectedResult) =>
       result.reason instanceof Error ? result.reason.message : "AI could not complete this request. Please try again.";
 
+    const profileEvidenceText = [
+      workspace.profile.summary,
+      ...workspace.credentials.map((c) => `${c.name} ${c.issuer} ${c.notes}`),
+      ...workspace.education.map((e) => `${e.qualification} ${e.institution} ${e.details}`),
+      ...workspace.experiences.map((e) => `${e.role} ${e.company} ${e.description}`),
+      ...workspace.skills.map((s) => s.name),
+    ].filter(Boolean).join("\n");
+
     if (docs.includes("cv")) {
       let next: TailoredCv | null = null;
       if (cvResult.status === "fulfilled" && cvResult.value) {
         try {
           next = sanitizeTailoredCv(tailoredCvSchema.parse(JSON.parse(cvResult.value.text)), workspace.experiences, workspace.skills);
           // A new version keeps the experience order the user chose.
-          next = {
-            ...next,
-            summary: preserveSummaryComparators(next.summary, workspace.experiences),
-            confirmations: normalizeEligibilityConfirmations(next.confirmations, application.jobOffer, documentLanguage),
-            experienceOrder: cvOrder,
-          };
+          next = postCheckGeneratedCv({
+            cv: { ...next, experienceOrder: cvOrder },
+            offer: application.jobOffer,
+            experiences: workspace.experiences,
+            profileText: profileEvidenceText,
+            documentLanguage,
+          });
         } catch {
           notices.push("cv:AI returned an unusable response. Please try again.");
         }
@@ -2191,19 +2214,20 @@ export default function CareerWorkspace({
     }
     if (docs.includes("letter")) {
       if (letterResult.status === "fulfilled" && letterResult.value) {
-        const text = letterResult.value.text;
-        const method = "ai" as const;
-        setLetterDraft(text);
-        setLetterSnapshot(startLetterKey);
-        application = { ...application, letterText: safeSlice(text, 30000), letterGenerated: true, letterKey: startLetterKey };
-        recordHistoryEntry(application, { id: newId(), kind: "letter", method, text: safeSlice(text, 30000) });
-        setGenerated(true);
         const parsed = parseGeneratedLetter(letterResult.value.text);
         if (!parsed) {
           notices.push("letter:AI returned an unusable response. Please try again.");
         } else {
-          const text = documentLanguage === "fr" ? formatFrenchOrdinalDate(parsed.letterText) : parsed.letterText;
-          const normalizedConfirmations = normalizeEligibilityConfirmations(parsed.confirmations, application.jobOffer, documentLanguage);
+          const checkedLetter = postCheckGeneratedLetter({
+            letterText: parsed.letterText,
+            confirmations: parsed.confirmations,
+            offer: application.jobOffer,
+            experiences: workspace.experiences,
+            profileText: profileEvidenceText,
+            documentLanguage,
+          });
+          const text = checkedLetter.letterText;
+          const normalizedConfirmations = checkedLetter.confirmations;
           const method = "ai" as const;
           setLetterDraft(text);
           setLetterConfirmations(normalizedConfirmations);
@@ -2224,21 +2248,15 @@ export default function CareerWorkspace({
 
   const originalTitleRef = useRef<string | null>(null);
   function printDocumentTitle(mode: PrintMode) {
-    const owner = workspace.profile.name.trim();
-    const role = (tailoredCv?.title || jobTitle || workspace.profile.title || "").trim();
-    const prefix =
-      locale === "fr"
-        ? mode === "letter"
-          ? "Lettre"
-          : mode === "both"
-            ? "CV et Lettre"
-            : "CV"
-        : mode === "letter"
-          ? "Letter"
-          : mode === "both"
-            ? "CV & Letter"
-            : "CV";
-    return safeSlice([prefix, owner, role].filter(Boolean).join(" - "), 90);
+    return buildExportFileBase({
+      mode,
+      ownerName: workspace.profile.name,
+      company,
+      applicationName,
+      role: tailoredCv?.title || jobTitle || workspace.profile.title || "",
+      locale,
+      forDownload: false,
+    });
   }
   function finishPrint() {
     const mode = exportCheck?.mode ?? printMode;
@@ -4453,47 +4471,68 @@ export default function CareerWorkspace({
               </div>
             )}
             <DocumentChecklist warnings={exportCheck?.warnings ?? []} onFix={fixExportWarning} />
-            {exportCheck?.format === "word" && exportCheck.missingLetterContact && exportCheck.missingLetterContact.length > 0 && (
-              <fieldset className="export-letter-contact-opts" style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "10px 12px", marginTop: 10 }}>
-                <legend style={{ fontSize: 12.5, fontWeight: 600, padding: "0 4px" }}>
-                  {locale === "fr"
-                    ? "Coordonnées du profil absentes de la lettre (ajoutées à l’en-tête Word) :"
-                    : "Profile contact details missing from the letter (added to Word header):"}
-                </legend>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", fontSize: 13 }}>
-                  {exportCheck.missingLetterContact.includes("email") && (
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <input
-                        type="checkbox"
-                        checked={letterWordHeaderOpts.includeEmail !== false}
-                        onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includeEmail: e.target.checked }))}
-                      />
-                      <span>{locale === "fr" ? "E-mail" : "Email"}</span>
-                    </label>
-                  )}
-                  {exportCheck.missingLetterContact.includes("phone") && (
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <input
-                        type="checkbox"
-                        checked={letterWordHeaderOpts.includePhone !== false}
-                        onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includePhone: e.target.checked }))}
-                      />
-                      <span>{locale === "fr" ? "Téléphone" : "Phone"}</span>
-                    </label>
-                  )}
-                  {exportCheck.missingLetterContact.includes("location") && (
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <input
-                        type="checkbox"
-                        checked={letterWordHeaderOpts.includeLocation !== false}
-                        onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includeLocation: e.target.checked }))}
-                      />
-                      <span>{locale === "fr" ? "Localisation" : "Location"}</span>
-                    </label>
-                  )}
-                </div>
-              </fieldset>
+            {exportCheck && exportCheck.mode !== "letter" && exportCheck.warnings.some((w) => w.id === "cv-length") && cvLayout?.spacing !== "compact" && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  type="button"
+                  className="button button-outline small-button"
+                  onClick={() => setCvLayout((prev) => ({ ...(prev ?? DEFAULT_CV_LAYOUT), spacing: "compact" }))}
+                >
+                  {locale === "fr" ? "Activer la mise en page condensée (sans supprimer de contenu)" : "Switch to compact layout (keeps all content)"}
+                </button>
+              </div>
             )}
+            {exportCheck && exportCheck.mode !== "cv" && (workspace.profile.email || workspace.profile.phone || workspace.profile.location) && (() => {
+              const previewPrepared = prepareLetterForExport(letterDraft, workspace.profile, letterWordHeaderOpts);
+              return (
+                <fieldset className="export-letter-contact-opts" style={{ border: "1px solid var(--border)", borderRadius: 8, padding: "10px 12px", marginTop: 10 }}>
+                  <legend style={{ fontSize: 12.5, fontWeight: 600, padding: "0 4px" }}>
+                    {locale === "fr"
+                      ? `Coordonnées affichées dans l’en-tête de la lettre (${exportCheck.format === "word" ? "Word" : "PDF"}) :`
+                      : `Contact details shown in the letter header (${exportCheck.format === "word" ? "Word" : "PDF"}):`}
+                  </legend>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: "8px 14px", fontSize: 13 }}>
+                    {workspace.profile.email && (
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input
+                          type="checkbox"
+                          checked={letterWordHeaderOpts.includeEmail !== false}
+                          onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includeEmail: e.target.checked }))}
+                        />
+                        <span>{locale === "fr" ? "E-mail" : "Email"}</span>
+                      </label>
+                    )}
+                    {workspace.profile.phone && (
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input
+                          type="checkbox"
+                          checked={letterWordHeaderOpts.includePhone !== false}
+                          onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includePhone: e.target.checked }))}
+                        />
+                        <span>{locale === "fr" ? "Téléphone" : "Phone"}</span>
+                      </label>
+                    )}
+                    {workspace.profile.location && (
+                      <label style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                        <input
+                          type="checkbox"
+                          checked={letterWordHeaderOpts.includeLocation !== false}
+                          onChange={(e) => setLetterWordHeaderOpts((prev) => ({ ...prev, includeLocation: e.target.checked }))}
+                        />
+                        <span>{locale === "fr" ? "Localisation" : "Location"}</span>
+                      </label>
+                    )}
+                  </div>
+                  {previewPrepared.embeddedExcludedFields.length > 0 && (
+                    <p className="field-help" style={{ marginTop: 6, marginBottom: 0 }}>
+                      {locale === "fr"
+                        ? "Remarque : un champ décoché reste présent dans le corps du texte que vous avez rédigé ; modifiez le texte si vous souhaitez aussi l’en retirer."
+                        : "Note: an unchecked field still appears inside the body text you wrote; edit the letter text if you want to remove it there too."}
+                    </p>
+                  )}
+                </fieldset>
+              );
+            })()}
             {exportCheck?.format !== "word" && (
               <>
                 <p className="export-print-guidance" role="note">
@@ -4567,6 +4606,7 @@ export default function CareerWorkspace({
               theme={theme}
               className={documentTheme}
               language={documentLanguage}
+              headerOptions={letterWordHeaderOpts}
             />
           </div>
         )}
@@ -5566,9 +5606,16 @@ function CreateDocumentsView({
         const blob = await makeWordDocument(Array.isArray(content) ? content : documentBlocks(content), documentLanguage ?? locale);
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
-        const rawName = (outputTab === "cv" ? "CV-" : "Lettre-") + profile.name;
+        const rawName = buildExportFileBase({
+          mode: outputTab === "cv" ? "cv" : "letter",
+          ownerName: profile.name,
+          company,
+          role: tailoredCv?.title || jobTitle || profile.title || "",
+          locale,
+          forDownload: true,
+        });
         link.href = url;
-        link.download = (rawName.replace(/[^\p{L}\p{N}_-]+/gu, "-").slice(0, 100) || "document") + ".docx";
+        link.download = rawName + ".docx";
         document.body.appendChild(link);
         link.click();
         link.remove();

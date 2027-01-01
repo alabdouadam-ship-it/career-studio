@@ -1,13 +1,14 @@
 /**
  * Real headless-Chrome A4 PDF print verification for Career Studio's CV + Motivation Letter
- * print layout using the repository's actual `app/globals.css` print rules and `pdfjs-dist`.
- * Runs completely locally with synthetic data and deletes temporary artifacts afterwards.
+ * print layout using the repository's actual `app/globals.css` print rules, `prepareLetterForExport`,
+ * and `pdfjs-dist` across BOTH a short and a long synthetic candidate fixture.
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { prepareLetterForExport } from "../lib/career/letter-header.ts";
 
 const CHROME_CANDIDATES = [
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
@@ -22,49 +23,71 @@ if (!browserPath) {
 
 const css = readFileSync(resolve(process.cwd(), "app/globals.css"), "utf8");
 const workDir = mkdtempSync(join(tmpdir(), "cs-pdf-verify-"));
-const htmlPath = join(workDir, "print-test.html");
-const pdfPath = join(workDir, "print-test.pdf");
 
-try {
-  // Synthetic candidate matching ResumeDocument + LetterDocument print DOM structure.
-  // Confirmation questions (ISTQB) and negative profile notes (NE PAS EXPORTER) are
-  // deliberately excluded from the print DOM, matching the app's print-area behavior.
+function escapeHtml(value) {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+async function runCase(name, { profile, experiences, skills, letterText, headerOptions, compact = false }) {
+  const prepared = prepareLetterForExport(letterText, profile, headerOptions);
+  const htmlPath = join(workDir, `${name}.html`);
+  const pdfPath = join(workDir, `${name}.pdf`);
+
+  const expHtml = experiences
+    .map(
+      (exp) => `
+      <div class="resume-item">
+        <div class="resume-item-head">
+          <strong>${escapeHtml(exp.role)} — ${escapeHtml(exp.company)}</strong>
+          <span>${escapeHtml(exp.dates)}</span>
+        </div>
+        <p>${escapeHtml(exp.description)}</p>
+      </div>`,
+    )
+    .join("\n");
+
+  const skillsHtml = skills.map((s) => `<span class="resume-tag">${escapeHtml(s)}</span>`).join("");
+
+  const letterParasHtml = prepared.bodyParagraphs
+    .map((p, idx) => `<p dir="auto" class="${idx === 0 ? "letter-first-line" : ""}">${escapeHtml(p).replace(/\n/g, "<br/>")}</p>`)
+    .join("\n");
+
   const html = `<!doctype html>
 <html lang="fr">
 <head>
   <meta charset="utf-8" />
-  <title>CV-et-Lettre-Camille-Synth</title>
-  <style>
-${css}
-  </style>
+  <title>PDF-${escapeHtml(name)}</title>
+  <style>${css}</style>
 </head>
 <body>
   <div id="print-area" class="print-area print-both" data-export-approved="true">
-    <article class="resume-paper cobalt single" lang="fr">
+    <article class="resume-paper cobalt single ${compact ? "cv-density-compact" : ""}" lang="fr">
       <header class="resume-header">
         <div class="resume-identity">
-          <h1>Camille Synth</h1>
-          <p class="resume-role">Ingénieur validation logicielle</p>
+          <h1>${escapeHtml(profile.name)}</h1>
+          <p class="resume-role">${escapeHtml(profile.title)}</p>
         </div>
         <div class="resume-contact">
-          <span>camille.synth@example.test</span>
-          <span>+33 6 12 34 56 78</span>
-          <span>Tours, France</span>
+          <span>${escapeHtml(profile.email)}</span>
+          <span>${escapeHtml(profile.phone)}</span>
+          <span>${escapeHtml(profile.location)}</span>
         </div>
       </header>
       <section class="resume-section">
         <h2>Profil</h2>
-        <p>Ingénieur tests logiciels avec expérience sur des outils utilisés par plus de 70 000 personnes.</p>
+        <p>Ingénieur validation logicielle avec expérience sur des outils utilisés par plus de 70 000 personnes.</p>
       </section>
       <section class="resume-section">
         <h2>Expériences professionnelles</h2>
-        <div class="resume-item">
-          <div class="resume-item-head">
-            <strong>Ingénieur tests — EIC</strong>
-            <span>Janvier 2017 – Décembre 2018</span>
-          </div>
-          <p>Tests unitaires et d’intégration sur un logiciel de calcul de l’IR et de l’IFI.</p>
-        </div>
+        ${expHtml}
+      </section>
+      <section class="resume-section">
+        <h2>Compétences</h2>
+        <div class="resume-tags">${skillsHtml}</div>
       </section>
     </article>
 
@@ -72,17 +95,12 @@ ${css}
       <header class="letter-paper-header">
         <div>
           <div class="resume-kicker">LETTRE DE MOTIVATION</div>
-          <strong>Camille Synth</strong>
+          ${prepared.senderName ? `<strong>${escapeHtml(prepared.senderName)}</strong>` : ""}
         </div>
-        <div>camille.synth@example.test · +33 6 12 34 56 78 · Tours, France</div>
+        ${prepared.contactParts.length ? `<div>${escapeHtml(prepared.contactParts.join(" · "))}</div>` : ""}
       </header>
       <div class="letter-paper-body">
-        <p class="letter-first-line">Tours, le 1er janvier 2027</p>
-        <p>Objet : Candidature au poste d’Ingénieur de validation fiscale</p>
-        <p>Madame, Monsieur,</p>
-        <p>Chez EIC, j’ai développé et testé des fonctionnalités d’un logiciel utilisé par plus de 70 000 personnes pour le calcul de l’IR et de l’IFI.</p>
-        <p>Je serais ravi d’échanger avec votre équipe sur cet objectif de réduction de 28 % des incidents en 2029.</p>
-        <p>Cordialement,<br/>Camille Synth</p>
+        ${letterParasHtml}
       </div>
     </article>
   </div>
@@ -104,25 +122,19 @@ ${css}
     { stdio: "pipe", timeout: 30_000 },
   );
 
-  if (!existsSync(pdfPath)) {
-    throw new Error("Headless browser did not produce a PDF file.");
-  }
-
   const pdfBytes = new Uint8Array(readFileSync(pdfPath));
   const pdfByteLength = pdfBytes.byteLength;
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const doc = await pdfjs.getDocument({ data: pdfBytes, verbosity: 0 }).promise;
 
   const pageSummaries = [];
-  let fullText = "";
+  const pageTexts = [];
   for (let p = 1; p <= doc.numPages; p += 1) {
     const page = await doc.getPage(p);
     const viewport = page.getViewport({ scale: 1 });
     const textContent = await page.getTextContent();
-    const pageText = textContent.items
-      .map((item) => ("str" in item ? item.str : ""))
-      .join(" ");
-    fullText += "\n" + pageText;
+    const pageText = textContent.items.map((item) => ("str" in item ? item.str : "")).join(" ");
+    pageTexts.push(pageText);
     pageSummaries.push({
       page: p,
       widthPt: Math.round(viewport.width),
@@ -131,49 +143,111 @@ ${css}
     });
   }
 
-  const emailCount = (fullText.match(/camille\.synth@example\.test/gi) ?? []).length;
-  const phoneCount = (fullText.match(/\+33\s*6\s*12\s*34\s*56\s*78/g) ?? []).length;
-  const hasOrdinal = /1er\s+janvier\s+2027/i.test(fullText);
-  const hasComparator = /plus\s+de\s+70\s*000/i.test(fullText);
-  const hasForbidden = /(ISTQB Foundation|Marquer comme relu|NE PAS EXPORTER)/i.test(fullText);
+  const fullText = pageTexts.join("\n");
+  const letterPageText = pageTexts[pageTexts.length - 1] ?? "";
+  const isA4 = pageSummaries.every((s) => Math.abs(s.widthPt - 595) <= 4 && Math.abs(s.heightPt - 842) <= 4);
 
-  const isA4 = pageSummaries.every(
-    (s) => Math.abs(s.widthPt - 595) <= 4 && Math.abs(s.heightPt - 842) <= 4,
-  );
+  return {
+    name,
+    bytes: pdfByteLength,
+    numPages: doc.numPages,
+    a4Portrait: isA4,
+    pages: pageSummaries,
+    letterNameCount: (letterPageText.match(new RegExp(profile.name, "gi")) ?? []).length,
+    letterCityCount: (letterPageText.match(/Tours/gi) ?? []).length,
+    letterEmailCount: (letterPageText.match(/camille\.synth@example\.test/gi) ?? []).length,
+    letterPhoneCount: (letterPageText.match(/\+33\s*6\s*12\s*34\s*56\s*78/g) ?? []).length,
+    hasFrenchOrdinal1er: /1er\s+janvier\s+2027/i.test(letterPageText),
+    hasPlusDe70000: /plus\s+de\s+70\s*000/i.test(fullText),
+    leakedConfirmationsOrNotes: /(ISTQB Foundation|Marquer comme relu|NE PAS EXPORTER)/i.test(fullText),
+  };
+}
 
-  console.log(
-    JSON.stringify(
+try {
+  const profile = {
+    name: "Camille Synth",
+    title: "Ingénieur validation logicielle",
+    email: "camille.synth@example.test",
+    phone: "+33 6 12 34 56 78",
+    location: "Tours, France",
+  };
+
+  // Letter with embedded sender name & city at top (tests deduplication in PDF!)
+  const letterWithEmbeddedHeader = `Camille Synth
+Tours, France
+
+Tours, le 1er janvier 2027
+
+Objet : Candidature au poste d’Ingénieur de validation fiscale
+
+Madame, Monsieur,
+
+Chez EIC, j’ai participé au développement et aux tests d’un logiciel utilisé par plus de 70 000 personnes pour le calcul de l’IR et de l’IFI.
+
+Je serais ravi d’échanger avec votre équipe sur votre objectif qualité.
+
+Cordialement,
+Camille Synth`;
+
+  const shortResult = await runCase("short", {
+    profile,
+    experiences: [
       {
-        status: "checked",
-        engine: browserPath.toLowerCase().includes("chrome") ? "chrome-headless" : "edge-headless",
-        bytes: pdfByteLength,
-        numPages: doc.numPages,
-        a4Portrait: isA4,
-        pages: pageSummaries,
-        emailCount,
-        phoneCount,
-        hasFrenchOrdinal1er: hasOrdinal,
-        hasPlusDe70000: hasComparator,
-        leakedConfirmationsOrNotes: hasForbidden,
+        role: "Ingénieur tests",
+        company: "EIC",
+        dates: "Janvier 2017 – Décembre 2018",
+        description: "Tests unitaires et d’intégration sur un logiciel de calcul de l’IR et de l’IFI.",
       },
-      null,
-      2,
-    ),
-  );
+    ],
+    skills: ["SQL", "Tests unitaires", "Validation fiscale", "Python", "C++", "Git"],
+    letterText: letterWithEmbeddedHeader,
+    headerOptions: { includeEmail: true, includePhone: true, includeLocation: true },
+  });
 
-  if (
-    doc.numPages < 2 ||
-    !isA4 ||
-    emailCount !== 2 ||
-    phoneCount !== 2 ||
-    !hasOrdinal ||
-    !hasComparator ||
-    hasForbidden
-  ) {
+  const longResult = await runCase("long", {
+    profile,
+    experiences: Array.from({ length: 6 }, (_, i) => ({
+      role: `Ingénieur validation ${i + 1}`,
+      company: `Entreprise Synth ${i + 1}`,
+      dates: `${2015 + i} – ${2016 + i}`,
+      description:
+        "Conception de plans de tests, validation de calculs métier complexes, contrôle de cohérence SQL, reproduction et documentation des anomalies en collaboration avec les analystes.",
+    })),
+    skills: [
+      "SQL", "PostgreSQL", "Tests unitaires", "Tests d’intégration", "Validation fiscale",
+      "Python", "C++", "Git", "CI/CD", "Linux", "Analyse d’anomalies", "Documentation technique",
+      "Support développeurs", "Qualité logicielle", "Méthodes agiles", "Jira", "REST API", "TypeScript",
+    ],
+    letterText: letterWithEmbeddedHeader,
+    headerOptions: { includeEmail: true, includePhone: false, includeLocation: true },
+    compact: true,
+  });
+
+  console.log(JSON.stringify({ engine: browserPath.toLowerCase().includes("chrome") ? "chrome-headless" : "edge-headless", short: shortResult, long: longResult }, null, 2));
+
+  const shortOk =
+    shortResult.numPages === 2 &&
+    shortResult.a4Portrait &&
+    shortResult.letterNameCount === 2 && // 1 in top header + 1 in signature (NEVER 3!)
+    shortResult.letterEmailCount === 1 &&
+    shortResult.letterPhoneCount === 1 &&
+    shortResult.hasFrenchOrdinal1er &&
+    shortResult.hasPlusDe70000 &&
+    !shortResult.leakedConfirmationsOrNotes;
+
+  const longOk =
+    longResult.numPages >= 2 &&
+    longResult.a4Portrait &&
+    longResult.letterNameCount === 2 &&
+    longResult.letterEmailCount === 1 &&
+    longResult.letterPhoneCount === 0 && // Explicitly excluded via includePhone: false!
+    !longResult.leakedConfirmationsOrNotes;
+
+  if (!shortOk || !longOk) {
     console.error("PDF verification FAILED assertions.");
     process.exit(1);
   }
-  console.log("Real headless Chrome PDF verification PASSED.");
+  console.log("Real headless Chrome PDF verification (short + long) PASSED.");
 } finally {
   rmSync(workDir, { recursive: true, force: true });
 }

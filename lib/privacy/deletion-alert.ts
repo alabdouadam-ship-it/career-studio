@@ -15,6 +15,12 @@ export type DeletionNotifySender = (
 
 export type DeletionNotifyResult = {
   delivered: boolean;
+  /** True when the mail provider accepted the email (even if DB finish recording failed). */
+  providerAccepted?: boolean;
+  /** True when the fenced DB finish update succeeded. */
+  finishRecorded?: boolean;
+  /** Set when sending was intentionally skipped because no valid lease was acquired. */
+  skipped?: "lease_rejected" | "lease_unavailable";
   attempts: number;
   reason?: string;
 };
@@ -27,6 +33,8 @@ export type DeletionAlertStatus =
   | "superseded";
 
 export type RequestCurrentness = "current" | "stale" | "unavailable";
+
+export type LeaseClaimOutcome = "claimed" | "rejected" | "unavailable";
 
 export type DeletionAlertRecord = {
   userId: string;
@@ -84,13 +92,17 @@ export type DeletionAlertStore = {
   /**
    * Atomic lease claim transitioning eligible rows to 'processing' with a unique
    * fencing token and expiry so concurrent workers cannot double-send.
+   * Returns:
+   * - "claimed": this worker owns the lease and may send.
+   * - "rejected": another worker holds the lease or row is already delivered/superseded -> MUST NOT send.
+   * - "unavailable": transient RPC/DB error -> MUST NOT send; leave retryable.
    */
   claimForRetry?: (
     entry: Pick<DeletionAlertRecord, "userId" | "revision" | "action">,
     owner: string,
     leaseToken: string,
     leaseSeconds?: number,
-  ) => Promise<boolean>;
+  ) => Promise<LeaseClaimOutcome>;
 };
 
 const NON_TRANSIENT_REASONS = new Set([
@@ -130,10 +142,15 @@ function buildDeletionNotifyPayload(args: {
 }
 
 /**
- * Bounded, retryable admin alert for GDPR deletion request/cancellation.
- * Persists pending/processing/delivered/failed status in `DeletionAlertStore` when provided.
- * Never throws and never alters the committed user request if mail fails;
- * database `account_deletion_requests` remains the primary source of truth.
+ * Unified, lease-gated admin alert delivery for GDPR deletion requests/cancellations.
+ * - Both direct (`/api/privacy/deletion`) and periodic (`retryPendingDeletionAlerts`)
+ *   paths MUST acquire a valid lease before calling `send` whenever `store.claimForRetry`
+ *   is configured.
+ * - If lease claim is `"rejected"` or `"unavailable"`, stops immediately with 0 sends
+ *   and 0 DB overwrites.
+ * - Separates `providerAccepted` from `finishRecorded` so a lost lease or DB write
+ *   failure is never misreported as `delivered: true`.
+ * - Never throws and never alters the committed user deletion request.
  */
 export async function deliverDeletionAdminAlert(args: {
   action: "request" | "cancel";
@@ -166,23 +183,67 @@ export async function deliverDeletionAdminAlert(args: {
         action: args.action,
         revision: args.revision,
         stage: "record_pending",
-        reason: error instanceof Error ? error.message : "store_error",
+        reason: redactForLog(error instanceof Error ? error.message : "store_error", 120),
         userRef: args.userId.slice(0, 8),
       });
+      return {
+        delivered: false,
+        skipped: "lease_unavailable",
+        attempts: 0,
+        reason: "store_unavailable",
+      };
     }
+
     if (!activeLeaseToken && args.store.claimForRetry) {
       const candidateToken = randomUUID();
+      let claimOutcome: LeaseClaimOutcome = "unavailable";
       try {
-        const claimed = await args.store.claimForRetry(
+        claimOutcome = await args.store.claimForRetry(
           { userId: args.userId, revision: args.revision, action: args.action },
           "direct-request",
           candidateToken,
           120,
         );
-        if (claimed) activeLeaseToken = candidateToken;
-      } catch {
-        // Proceed best-effort if lease RPC is unavailable before migration.
+      } catch (error) {
+        log("PRIVACY_DELETION_ALERT_LEASE_UNAVAILABLE", {
+          action: args.action,
+          revision: args.revision,
+          stage: "direct_claim",
+          reason: redactForLog(error instanceof Error ? error.message : "claim_exception", 120),
+          userRef: args.userId.slice(0, 8),
+        });
+        return {
+          delivered: false,
+          skipped: "lease_unavailable",
+          attempts: 0,
+          reason: "lease_unavailable",
+        };
       }
+
+      if (claimOutcome === "rejected") {
+        return {
+          delivered: false,
+          skipped: "lease_rejected",
+          attempts: 0,
+          reason: "lease_not_acquired",
+        };
+      }
+      if (claimOutcome === "unavailable") {
+        log("PRIVACY_DELETION_ALERT_LEASE_UNAVAILABLE", {
+          action: args.action,
+          revision: args.revision,
+          stage: "direct_claim",
+          reason: "rpc_unavailable",
+          userRef: args.userId.slice(0, 8),
+        });
+        return {
+          delivered: false,
+          skipped: "lease_unavailable",
+          attempts: 0,
+          reason: "lease_unavailable",
+        };
+      }
+      activeLeaseToken = candidateToken;
     }
   }
 
@@ -194,17 +255,40 @@ export async function deliverDeletionAdminAlert(args: {
       const res = await args.send(payload);
       if (res.ok) {
         if (args.store) {
-          await args.store
-            .markDelivered({
+          let finishRecorded = false;
+          let finishReason = "finish_rejected";
+          try {
+            const recorded = await args.store.markDelivered({
               userId: args.userId,
               revision: args.revision,
               action: args.action,
               attempts,
               leaseToken: activeLeaseToken,
-            })
-            .catch(() => {});
+            });
+            finishRecorded = recorded !== false;
+          } catch (error) {
+            finishRecorded = false;
+            finishReason = error instanceof Error ? error.message : "finish_exception";
+          }
+          if (!finishRecorded) {
+            log("PRIVACY_DELETION_ALERT_FINISH_FAILED", {
+              action: args.action,
+              revision: args.revision,
+              attempts,
+              providerAccepted: true,
+              reason: redactForLog(finishReason, 120),
+              userRef: args.userId.slice(0, 8),
+            });
+            return {
+              delivered: false,
+              providerAccepted: true,
+              finishRecorded: false,
+              attempts,
+              reason: "finish_not_recorded",
+            };
+          }
         }
-        return { delivered: true, attempts };
+        return { delivered: true, providerAccepted: true, finishRecorded: true, attempts };
       }
       lastReason = res.reason || "send_failed";
       if (NON_TRANSIENT_REASONS.has(lastReason)) {
@@ -217,16 +301,30 @@ export async function deliverDeletionAdminAlert(args: {
 
   const safeReason = redactForLog(lastReason, 120);
   if (args.store) {
-    await args.store
-      .markFailed({
+    let finishRecorded = false;
+    try {
+      const recorded = await args.store.markFailed({
         userId: args.userId,
         revision: args.revision,
         action: args.action,
         attempts,
         reason: safeReason,
         leaseToken: activeLeaseToken,
-      })
-      .catch(() => {});
+      });
+      finishRecorded = recorded !== false;
+    } catch {
+      finishRecorded = false;
+    }
+    if (!finishRecorded) {
+      log("PRIVACY_DELETION_ALERT_FINISH_FAILED", {
+        action: args.action,
+        revision: args.revision,
+        attempts,
+        providerAccepted: false,
+        reason: "mark_failed_rejected",
+        userRef: args.userId.slice(0, 8),
+      });
+    }
   }
 
   log("PRIVACY_DELETION_NOTIFY", {
@@ -238,7 +336,7 @@ export async function deliverDeletionAdminAlert(args: {
     reason: safeReason,
     userRef: args.userId.slice(0, 8),
   });
-  return { delivered: false, attempts, reason: lastReason };
+  return { delivered: false, providerAccepted: false, attempts, reason: lastReason };
 }
 
 /**
@@ -302,13 +400,28 @@ export async function retryPendingDeletionAlerts(args: {
     let leaseToken: string | undefined;
     if (args.store.claimForRetry) {
       leaseToken = randomUUID();
-      const claimed = await args.store.claimForRetry(
-        { userId: row.userId, revision: row.revision, action: row.action },
-        owner,
-        leaseToken,
-        args.leaseSeconds ?? 120,
-      );
-      if (!claimed) continue;
+      let claimOutcome: LeaseClaimOutcome = "unavailable";
+      try {
+        claimOutcome = await args.store.claimForRetry(
+          { userId: row.userId, revision: row.revision, action: row.action },
+          owner,
+          leaseToken,
+          args.leaseSeconds ?? 120,
+        );
+      } catch {
+        claimOutcome = "unavailable";
+      }
+      if (claimOutcome === "rejected") continue;
+      if (claimOutcome === "unavailable") {
+        unavailable += 1;
+        log("PRIVACY_DELETION_ALERT_LEASE_UNAVAILABLE", {
+          action: row.action,
+          revision: row.revision,
+          stage: "periodic_claim",
+          userRef: row.userId.slice(0, 8),
+        });
+        continue;
+      }
     }
 
     const res = await deliverDeletionAdminAlert({
@@ -339,112 +452,63 @@ type SupabaseLikeClient = {
 
 /**
  * Supabase service-role backed durable store for `public.deletion_admin_alerts`.
- * Uses atomic lease RPCs (`upsert_deletion_admin_alert_pending`,
- * `claim_deletion_admin_alert`, `finish_deletion_admin_alert`) and degrades
- * cleanly if migrations have not been applied yet.
+ * Enforces fenced lease RPCs (`upsert_deletion_admin_alert_pending`,
+ * `claim_deletion_admin_alert`, `finish_deletion_admin_alert`) and NEVER performs
+ * an unfenced overwrite when a lease token is missing or rejected.
  */
 export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): DeletionAlertStore {
   return {
     async recordPending(entry) {
-      if (typeof db.rpc === "function") {
-        const { error } = await db.rpc("upsert_deletion_admin_alert_pending", {
-          p_user_id: entry.userId,
-          p_revision: entry.revision,
-          p_action: entry.action,
-          p_mode: entry.mode,
-          p_scheduled_for: entry.scheduledFor ?? null,
-        });
-        if (!error) return;
-        if (error.code === "42P01") return;
-        if (error.code !== "42883" && error.code !== "PGRST202") {
-          throw new Error(error.message || "alert_upsert_failed");
-        }
+      if (typeof db.rpc !== "function") {
+        throw new Error("rpc_unavailable");
       }
-      // Fallback when lease RPC is not yet deployed.
-      const now = new Date().toISOString();
-      if (entry.action === "cancel") {
-        await db
-          .from("deletion_admin_alerts")
-          .update({ status: "superseded", updated_at: now })
-          .eq("user_id", entry.userId)
-          .lt("revision", entry.revision)
-          .in("status", ["pending", "failed", "processing"]);
+      const { error } = await db.rpc("upsert_deletion_admin_alert_pending", {
+        p_user_id: entry.userId,
+        p_revision: entry.revision,
+        p_action: entry.action,
+        p_mode: entry.mode,
+        p_scheduled_for: entry.scheduledFor ?? null,
+      });
+      if (error) {
+        throw new Error(error.code || error.message || "alert_upsert_failed");
       }
-      const { error } = await db.from("deletion_admin_alerts").upsert(
-        {
-          user_id: entry.userId,
-          revision: entry.revision,
-          action: entry.action,
-          mode: entry.mode,
-          scheduled_for: entry.scheduledFor ?? null,
-          status: "pending",
-          updated_at: now,
-        },
-        { onConflict: "user_id,revision,action" },
-      );
-      if (error && error.code !== "42P01") throw new Error(error.message || "alert_upsert_failed");
     },
     async markDelivered(entry) {
-      if (entry.leaseToken && typeof db.rpc === "function") {
-        const { data, error } = await db.rpc("finish_deletion_admin_alert", {
-          p_user_id: entry.userId,
-          p_revision: entry.revision,
-          p_action: entry.action,
-          p_token: entry.leaseToken,
-          p_status: "delivered",
-          p_attempts: entry.attempts,
-          p_last_error: null,
-        });
-        if (!error) return Boolean(data);
-        if (error.code !== "42883" && error.code !== "PGRST202") return false;
+      if (!entry.leaseToken || typeof db.rpc !== "function") {
+        return false;
       }
-      const now = new Date().toISOString();
-      await db
-        .from("deletion_admin_alerts")
-        .update({
-          status: "delivered",
-          attempts: entry.attempts,
-          last_error: null,
-          delivered_at: now,
-          updated_at: now,
-        })
-        .eq("user_id", entry.userId)
-        .eq("revision", entry.revision)
-        .eq("action", entry.action);
-      return true;
+      const { data, error } = await db.rpc("finish_deletion_admin_alert", {
+        p_user_id: entry.userId,
+        p_revision: entry.revision,
+        p_action: entry.action,
+        p_token: entry.leaseToken,
+        p_status: "delivered",
+        p_attempts: entry.attempts,
+        p_last_error: null,
+      });
+      if (error) return false;
+      return data === true;
     },
     async markFailed(entry) {
-      const safeReason = redactForLog(entry.reason, 120);
-      if (entry.leaseToken && typeof db.rpc === "function") {
-        const { data, error } = await db.rpc("finish_deletion_admin_alert", {
-          p_user_id: entry.userId,
-          p_revision: entry.revision,
-          p_action: entry.action,
-          p_token: entry.leaseToken,
-          p_status: "failed",
-          p_attempts: entry.attempts,
-          p_last_error: safeReason,
-        });
-        if (!error) return Boolean(data);
-        if (error.code !== "42883" && error.code !== "PGRST202") return false;
+      if (!entry.leaseToken || typeof db.rpc !== "function") {
+        return false;
       }
-      const now = new Date().toISOString();
-      await db
-        .from("deletion_admin_alerts")
-        .update({
-          status: "failed",
-          attempts: entry.attempts,
-          last_error: safeReason,
-          updated_at: now,
-        })
-        .eq("user_id", entry.userId)
-        .eq("revision", entry.revision)
-        .eq("action", entry.action);
-      return true;
+      const safeReason = redactForLog(entry.reason, 120);
+      const { data, error } = await db.rpc("finish_deletion_admin_alert", {
+        p_user_id: entry.userId,
+        p_revision: entry.revision,
+        p_action: entry.action,
+        p_token: entry.leaseToken,
+        p_status: "failed",
+        p_attempts: entry.attempts,
+        p_last_error: safeReason,
+      });
+      if (error) return false;
+      return data === true;
     },
     async markSuperseded(entry) {
       const now = new Date().toISOString();
-      await db
+      const { error } = await db
         .from("deletion_admin_alerts")
         .update({
           status: "superseded",
@@ -457,7 +521,7 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
         .eq("revision", entry.revision)
         .eq("action", entry.action)
         .in("status", ["pending", "failed", "processing"]);
-      return true;
+      return !error;
     },
     async listPendingOrFailed(limit) {
       const now = new Date().toISOString();
@@ -497,7 +561,7 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
       return "current";
     },
     async claimForRetry(entry, owner, leaseToken, leaseSeconds = 120) {
-      if (typeof db.rpc !== "function") return false;
+      if (typeof db.rpc !== "function") return "unavailable";
       const { data, error } = await db.rpc("claim_deletion_admin_alert", {
         p_user_id: entry.userId,
         p_revision: entry.revision,
@@ -506,8 +570,8 @@ export function createSupabaseDeletionAlertStore(db: SupabaseLikeClient): Deleti
         p_token: leaseToken,
         p_lease_seconds: leaseSeconds,
       });
-      if (error) return false;
-      return data === true;
+      if (error) return "unavailable";
+      return data === true ? "claimed" : "rejected";
     },
   };
 }
