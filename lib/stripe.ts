@@ -52,7 +52,12 @@ export async function createStripeCheckoutSession(args: {
   }
 
   const pricing = effectivePackPrice(args.pack);
-  const name = `${packDisplayName(args.pack, args.locale)} — ${args.pack.points} points`;
+  const totalPoints = pricing.totalPoints;
+  const name = pricing.hasBonusPoints
+    ? args.locale === "en"
+      ? `${packDisplayName(args.pack, args.locale)} — ${totalPoints} points (${pricing.basePoints} + ${pricing.bonusPoints} free)`
+      : `${packDisplayName(args.pack, args.locale)} — ${totalPoints} points (${pricing.basePoints} + ${pricing.bonusPoints} offerts)`
+    : `${packDisplayName(args.pack, args.locale)} — ${totalPoints} points`;
   const description =
     args.locale === "en"
       ? `Career Studio points (valid ${args.validityDays} days · one-time payment)`
@@ -70,7 +75,7 @@ export async function createStripeCheckoutSession(args: {
     "line_items[0][quantity]": "1",
     "metadata[user_id]": args.userId,
     "metadata[pack_id]": args.pack.id,
-    "metadata[points]": String(args.pack.points),
+    "metadata[points]": String(totalPoints),
     "metadata[base_cents]": String(pricing.baseCents),
     "metadata[final_cents]": String(pricing.finalCents),
     "payment_intent_data[statement_descriptor]": "CAREER STUDIO",

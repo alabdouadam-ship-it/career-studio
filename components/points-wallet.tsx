@@ -4,11 +4,12 @@ import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from ".
 import { Check, CheckCircle2, Coins, Copy, Download, HelpCircle, History, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { usePreferences } from "@/components/preferences";
-import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
+import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, type Wallet, type PointAction } from "@/lib/points/catalog";
 import { formatOperationResult } from "@/lib/points/result-format";
 import { isValidActionPrice } from "@/lib/points/client";
 import { StaleWalletResponseError, WalletUnauthorizedError, walletCache } from "@/lib/points/wallet-cache";
-import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
+import { effectivePackPrice, effectivePackValidityDays, packDisplayName } from "@/lib/points/packs-shared";
+import { PackCardBody, packCardClassName } from "@/components/pack-card-diff";
 
 /** Clears the in-memory wallet cache and aborts any in-flight request (called on sign-out or session invalidation). */
 export function clearWalletCache() {
@@ -519,7 +520,7 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
           return <>
             <h2>{fr ? (data.enabled && data.balance === 0 ? "Recharger mes points — votre solde est épuisé" : "Packs de points disponibles") : (data.enabled && data.balance === 0 ? "Top up your points — your balance is empty" : "Available point packs")}</h2>
             <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours.` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days.`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours. Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days. Payments are temporarily unavailable.`)}</p>
-            <div className="points-packs" style={{ marginTop: 14 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const promoLabel = packPromoLabel(pack, locale); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); const estimate = packValueSummary(pack.points, locale, fullCycleCost); return <article className={`panel points-pack-card ${isFeatured ? "is-featured" : ""}`} key={pack.id}><div className="points-pack-head"><h3>{packDisplayName(pack, locale)}</h3>{(isFeatured || pricing.hasPromo) && <div className="points-pack-badges">{isFeatured && <span className="points-pack-featured-badge">{fr ? "Recommandé" : "Recommended"}</span>}{pricing.hasPromo && <span className="points-pack-promo-badge">-{pricing.discountPercent}%{promoLabel ? ` · ${promoLabel}` : ""}</span>}</div>}</div><p className="points-pack-points">{pack.points} points</p>{estimate && <p className="points-pack-estimate">{estimate}</p>}<div className="points-pack-price-row"><strong className="points-pack-price">{formatUsdCents(pricing.finalCents, locale)}</strong>{pricing.hasPromo && <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>}</div>{data.paymentsEnabled ? <button type="button" className="button button-primary points-pack-cta" disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
+            <div className="points-packs" style={{ marginTop: 14 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); return <article className={packCardClassName(isFeatured, pricing)} key={pack.id}><PackCardBody pack={pack} pricing={pricing} locale={locale} fullCycleCost={fullCycleCost} isFeatured={isFeatured} />{data.paymentsEnabled ? <button type="button" className="button button-primary points-pack-cta" disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
             <div className="points-free-callout">
               <div className="points-free-callout-body">
                 <span className="points-free-callout-icon" aria-hidden="true">
@@ -528,8 +529,8 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
                 <p>
                   <strong>{fr ? "Construire votre profil est gratuit : " : "Building your profile is free: "}</strong>
                   {fr
-                    ? "import de CV (3/jour et 15/mois gratuits, puis 25 pts), dictée vocale (2 h offertes + 5 min tous les 10 pts consommés, 300 min max), structuration et revue d’expériences, édition manuelle, export PDF/Word et partage sans dépenser de points."
-                    : "CV import (3/day and 15/month free, then 25 pts), voice entry (2 h free + 5 min per 10 pts spent, 300 min max), experience structuring & review, manual editing, PDF/Word export and sharing without spending points."}
+                    ? "import de CV, dictée vocale, structuration et revue d’expériences, édition manuelle, export PDF/Word et partage — sans dépenser de points."
+                    : "CV import, voice entry, experience structuring & review, manual editing, PDF/Word export, and sharing — without spending points."}
                 </p>
               </div>
               {!data.paymentsEnabled && <Link href="/support?purpose=points" className="button button-outline small-button">{fr ? "Contacter l’assistance" : "Contact support"}</Link>}

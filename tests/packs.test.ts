@@ -7,6 +7,8 @@ import {
   formatUsdCents,
   isPackPromoActive,
   packDisplayName,
+  packPromoBadgeText,
+  packTagline,
   slugifyPackId,
   type PointPack,
 } from "../lib/points/packs-shared.ts";
@@ -27,6 +29,12 @@ test("percentage promotion computes discounted price accurately", () => {
     baseCents: 500,
     finalCents: 250,
     hasPromo: true,
+    hasPriceDiscount: true,
+    hasBonusPoints: false,
+    basePoints: 200,
+    bonusPoints: 0,
+    totalPoints: 200,
+    bonusPercent: 0,
     discountPercent: 50,
     savingsCents: 250,
   });
@@ -46,6 +54,12 @@ test("fixed promotional price overrides base price and computes savings percenta
     baseCents: 500,
     finalCents: 200,
     hasPromo: true,
+    hasPriceDiscount: true,
+    hasBonusPoints: false,
+    basePoints: 200,
+    bonusPoints: 0,
+    totalPoints: 200,
+    bonusPercent: 0,
     discountPercent: 60,
     savingsCents: 300,
   });
@@ -141,4 +155,76 @@ test("packFullCyclesEstimate and packValueSummary translate points into clear ap
   assert.equal(packValueSummary(30, "en"), "≈ 1 full application (fit + CV + letter)");
   assert.equal(packValueSummary(200, "fr"), "≈ 6 candidatures complètes");
   assert.equal(packValueSummary(500, "en"), "≈ 16 full applications");
+});
+
+test("bonus_points promo computes exact totals, percentages (+50%, +45.8%), badges, and expiry", () => {
+  const now = Date.parse("2027-01-02T12:00:00Z");
+  const decouverte: PointPack = {
+    id: "small",
+    points: 200,
+    usd_cents: 300,
+    active: true,
+    promo_type: "bonus_points",
+    promo_bonus_points: 100,
+    promo_label_fr: "Offre lancement",
+    promo_label_en: "Launch bonus",
+    promo_ends_at: "2027-02-01T00:00:00Z",
+  };
+  const essentiel: PointPack = {
+    id: "medium",
+    points: 1000,
+    usd_cents: 1000,
+    active: true,
+    promo_type: "bonus_points",
+    promo_bonus_points: 500,
+  };
+  const pro: PointPack = {
+    id: "large",
+    points: 2400,
+    usd_cents: 2000,
+    active: true,
+    promo_type: "bonus_points",
+    promo_bonus_points: 1100,
+  };
+
+  const p1 = effectivePackPrice(decouverte, now);
+  assert.equal(isPackPromoActive(decouverte, now), true);
+  assert.equal(p1.hasPromo, true);
+  assert.equal(p1.hasBonusPoints, true);
+  assert.equal(p1.hasPriceDiscount, false);
+  assert.equal(p1.basePoints, 200);
+  assert.equal(p1.bonusPoints, 100);
+  assert.equal(p1.totalPoints, 300);
+  assert.equal(p1.bonusPercent, 50);
+  assert.equal(p1.finalCents, 300);
+  assert.equal(packPromoBadgeText(p1, "Offre lancement", "fr"), "+100 pts offerts · Offre lancement");
+  assert.equal(packPromoBadgeText(p1, "Launch bonus", "en"), "+100 free pts · Launch bonus");
+
+  const p2 = effectivePackPrice(essentiel, now);
+  assert.equal(p2.totalPoints, 1500);
+  assert.equal(p2.bonusPercent, 50);
+
+  const p3 = effectivePackPrice(pro, now);
+  assert.equal(p3.totalPoints, 3500);
+  assert.equal(p3.bonusPercent, 45.8);
+
+  const expired = effectivePackPrice(decouverte, Date.parse("2027-03-01T00:00:00Z"));
+  assert.equal(expired.hasPromo, false);
+  assert.equal(expired.hasBonusPoints, false);
+  assert.equal(expired.bonusPoints, 0);
+  assert.equal(expired.totalPoints, 200);
+
+  assert.equal(isPackPromoActive({ ...decouverte, promo_bonus_points: 0 }, now), false);
+  assert.equal(isPackPromoActive({ ...decouverte, promo_bonus_points: null }, now), false);
+
+  assert.equal(
+    packTagline({ ...decouverte, tagline_fr: "Pour découvrir Career Studio.", tagline_en: "To discover Career Studio." }, "fr"),
+    "Pour découvrir Career Studio.",
+  );
+  assert.equal(
+    packTagline({ ...decouverte, tagline_fr: "Pour découvrir Career Studio.", tagline_en: "To discover Career Studio." }, "en"),
+    "To discover Career Studio.",
+  );
+  assert.equal(packTagline({ ...decouverte, tagline_fr: "Idéal pour une recherche active." }, "en"), "Idéal pour une recherche active.");
+  assert.equal(packTagline(decouverte, "fr"), "");
 });

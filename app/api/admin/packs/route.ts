@@ -12,15 +12,18 @@ const packFieldsSchema = z.object({
   id: packIdSchema,
   name_fr: z.string().trim().max(80).default(""),
   name_en: z.string().trim().max(80).default(""),
+  tagline_fr: z.string().trim().max(120).default(""),
+  tagline_en: z.string().trim().max(120).default(""),
   points: z.number().int().min(1).max(1_000_000),
   usd_cents: z.number().int().min(1).max(10_000_000),
   sort_order: z.number().int().min(0).max(10_000).default(100),
   featured: z.boolean().default(false),
   active: z.boolean().default(true),
   validity_days: z.number().int().min(1).max(3650).nullable().optional(),
-  promo_type: z.enum(["none", "percent", "fixed_price"]).default("none"),
+  promo_type: z.enum(["none", "percent", "fixed_price", "bonus_points"]).default("none"),
   promo_percent: z.number().int().min(1).max(95).nullable().optional(),
   promo_usd_cents: z.number().int().min(1).max(10_000_000).nullable().optional(),
+  promo_bonus_points: z.number().int().min(1).max(1_000_000).nullable().optional(),
   promo_label_fr: z.string().trim().max(60).default(""),
   promo_label_en: z.string().trim().max(60).default(""),
   promo_ends_at: z.string().trim().nullable().optional(),
@@ -105,6 +108,7 @@ function normalizePackRow(input: z.infer<typeof packFieldsSchema>) {
 
   let promoPercent: number | null = null;
   let promoUsdCents: number | null = null;
+  let promoBonusPoints: number | null = null;
   let promoLabelFr = input.promo_label_fr;
   let promoLabelEn = input.promo_label_en;
 
@@ -122,6 +126,16 @@ function normalizePackRow(input: z.infer<typeof packFieldsSchema>) {
       throw new PointsError("invalid_promo_price", 400);
     }
     promoUsdCents = input.promo_usd_cents;
+  } else if (input.promo_type === "bonus_points") {
+    if (
+      typeof input.promo_bonus_points !== "number" ||
+      !Number.isInteger(input.promo_bonus_points) ||
+      input.promo_bonus_points < 1 ||
+      input.promo_bonus_points > 1_000_000
+    ) {
+      throw new PointsError("invalid_promo_bonus", 400);
+    }
+    promoBonusPoints = input.promo_bonus_points;
   } else {
     promoLabelFr = "";
     promoLabelEn = "";
@@ -132,6 +146,8 @@ function normalizePackRow(input: z.infer<typeof packFieldsSchema>) {
     id: input.id,
     name_fr: input.name_fr,
     name_en: input.name_en,
+    tagline_fr: input.tagline_fr,
+    tagline_en: input.tagline_en,
     points: input.points,
     usd_cents: input.usd_cents,
     sort_order: input.sort_order,
@@ -141,6 +157,7 @@ function normalizePackRow(input: z.infer<typeof packFieldsSchema>) {
     promo_type: input.promo_type,
     promo_percent: promoPercent,
     promo_usd_cents: promoUsdCents,
+    promo_bonus_points: promoBonusPoints,
     promo_label_fr: promoLabelFr,
     promo_label_en: promoLabelEn,
     promo_ends_at: promoEndsAt,
@@ -193,17 +210,31 @@ export async function POST(request: Request) {
         .eq("id", payload.id);
       if (error) throw new PointsError("packs_unavailable", 503);
     } else if (payload.action === "clear_promo") {
-      const { error } = await db
+      let { error } = await db
         .from("points_packs")
         .update({
           promo_type: "none",
           promo_percent: null,
           promo_usd_cents: null,
+          promo_bonus_points: null,
           promo_label_fr: "",
           promo_label_en: "",
           promo_ends_at: null,
         })
         .eq("id", payload.id);
+      if (error && (error.code === "42703" || /promo_bonus_points/i.test(error.message ?? ""))) {
+        ({ error } = await db
+          .from("points_packs")
+          .update({
+            promo_type: "none",
+            promo_percent: null,
+            promo_usd_cents: null,
+            promo_label_fr: "",
+            promo_label_en: "",
+            promo_ends_at: null,
+          })
+          .eq("id", payload.id));
+      }
       if (error) throw new PointsError("packs_unavailable", 503);
     } else if (payload.action === "delete") {
       const { error } = await db.from("points_packs").delete().eq("id", payload.id);

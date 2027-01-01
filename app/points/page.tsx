@@ -6,8 +6,8 @@ import { accountAccess } from "@/lib/account-access";
 import { LanguageControls } from "@/components/preferences";
 import { getPublicLaunchPromo } from "@/lib/points/launch-promo";
 import { getPublicFullCycleCost, listPublicActivePacks } from "@/lib/points/packs";
-import { packValueSummary } from "@/lib/points/catalog";
-import { effectivePackPrice, effectivePackValidityDays, formatUsdCents, packDisplayName, packPromoLabel } from "@/lib/points/packs-shared";
+import { effectivePackPrice, effectivePackValidityDays } from "@/lib/points/packs-shared";
+import { PackCardBody, packCardClassName } from "@/components/pack-card-diff";
 
 export const dynamic = "force-dynamic";
 
@@ -80,36 +80,17 @@ export default async function PointsPage() {
           <div className="points-packs" style={{ marginTop: 12 }}>
             {packs.map((pack) => {
               const pricing = effectivePackPrice(pack);
-              const promoLabel = packPromoLabel(pack, locale);
               const isFeatured = pack.featured ?? pack.id === "medium";
               const cardValidityDays = effectivePackValidityDays(pack, promo.purchasedValidityDays);
               return (
-                <article className={`panel points-pack-card ${isFeatured ? "is-featured" : ""}`} key={pack.id}>
-                  <div className="points-pack-head">
-                    <h3>{packDisplayName(pack, locale)}</h3>
-                    {(isFeatured || pricing.hasPromo) && (
-                      <div className="points-pack-badges">
-                        {isFeatured && (
-                          <span className="points-pack-featured-badge">{text("Recommandé", "Recommended")}</span>
-                        )}
-                        {pricing.hasPromo && (
-                          <span className="points-pack-promo-badge">
-                            -{pricing.discountPercent}%{promoLabel ? ` · ${promoLabel}` : ""}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                  <p className="points-pack-points">{pack.points} points</p>
-                  {packValueSummary(pack.points, locale, fullCycleCost) && (
-                    <p className="points-pack-estimate">{packValueSummary(pack.points, locale, fullCycleCost)}</p>
-                  )}
-                  <div className="points-pack-price-row">
-                    <strong className="points-pack-price">{formatUsdCents(pricing.finalCents, locale)}</strong>
-                    {pricing.hasPromo && (
-                      <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>
-                    )}
-                  </div>
+                <article className={packCardClassName(isFeatured, pricing)} key={pack.id}>
+                  <PackCardBody
+                    pack={pack}
+                    pricing={pricing}
+                    locale={locale}
+                    fullCycleCost={fullCycleCost}
+                    isFeatured={isFeatured}
+                  />
                   <Link className={`button ${isFeatured ? "button-primary" : "button-outline"} points-pack-cta`} href="/login#connexion">
                     {text("Commencer", "Get started")}
                   </Link>

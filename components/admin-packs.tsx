@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { Coins, Package, Pencil, Percent, Plus, Power, Tag, Trash2, X } from "lucide-react";
 import { usePreferences } from "./preferences";
 import { useConfirmAction } from "./confirm-action";
-import { actionLabel, packValueSummary } from "@/lib/points/catalog";
+import { actionLabel } from "@/lib/points/catalog";
+import { PackCardBody, packCardClassName } from "@/components/pack-card-diff";
 import {
   dollarsToCents,
   effectivePackPrice,
@@ -12,7 +13,9 @@ import {
   formatUsdCents,
   isPackPromoActive,
   packDisplayName,
+  packPromoBadgeText,
   packPromoLabel,
+  packTagline,
   slugifyPackId,
   type PackPromoType,
   type PointPack,
@@ -22,6 +25,8 @@ type FormState = {
   id: string;
   nameFr: string;
   nameEn: string;
+  taglineFr: string;
+  taglineEn: string;
   points: string;
   priceUsd: string;
   sortOrder: string;
@@ -31,6 +36,7 @@ type FormState = {
   promoType: PackPromoType;
   promoPercent: string;
   promoPriceUsd: string;
+  promoBonusPoints: string;
   promoLabelFr: string;
   promoLabelEn: string;
   promoEndsAt: string;
@@ -40,6 +46,8 @@ const EMPTY_FORM: FormState = {
   id: "",
   nameFr: "",
   nameEn: "",
+  taglineFr: "",
+  taglineEn: "",
   points: "500",
   priceUsd: "10.00",
   sortOrder: "40",
@@ -49,6 +57,7 @@ const EMPTY_FORM: FormState = {
   promoType: "none",
   promoPercent: "50",
   promoPriceUsd: "",
+  promoBonusPoints: "50",
   promoLabelFr: "",
   promoLabelEn: "",
   promoEndsAt: "",
@@ -125,6 +134,8 @@ export function AdminPacks() {
       id: pack.id,
       nameFr: pack.name_fr ?? "",
       nameEn: pack.name_en ?? "",
+      taglineFr: pack.tagline_fr ?? "",
+      taglineEn: pack.tagline_en ?? "",
       points: String(pack.points),
       priceUsd: (pack.usd_cents / 100).toFixed(2),
       sortOrder: String(pack.sort_order ?? 100),
@@ -134,6 +145,7 @@ export function AdminPacks() {
       promoType: pack.promo_type ?? "none",
       promoPercent: pack.promo_percent ? String(pack.promo_percent) : "50",
       promoPriceUsd: pack.promo_usd_cents ? (pack.promo_usd_cents / 100).toFixed(2) : "",
+      promoBonusPoints: pack.promo_bonus_points ? String(pack.promo_bonus_points) : "50",
       promoLabelFr: pack.promo_label_fr ?? "",
       promoLabelEn: pack.promo_label_en ?? "",
       promoEndsAt: toLocalDatetimeInput(pack.promo_ends_at),
@@ -171,7 +183,9 @@ export function AdminPacks() {
             ),
           );
         } else if (code === "invalid_promo_percent") {
-          setError(tr("Le pourcentage de réduction doit être entre 1% et 95%.", "Discount percentage must be between 1% and 95%."));
+          setError(tr("Le pourcentage de réduction doit être entre 1% et 95%.", "Discount percentage must be between 1% et 95%."));
+        } else if (code === "invalid_promo_bonus") {
+          setError(tr("Le nombre de points bonus doit être un entier positif.", "Bonus points must be a positive whole number."));
         } else {
           setError(tr("Enregistrement impossible. Vérifiez les champs et la migration SQL.", "Could not save. Check inputs and SQL migration."));
         }
@@ -221,6 +235,7 @@ export function AdminPacks() {
 
     let promoPercent: number | null = null;
     let promoUsdCents: number | null = null;
+    let promoBonusPoints: number | null = null;
     if (form.promoType === "percent") {
       const pct = Number(form.promoPercent);
       if (!Number.isInteger(pct) || pct < 1 || pct > 95) {
@@ -240,6 +255,13 @@ export function AdminPacks() {
         return;
       }
       promoUsdCents = pCents;
+    } else if (form.promoType === "bonus_points") {
+      const bonus = Number(form.promoBonusPoints);
+      if (!Number.isInteger(bonus) || bonus < 1 || bonus > 1_000_000) {
+        setError(tr("Points bonus invalides (entier supérieur à 0).", "Invalid bonus points (whole number > 0)."));
+        return;
+      }
+      promoBonusPoints = bonus;
     }
 
     let customValidityDays: number | null = null;
@@ -258,6 +280,8 @@ export function AdminPacks() {
         id: slug,
         name_fr: form.nameFr,
         name_en: form.nameEn,
+        tagline_fr: form.taglineFr,
+        tagline_en: form.taglineEn,
         points: pointsNum,
         usd_cents: baseCents,
         sort_order: Number.isInteger(sortNum) ? Math.max(0, Math.min(10000, sortNum)) : 100,
@@ -267,6 +291,7 @@ export function AdminPacks() {
         promo_type: form.promoType,
         promo_percent: promoPercent,
         promo_usd_cents: promoUsdCents,
+        promo_bonus_points: promoBonusPoints,
         promo_label_fr: form.promoLabelFr,
         promo_label_en: form.promoLabelEn,
         promo_ends_at: form.promoEndsAt ? new Date(form.promoEndsAt).toISOString() : null,
@@ -282,6 +307,8 @@ export function AdminPacks() {
     id: editingId ?? (slugifyPackId(form.id || "preview") || "preview"),
     name_fr: form.nameFr,
     name_en: form.nameEn,
+    tagline_fr: form.taglineFr,
+    tagline_en: form.taglineEn,
     points: Math.max(1, Number(form.points) || 200),
     validity_days:
       parsedPreviewValidity && Number.isInteger(parsedPreviewValidity) && parsedPreviewValidity >= 1 && parsedPreviewValidity <= 3650
@@ -293,12 +320,12 @@ export function AdminPacks() {
     promo_type: form.promoType,
     promo_percent: form.promoType === "percent" ? Number(form.promoPercent) || null : null,
     promo_usd_cents: form.promoType === "fixed_price" ? dollarsToCents(form.promoPriceUsd) : null,
+    promo_bonus_points: form.promoType === "bonus_points" ? Number(form.promoBonusPoints) || null : null,
     promo_label_fr: form.promoLabelFr,
     promo_label_en: form.promoLabelEn,
     promo_ends_at: form.promoEndsAt ? new Date(form.promoEndsAt).toISOString() : null,
   };
   const previewPrice = effectivePackPrice(previewPack);
-  const previewPromoLabel = packPromoLabel(previewPack, locale);
 
   return (
     <section className="registration-page">
@@ -570,6 +597,26 @@ export function AdminPacks() {
             />
           </label>
           <label className="form-field">
+            <span>{tr("Slogan / description courte (FR, optionnel)", "Tagline / short subtitle (FR, optional)")}</span>
+            <input
+              type="text"
+              maxLength={120}
+              value={form.taglineFr}
+              onChange={(e) => setForm((f) => ({ ...f, taglineFr: e.target.value }))}
+              placeholder="ex. Idéal pour une recherche active."
+            />
+          </label>
+          <label className="form-field">
+            <span>{tr("Slogan / description courte (EN, optionnel)", "Tagline / short subtitle (EN, optional)")}</span>
+            <input
+              type="text"
+              maxLength={120}
+              value={form.taglineEn}
+              onChange={(e) => setForm((f) => ({ ...f, taglineEn: e.target.value }))}
+              placeholder="e.g. Ideal for an active job search."
+            />
+          </label>
+          <label className="form-field">
             <span>{tr("Nombre de points *", "Points *")}</span>
             <input
               type="number"
@@ -648,6 +695,7 @@ export function AdminPacks() {
                 <option value="none">{tr("Aucune promotion", "No promotion")}</option>
                 <option value="percent">{tr("Réduction en pourcentage (%)", "Percentage discount (%)")}</option>
                 <option value="fixed_price">{tr("Nouveau prix fixe (€)", "Fixed promotional price (€)")}</option>
+                <option value="bonus_points">{tr("Points gratuits bonus (+pts)", "Free bonus points (+pts)")}</option>
               </select>
             </label>
 
@@ -678,6 +726,41 @@ export function AdminPacks() {
                   placeholder="2.00"
                 />
               </label>
+            )}
+
+            {form.promoType === "bonus_points" && (
+              <div className="form-field" style={{ display: "grid", gap: 6 }}>
+                <label style={{ display: "grid", gap: 4 }}>
+                  <span>{tr("Points gratuits offerts *", "Free bonus points *")}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    required
+                    value={form.promoBonusPoints}
+                    onChange={(e) => setForm((f) => ({ ...f, promoBonusPoints: e.target.value }))}
+                    placeholder="100"
+                  />
+                </label>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {[25, 50, 100, 500, 1100].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      className="button button-outline small-button"
+                      onClick={() => setForm((f) => ({ ...f, promoBonusPoints: String(preset) }))}
+                    >
+                      +{preset}
+                    </button>
+                  ))}
+                </div>
+                {previewPrice.hasBonusPoints && (
+                  <small style={{ color: "var(--primary)", fontWeight: 600 }}>
+                    {previewPrice.basePoints} → {previewPrice.totalPoints} points (+{previewPrice.bonusPoints}{" "}
+                    {tr("offerts", "free")} · +{previewPrice.bonusPercent}%)
+                  </small>
+                )}
+              </div>
             )}
 
             {form.promoType !== "none" && (
@@ -719,39 +802,15 @@ export function AdminPacks() {
           <small style={{ display: "block", marginBottom: 6, opacity: 0.75 }}>
             {tr("Aperçu de la carte utilisateur", "User card preview")}
           </small>
-          <article className={`panel points-pack-card ${previewPack.featured ? "is-featured" : ""}`} style={{ maxWidth: 320 }}>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 6 }}>
-              {previewPack.featured && (
-                <span className="points-pack-featured-badge">{tr("Recommandé", "Recommended")}</span>
-              )}
-              {previewPrice.hasPromo && (
-                <span className="points-pack-promo-badge">
-                  -{previewPrice.discountPercent}%{previewPromoLabel ? ` · ${previewPromoLabel}` : ""}
-                </span>
-              )}
-            </div>
-            <h3 style={{ margin: "0 0 4px" }}>{packDisplayName(previewPack, locale)}</h3>
-            <p style={{ margin: "0 0 4px", opacity: 0.8 }}>{previewPack.points} points</p>
-            {packValueSummary(
-              previewPack.points,
-              locale,
-              (prices.analyze_job ?? 10) + (prices.rewrite_cv ?? 10) + (prices.generate_letter ?? 10),
-            ) && (
-              <p className="points-pack-estimate" style={{ margin: "0 0 8px" }}>
-                {packValueSummary(
-                  previewPack.points,
-                  locale,
-                  (prices.analyze_job ?? 10) + (prices.rewrite_cv ?? 10) + (prices.generate_letter ?? 10),
-                )}
-              </p>
-            )}
-            <div className="points-pack-price-row">
-              {previewPrice.hasPromo && (
-                <span className="points-pack-old-price">{formatUsdCents(previewPrice.baseCents, locale)}</span>
-              )}
-              <strong className="points-pack-price">{formatUsdCents(previewPrice.finalCents, locale)}</strong>
-            </div>
-            <p style={{ margin: "6px 0 0", fontSize: "0.88rem" }}>
+          <article className={packCardClassName(Boolean(previewPack.featured), previewPrice)} style={{ maxWidth: 340 }}>
+            <PackCardBody
+              pack={previewPack}
+              pricing={previewPrice}
+              locale={locale}
+              fullCycleCost={(prices.analyze_job ?? 10) + (prices.rewrite_cv ?? 10) + (prices.generate_letter ?? 10)}
+              isFeatured={Boolean(previewPack.featured)}
+            />
+            <p className="points-pack-validity" style={{ marginTop: 8 }}>
               {tr(
                 `Valable ${effectivePackValidityDays(previewPack, Number(purchasedValidityDays) || 365)} jours`,
                 `Valid ${effectivePackValidityDays(previewPack, Number(purchasedValidityDays) || 365)} days`,
@@ -792,8 +851,8 @@ export function AdminPacks() {
                       </span>
                       {pack.featured && <span className="admin-badge ai">{tr("Recommandé", "Recommended")}</span>}
                       {promoLive && (
-                        <span className="points-pack-promo-badge">
-                          -{pricing.discountPercent}%{label ? ` · ${label}` : ""}
+                        <span className={pricing.hasBonusPoints ? "points-pack-bonus-badge" : "points-pack-promo-badge"}>
+                          {packPromoBadgeText(pricing, label, locale)}
                         </span>
                       )}
                       {promoConfigured && !promoLive && (
@@ -806,16 +865,30 @@ export function AdminPacks() {
                       )}
                     </div>
                     <strong>
-                      {packDisplayName(pack, locale)} — {pack.points} points
+                      {packDisplayName(pack, locale)} —{" "}
+                      {pricing.hasBonusPoints ? (
+                        <>
+                          <span className="points-pack-old-points">{pricing.basePoints}</span> →{" "}
+                          <span className="points-pack-new-points">{pricing.totalPoints} points</span>{" "}
+                          <span className="points-pack-delta-pill">
+                            +{pricing.bonusPoints} {tr("offerts", "free")}
+                          </span>
+                        </>
+                      ) : (
+                        `${pack.points} points`
+                      )}
                     </strong>
+                    {packTagline(pack, locale) && (
+                      <small style={{ display: "block", opacity: 0.85 }}>{packTagline(pack, locale)}</small>
+                    )}
                     <small>
                       ID: <code>{pack.id}</code> · {tr("Ordre", "Order")}: {pack.sort_order ?? 100} ·{" "}
-                      {pricing.hasPromo ? (
+                      {pricing.hasPriceDiscount ? (
                         <>
                           <span style={{ textDecoration: "line-through", opacity: 0.65 }}>
                             {formatUsdCents(pricing.baseCents, locale)}
                           </span>{" "}
-                          <strong>{formatUsdCents(pricing.finalCents, locale)}</strong>
+                          → <strong>{formatUsdCents(pricing.finalCents, locale)}</strong>
                         </>
                       ) : (
                         <strong>{formatUsdCents(pricing.baseCents, locale)}</strong>

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { checkOrigin, pointFailure, pointsDb, PointsError, pointsSession } from "@/lib/points/server";
 import { createStripeCheckoutSession } from "@/lib/stripe";
-import { effectivePackValidityDays, type PointPack } from "@/lib/points/packs-shared";
+import { effectivePackPrice, effectivePackValidityDays, type PointPack } from "@/lib/points/packs-shared";
 import { recordProductEvent } from "@/lib/telemetry";
 
 export const runtime = "nodejs";
@@ -42,6 +42,7 @@ export async function POST(request: Request) {
     }
 
     const pack = packRes.data as PointPack;
+    const pricing = effectivePackPrice(pack);
     const effectiveValidityDays = effectivePackValidityDays(pack, validityDays);
 
     const session = await createStripeCheckoutSession({
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
       siteUrl,
     });
 
-    void recordProductEvent(user.id, "checkout_started", { packId: pack.id, points: pack.points });
+    void recordProductEvent(user.id, "checkout_started", { packId: pack.id, points: pricing.totalPoints });
     return Response.json({ url: session.url, sessionId: session.id }, { headers });
   } catch (e) {
     return pointFailure(e);
