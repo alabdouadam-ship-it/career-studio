@@ -78,12 +78,12 @@ export function packValueSummary(points: number, locale: string, cycleCost = 30)
   if (cycles <= 0) return "";
   if (locale === "fr") {
     return cycles === 1
-      ? "≈ 1 candidature complète (analyse + CV + lettre)"
-      : `≈ ${cycles} candidatures complètes`;
+      ? "1 candidature complète (analyse + CV + lettre)"
+      : `Jusqu’à ${cycles} candidatures complètes`;
   }
   return cycles === 1
-    ? "≈ 1 full application (fit + CV + letter)"
-    : `≈ ${cycles} full applications`;
+    ? "1 complete application (analysis + CV + letter)"
+    : `Up to ${cycles} complete applications`;
 }
 export function effectiveActionPrice(
   action: PointAction,

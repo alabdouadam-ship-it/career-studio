@@ -869,10 +869,7 @@ export function AdminPacks() {
                       {pricing.hasBonusPoints ? (
                         <>
                           <span className="points-pack-old-points">{pricing.basePoints}</span> →{" "}
-                          <span className="points-pack-new-points">{pricing.totalPoints} points</span>{" "}
-                          <span className="points-pack-delta-pill">
-                            +{pricing.bonusPoints} {tr("offerts", "free")}
-                          </span>
+                          <span className="points-pack-new-points">{pricing.totalPoints} points</span>
                         </>
                       ) : (
                         `${pack.points} points`

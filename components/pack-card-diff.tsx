@@ -1,5 +1,5 @@
 import { Gift } from "lucide-react";
-import { packFullCyclesEstimate, packValueSummary } from "@/lib/points/catalog";
+import { packValueSummary } from "@/lib/points/catalog";
 import {
   formatUsdCents,
   packDisplayName,
@@ -37,13 +37,6 @@ export function PackCardBody({
   const promoLabel = packPromoLabel(pack, locale);
   const badgeText = packPromoBadgeText(pricing, promoLabel, locale);
   const estimate = packValueSummary(pricing.totalPoints, locale, fullCycleCost);
-  const extraApps = pricing.hasBonusPoints
-    ? Math.max(
-        0,
-        packFullCyclesEstimate(pricing.totalPoints, fullCycleCost) -
-          packFullCyclesEstimate(pricing.basePoints, fullCycleCost),
-      )
-    : 0;
 
   return (
     <>
@@ -78,25 +71,12 @@ export function PackCardBody({
           <span className="points-pack-old-points">{fmtNum(pricing.basePoints)}</span>
           <span className="points-pack-diff-arrow" aria-hidden="true">→</span>
           <strong className="points-pack-new-points">{fmtNum(pricing.totalPoints)} points</strong>
-          <span className="points-pack-delta-pill">
-            +{fmtNum(pricing.bonusPoints)} {fr ? "offerts" : "free"} (+{pricing.bonusPercent}%)
-          </span>
         </div>
       ) : (
         <p className="points-pack-points">{fmtNum(pricing.basePoints)} points</p>
       )}
 
-      {estimate && (
-        <p className="points-pack-estimate">
-          {estimate}
-          {extraApps > 0 && (
-            <span className="points-pack-estimate-bonus">
-              {" "}
-              (+{extraApps} {fr ? (extraApps > 1 ? "offertes" : "offerte") : "free"})
-            </span>
-          )}
-        </p>
-      )}
+      {estimate && <p className="points-pack-estimate">{estimate}</p>}
 
       <div className="points-pack-price-row">
         {pricing.hasPriceDiscount ? (

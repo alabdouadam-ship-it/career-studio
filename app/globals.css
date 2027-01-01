@@ -5616,9 +5616,10 @@ html[data-ui-theme="dark"] .hub-tab { color: var(--muted-foreground); }
   color: #065f46;
 }
 .points-pack-estimate {
-  margin: 4px 0 0;
-  font-size: 0.84rem;
-  font-weight: 600;
+  margin: 8px 0 4px;
+  font-size: 0.94rem;
+  font-weight: 700;
+  line-height: 1.35;
   color: var(--primary);
 }
 .points-pack-estimate-bonus {

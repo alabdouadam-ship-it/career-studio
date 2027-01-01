@@ -151,10 +151,11 @@ test("packFullCyclesEstimate and packValueSummary translate points into clear ap
   assert.equal(packFullCyclesEstimate(500), 16);
   assert.equal(packFullCyclesEstimate(1100), 36);
   assert.equal(packFullCyclesEstimate(0), 0);
-  assert.equal(packValueSummary(30, "fr"), "≈ 1 candidature complète (analyse + CV + lettre)");
-  assert.equal(packValueSummary(30, "en"), "≈ 1 full application (fit + CV + letter)");
-  assert.equal(packValueSummary(200, "fr"), "≈ 6 candidatures complètes");
-  assert.equal(packValueSummary(500, "en"), "≈ 16 full applications");
+  assert.equal(packValueSummary(30, "fr"), "1 candidature complète (analyse + CV + lettre)");
+  assert.equal(packValueSummary(30, "en"), "1 complete application (analysis + CV + letter)");
+  assert.equal(packValueSummary(200, "fr"), "Jusqu’à 6 candidatures complètes");
+  assert.equal(packValueSummary(500, "en"), "Up to 16 complete applications");
+  assert.equal(packValueSummary(1500, "fr"), "Jusqu’à 50 candidatures complètes");
 });
 
 test("bonus_points promo computes exact totals, percentages (+50%, +45.8%), badges, and expiry", () => {

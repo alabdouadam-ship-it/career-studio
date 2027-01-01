@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from "./ui/dialog";
-import { Check, CheckCircle2, Coins, Copy, Download, HelpCircle, History, RefreshCw } from "lucide-react";
+import { CalendarClock, Check, CheckCircle2, Coins, Copy, Download, HelpCircle, History, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { usePreferences } from "@/components/preferences";
 import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, type Wallet, type PointAction } from "@/lib/points/catalog";
@@ -301,6 +301,7 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
   const [resultOpen,setResultOpen]=useState(false),[resultBusy,setResultBusy]=useState(false),[resultError,setResultError]=useState(false);
   const [pricingOpen, setPricingOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [expiryOpen, setExpiryOpen] = useState(false);
   const resultSequence=useRef(0),resultTrigger=useRef<HTMLButtonElement|null>(null);
   const formattedResult = useMemo(
     () => (resultPayload ? formatOperationResult(resultPayload.action, resultPayload.result, fr ? "fr" : "en") : null),
@@ -482,9 +483,18 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
       })()}
       <section className="panel points-summary">
         <div>
-          <h2>{data.balance} points</h2>
+          <div className="points-summary-balance-row">
+            <h2>{data.balance} points</h2>
+            <button
+              type="button"
+              className="button button-outline small-button points-expiry-button"
+              onClick={() => setExpiryOpen(true)}
+            >
+              <CalendarClock size={15} aria-hidden="true" />
+              {fr ? "Validité" : "Expiry"}
+            </button>
+          </div>
           <p>{fr ? "Disponibles" : "Available"}{data.reserved>0 && ` · ${data.reserved} ${fr ? "réservés pour des opérations en cours" : "reserved for ongoing operations"}`}</p>
-          {data.voiceFree && <div style={{marginTop:10}}><p style={{margin:0}}><strong>{fr ? "Audio offert" : "Included voice time"} : {formatVoiceMinutes(data.voiceFree.remainingSeconds, locale)} / {formatVoiceMinutes(data.voiceFree.totalSeconds, locale)}</strong></p><progress max={Math.max(1, data.voiceFree.totalSeconds)} value={data.voiceFree.remainingSeconds} style={{width:"100%",maxWidth:280,height:8}} aria-label={fr ? "Temps audio offert restant" : "Remaining free voice time"} /><small style={{display:"block",color:"var(--muted-foreground)"}}>{fr ? "2 h offertes sans expiration + 5 min / 10 points consommés (300 min max, puis 1 pt / min)." : "2 h free with no expiry + 5 min per 10 points spent (300 min max, then 1 pt / min)."}</small></div>}
         </div>
         <div className="points-summary-actions">
           <div className="points-summary-icon-row">
@@ -538,7 +548,35 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
           </>;
         })()}
       </section>
-      <section className="panel"><h2>{fr ? "Validité de mes points" : "Point expiry"}</h2><p>{fr ? "Les points qui expirent en premier sont utilisés en premier. Un nouvel achat ne prolonge pas les anciens lots. Les minutes audio offertes n’expirent jamais." : "Points expiring first are spent first. A new purchase does not extend existing lots. Free voice minutes never expire."}</p>{data.lots.length === 0 ? <p>{fr ? "Aucun lot disponible." : "No available lots."}</p> : <ul className="points-lots">{data.lots.map(lot => <li key={lot.id}><strong>{lot.remaining} points</strong><span>{fr ? "Expiration" : "Expires"} : {date(lot.expires_at)}</span></li>)}</ul>}</section>
+      {expiryOpen && (
+        <Dialog open onOpenChange={setExpiryOpen}>
+          <DialogContent scrollable className="profile-share-dialog points-info-dialog" closeLabel={fr ? "Fermer" : "Close"}>
+            <DialogHeader>
+              <DialogTitle>{fr ? "Validité de mes points" : "Point expiry"}</DialogTitle>
+              <DialogDescription>
+                {fr
+                  ? "Les points qui expirent en premier sont utilisés en premier. Un nouvel achat ne prolonge pas les anciens lots."
+                  : "Points expiring first are spent first. A new purchase does not extend existing lots."}
+              </DialogDescription>
+            </DialogHeader>
+            {data.lots.length === 0 ? (
+              <p>{fr ? "Aucun lot disponible." : "No available lots."}</p>
+            ) : (
+              <ul className="points-lots">
+                {data.lots.map((lot) => (
+                  <li key={lot.id}>
+                    <strong>{lot.remaining} points</strong>
+                    <span>{fr ? "Expiration" : "Expires"} : {date(lot.expires_at)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <button type="button" className="button button-quiet" onClick={() => setExpiryOpen(false)}>
+              {fr ? "Fermer" : "Close"}
+            </button>
+          </DialogContent>
+        </Dialog>
+      )}
       {pricingOpen && (() => {
         const analyzePrice = data.prices.analyze_job ?? 10;
         const cvPrice = data.prices.rewrite_cv ?? 10;
@@ -664,6 +702,15 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
                   <details className="points-pricing-details">
                     <summary>{fr ? "Voir les bonus et limites audio" : "View voice rewards and limits"}</summary>
                     <ul className="points-pricing-rows">
+                      {data.voiceFree && (
+                        <li>
+                          <span>{fr ? "Votre solde audio offert" : "Your remaining free voice"}</span>
+                          <strong>
+                            {formatVoiceMinutes(data.voiceFree.remainingSeconds, locale)} /{" "}
+                            {formatVoiceMinutes(data.voiceFree.totalSeconds, locale)}
+                          </strong>
+                        </li>
+                      )}
                       <li>
                         <span>{fr ? "Crédit de bienvenue" : "Welcome allowance"}</span>
                         <strong>{fr ? "2 h offertes, sans expiration" : "2 h free, no expiry"}</strong>
