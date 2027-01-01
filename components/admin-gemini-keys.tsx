@@ -356,7 +356,7 @@ export function AdminGeminiKeys() {
                   maxLength={120}
                   value={models.aiModel}
                   onChange={(e) => setModels((m) => ({ ...m, aiModel: e.target.value }))}
-                  placeholder={eff?.aiModel || "gemini-3.8-flash"}
+                  placeholder={eff?.aiModel || "mistral-5-flash"}
                 />
               </label>
               <label className="form-field">
@@ -366,7 +366,7 @@ export function AdminGeminiKeys() {
                   maxLength={300}
                   value={models.aiFallbackModel}
                   onChange={(e) => setModels((m) => ({ ...m, aiFallbackModel: e.target.value }))}
-                  placeholder={eff?.aiFallbackModel || "gemini-3.1-flash-lite"}
+                  placeholder={eff?.aiFallbackModel || "mistral-5-flash"}
                 />
               </label>
               <label className="form-field">
@@ -376,7 +376,7 @@ export function AdminGeminiKeys() {
                   maxLength={120}
                   value={models.aiFastModel}
                   onChange={(e) => setModels((m) => ({ ...m, aiFastModel: e.target.value }))}
-                  placeholder={eff?.aiFastModel || "gemini-3.1-flash-lite"}
+                  placeholder={eff?.aiFastModel || "mistral-5-nano"}
                 />
               </label>
               <label className="form-field">

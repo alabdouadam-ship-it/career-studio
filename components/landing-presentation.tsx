@@ -25,7 +25,7 @@ import {
 } from "lucide-react";
 import { usePreferences } from "./preferences";
 import type { PublicLaunchPromo } from "@/lib/points/launch-promo-shared";
-import { packFreeVoiceMinutes, packValueSummary } from "@/lib/points/catalog";
+import { packValueSummary } from "@/lib/points/catalog";
 import {
   effectivePackPrice,
   effectivePackValidityDays,
@@ -40,7 +40,7 @@ export function LandingPresentation({
   registrationOpen = false,
   launchPromo,
   packs = [],
-  fullCycleCost = 40,
+  fullCycleCost = 30,
 }: {
   registrationOpen?: boolean;
   launchPromo?: PublicLaunchPromo;
@@ -809,8 +809,8 @@ export function LandingPresentation({
           <h2>{tr("Payez uniquement ce que vous utilisez. Sans abonnement.", "Pay only for what you use. No subscription.")}</h2>
           <p>
             {tr(
-              `Points de bienvenue valables ${welcomeDays} jours + 2 h d’audio offertes sans expiration. Chaque pack acheté est valable ${defaultPurchasedDays} jours par défaut et chaque tranche de 10 points consommés ajoute +5 min d’audio offertes.`,
-              `Welcome points valid ${welcomeDays} days + 2 free hours of voice that never expire. Purchased packs are valid ${defaultPurchasedDays} days by default and every 10 points spent adds +5 free voice minutes.`,
+              `Points de bienvenue valables ${welcomeDays} jours + 2 h d’audio offertes sans expiration. Chaque pack acheté est valable ${defaultPurchasedDays} jours par défaut.`,
+              `Welcome points valid ${welcomeDays} days + 2 free hours of voice that never expire. Purchased packs are valid ${defaultPurchasedDays} days by default.`,
             )}
           </p>
         </div>
@@ -860,9 +860,6 @@ export function LandingPresentation({
                       <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>
                     )}
                   </div>
-                  <p className="points-pack-voice">
-                    +{packFreeVoiceMinutes(pack.points)} {tr("min audio offertes", "free voice min")}
-                  </p>
                   <a
                     className={`button ${isFeatured ? "button-primary" : "button-outline"} points-pack-cta`}
                     href={registrationOpen ? "#connexion" : "#invitation"}

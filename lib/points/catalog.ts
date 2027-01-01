@@ -68,21 +68,21 @@ export function transcribeMinutesForSeconds(seconds: number): number {
   if (!Number.isFinite(seconds) || seconds <= 0) return 1;
   return Math.max(1, Math.min(5, Math.ceil(seconds / 60)));
 }
-export function packFullCyclesEstimate(points: number, cycleCost = 40): number {
+export function packFullCyclesEstimate(points: number, cycleCost = 30): number {
   return Number.isFinite(points) && points > 0 && Number.isFinite(cycleCost) && cycleCost > 0
     ? Math.floor(points / cycleCost)
     : 0;
 }
-export function packValueSummary(points: number, locale: string, cycleCost = 40): string {
+export function packValueSummary(points: number, locale: string, cycleCost = 30): string {
   const cycles = packFullCyclesEstimate(points, cycleCost);
   if (cycles <= 0) return "";
   if (locale === "fr") {
     return cycles === 1
-      ? "≈ 1 candidature complète (analyse + CV + lettre + entretien)"
+      ? "≈ 1 candidature complète (analyse + CV + lettre)"
       : `≈ ${cycles} candidatures complètes`;
   }
   return cycles === 1
-    ? "≈ 1 full application (fit + CV + letter + interview)"
+    ? "≈ 1 full application (fit + CV + letter)"
     : `≈ ${cycles} full applications`;
 }
 export function effectiveActionPrice(

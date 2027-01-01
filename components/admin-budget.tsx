@@ -21,13 +21,21 @@ type Snapshot = {
 type UserHit = { id: string; email: string | null; name: string };
 
 const EMPTY_RATE: ModelRate = {
-  provider: "gemini",
+  provider: "mistral",
   model: "",
   kind: "text",
   inputUsdPerMillion: 0,
   outputUsdPerMillion: 0,
   audioUsdPerMinute: 0,
 };
+
+const PRESET_CURRENT_RATES: ModelRate[] = [
+  { provider: "mistral", model: "mistral-5-flash", kind: "text", inputUsdPerMillion: 0.231, outputUsdPerMillion: 0.66, audioUsdPerMinute: 0 },
+  { provider: "mistral", model: "mistral-5-nano", kind: "text", inputUsdPerMillion: 0.1155, outputUsdPerMillion: 0.33, audioUsdPerMinute: 0 },
+  { provider: "gemini", model: "gemini-3.8-flash", kind: "text", inputUsdPerMillion: 1.5, outputUsdPerMillion: 7.5, audioUsdPerMinute: 0 },
+  { provider: "gemini", model: "gemini-3.1-flash-lite", kind: "text", inputUsdPerMillion: 0.25, outputUsdPerMillion: 1.5, audioUsdPerMinute: 0 },
+  { provider: "gemini", model: "gemini-3.1-flash-lite", kind: "audio", inputUsdPerMillion: 0, outputUsdPerMillion: 0, audioUsdPerMinute: 0.001 },
+];
 
 export function AdminBudget() {
   const { locale } = usePreferences();
@@ -342,7 +350,7 @@ export function AdminBudget() {
                       rateRows.map((row, idx) => (
                         <tr key={idx}>
                           <td><input value={row.provider} onChange={(e) => syncRows(rateRows.map((r, i) => (i === idx ? { ...r, provider: e.target.value } : r)))} /></td>
-                          <td><input value={row.model} onChange={(e) => syncRows(rateRows.map((r, i) => (i === idx ? { ...r, model: e.target.value } : r)))} placeholder="gemini-3.8-flash" /></td>
+                          <td><input value={row.model} onChange={(e) => syncRows(rateRows.map((r, i) => (i === idx ? { ...r, model: e.target.value } : r)))} placeholder="mistral-5-flash" /></td>
                           <td>
                             <select value={row.kind} onChange={(e) => syncRows(rateRows.map((r, i) => (i === idx ? { ...r, kind: e.target.value as "text" | "audio" } : r)))}>
                               <option value="text">text</option>
@@ -367,6 +375,19 @@ export function AdminBudget() {
                 <button type="button" className="button button-outline" onClick={() => syncRows([...rateRows, { ...EMPTY_RATE }])}>
                   <Plus size={15} /> {t("Ajouter un modèle", "Add model rate")}
                 </button>
+                <button
+                  type="button"
+                  className="button button-outline"
+                  onClick={() => {
+                    const keyOf = (r: ModelRate) => `${r.provider}::${r.model}::${r.kind}`;
+                    const merged = new Map<string, ModelRate>();
+                    for (const row of rateRows) merged.set(keyOf(row), row);
+                    for (const preset of PRESET_CURRENT_RATES) merged.set(keyOf(preset), { ...preset });
+                    syncRows(Array.from(merged.values()));
+                  }}
+                >
+                  {t("Charger tarifs Mistral EU + Gemini 2027", "Load Mistral EU + Gemini 2027 preset")}
+                </button>
               </div>
 
               <details>
@@ -380,7 +401,7 @@ export function AdminBudget() {
 
               <label>
                 {t("Motif de modification des seuils/tarifs (obligatoire)", "Reason for threshold/rate change (required)")}
-                <input maxLength={300} minLength={3} required value={settingsReason} onChange={(e) => setSettingsReason(e.target.value)} placeholder={t("Ex. mise à jour des tarifs Gemini 2027", "E.g. 2027 Gemini rate update")} />
+                <input maxLength={300} minLength={3} required value={settingsReason} onChange={(e) => setSettingsReason(e.target.value)} placeholder={t("Ex. mise à jour des tarifs Mistral EU + Gemini 2027", "E.g. Mistral EU + Gemini 2027 rate update")} />
               </label>
               <button className="button button-primary" disabled={!dirty || !jsonValid || settingsReason.trim().length < 3} onClick={() => void save("settings")}>
                 {t("Vérifier et enregistrer", "Review and save")}

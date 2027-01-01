@@ -29,7 +29,7 @@ export async function listPublicActivePacks(): Promise<PointPack[]> {
   return [];
 }
 
-const CYCLE_ACTIONS = ["analyze_job", "rewrite_cv", "generate_letter", "prepare_interview"] as const;
+const CYCLE_ACTIONS = ["analyze_job", "rewrite_cv", "generate_letter"] as const;
 
 export async function getPublicFullCycleCost(): Promise<number> {
   try {
@@ -51,5 +51,5 @@ export async function getPublicFullCycleCost(): Promise<number> {
   } catch {
     // Fall back safely to default full-cycle cost.
   }
-  return 40;
+  return 30;
 }

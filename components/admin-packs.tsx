@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Coins, Package, Pencil, Percent, Plus, Power, Tag, Trash2, X } from "lucide-react";
 import { usePreferences } from "./preferences";
 import { useConfirmAction } from "./confirm-action";
-import { ACTIONS, actionLabel, packFreeVoiceMinutes } from "@/lib/points/catalog";
+import { actionLabel, packValueSummary } from "@/lib/points/catalog";
 import {
   dollarsToCents,
   effectivePackPrice,
@@ -395,49 +395,127 @@ export function AdminPacks() {
           </form>
 
           <section className="panel">
-            <h2>{tr("Coût en points par action IA", "Point cost per AI action")}</h2>
-            <p>
-              {tr(
-                "Les modifications s’appliquent aux prochaines opérations IA.",
-                "Changes apply to upcoming AI operations.",
-              )}
-            </p>
-            <ul className="registration-list" style={{ marginTop: 12 }}>
-              {Object.keys(ACTIONS).map((actionKey) => (
-                <li key={actionKey}>
-                  <div className="registration-person" style={{ flex: 1 }}>
-                    <strong>{actionLabel(actionKey, locale)}</strong>
-                    <small><code>{actionKey}</code></small>
+            {(() => {
+              const fullCycleCost =
+                (prices.analyze_job ?? 10) +
+                (prices.rewrite_cv ?? 10) +
+                (prices.generate_letter ?? 10);
+              const groups: Array<{
+                title: string;
+                note?: string;
+                items: Array<{ key: string; hint?: string }>;
+              }> = [
+                {
+                  title: tr("Coût d’une candidature", "Application deliverables"),
+                  note: tr(
+                    `Candidature complète : ${fullCycleCost} pts (analyse + CV + lettre)`,
+                    `Complete application: ${fullCycleCost} pts (analysis + CV + letter)`,
+                  ),
+                  items: [
+                    { key: "analyze_job" },
+                    { key: "rewrite_cv" },
+                    { key: "generate_letter" },
+                  ],
+                },
+                {
+                  title: tr("Services d’entretien (indépendants)", "Interview services (independent)"),
+                  items: [
+                    { key: "prepare_interview" },
+                    { key: "interview_report" },
+                  ],
+                },
+                {
+                  title: tr("Profil & audio (quotas gratuits puis tarif)", "Profile & voice (free quotas, then rate)"),
+                  items: [
+                    {
+                      key: "extract_profile",
+                      hint: tr("3/jour · 15/mois gratuits, puis ce tarif", "3/day · 15/month free, then this price"),
+                    },
+                    {
+                      key: "structure_experience",
+                      hint: tr("30/mois gratuits, puis ce tarif", "30/month free, then this price"),
+                    },
+                    {
+                      key: "review_experience",
+                      hint: tr("30/mois gratuits, puis ce tarif", "30/month free, then this price"),
+                    },
+                    {
+                      key: "regenerate_experience",
+                      hint: tr("3 essais gratuits, puis ce tarif", "3 free retries, then this price"),
+                    },
+                    {
+                      key: "transcribe",
+                      hint: tr("2 h offertes + 5 min / 10 pts (300 min max), puis ce tarif / min", "2 h free + 5 min / 10 pts (300 min max), then this price / min"),
+                    },
+                    {
+                      key: "contextualize_transcript",
+                      hint: tr("Gratuit (limite équitable 200/mois)", "Free (200/month fair-use cap)"),
+                    },
+                  ],
+                },
+              ];
+
+              return (
+                <>
+                  <h2>{tr("Coût en points par action IA", "Point cost per AI action")}</h2>
+                  <p>
+                    {tr(
+                      "Les modifications s’appliquent aux prochaines opérations IA. Les actions recruteurs ne sont pas actives actuellement.",
+                      "Changes apply to upcoming AI operations. Recruiter actions are currently inactive.",
+                    )}
+                  </p>
+                  <div style={{ display: "grid", gap: 18, marginTop: 14 }}>
+                    {groups.map((group) => (
+                      <div key={group.title}>
+                        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+                          <h3 style={{ margin: 0, fontSize: "0.98rem" }}>{group.title}</h3>
+                          {group.note && <span className="admin-badge ai">{group.note}</span>}
+                        </div>
+                        <ul className="registration-list">
+                          {group.items.map(({ key: actionKey, hint }) => (
+                            <li key={actionKey}>
+                              <div className="registration-person" style={{ flex: 1 }}>
+                                <strong>{actionLabel(actionKey, locale)}</strong>
+                                <small>
+                                  <code>{actionKey}</code>
+                                  {hint ? ` · ${hint}` : ""}
+                                </small>
+                              </div>
+                              <form
+                                style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const val = Number(new FormData(e.currentTarget).get("points"));
+                                  void mutate(
+                                    { action: "update_price", pointAction: actionKey, points: val },
+                                    tr("Tarif mis à jour.", "Price updated."),
+                                  );
+                                }}
+                              >
+                                <input
+                                  name="points"
+                                  type="number"
+                                  min={0}
+                                  max={100000}
+                                  required
+                                  defaultValue={prices[actionKey] ?? 0}
+                                  key={`${actionKey}-${prices[actionKey] ?? 0}`}
+                                  style={{ width: 92 }}
+                                  aria-label={actionLabel(actionKey, locale)}
+                                />
+                                <button className="button button-outline" disabled={busy}>
+                                  {tr("Enregistrer", "Save")}
+                                </button>
+                              </form>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
                   </div>
-                  <form
-                    style={{ display: "inline-flex", alignItems: "center", gap: 8 }}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const val = Number(new FormData(e.currentTarget).get("points"));
-                      void mutate(
-                        { action: "update_price", pointAction: actionKey, points: val },
-                        tr("Tarif mis à jour.", "Price updated."),
-                      );
-                    }}
-                  >
-                    <input
-                      name="points"
-                      type="number"
-                      min={0}
-                      max={100000}
-                      required
-                      defaultValue={prices[actionKey] ?? 0}
-                      key={`${actionKey}-${prices[actionKey] ?? 0}`}
-                      style={{ width: 92 }}
-                      aria-label={actionLabel(actionKey, locale)}
-                    />
-                    <button className="button button-outline" disabled={busy}>
-                      {tr("Enregistrer", "Save")}
-                    </button>
-                  </form>
-                </li>
-              ))}
-            </ul>
+                </>
+              );
+            })()}
           </section>
         </div>
       )}
@@ -653,7 +731,20 @@ export function AdminPacks() {
               )}
             </div>
             <h3 style={{ margin: "0 0 4px" }}>{packDisplayName(previewPack, locale)}</h3>
-            <p style={{ margin: "0 0 8px", opacity: 0.8 }}>{previewPack.points} points</p>
+            <p style={{ margin: "0 0 4px", opacity: 0.8 }}>{previewPack.points} points</p>
+            {packValueSummary(
+              previewPack.points,
+              locale,
+              (prices.analyze_job ?? 10) + (prices.rewrite_cv ?? 10) + (prices.generate_letter ?? 10),
+            ) && (
+              <p className="points-pack-estimate" style={{ margin: "0 0 8px" }}>
+                {packValueSummary(
+                  previewPack.points,
+                  locale,
+                  (prices.analyze_job ?? 10) + (prices.rewrite_cv ?? 10) + (prices.generate_letter ?? 10),
+                )}
+              </p>
+            )}
             <div className="points-pack-price-row">
               {previewPrice.hasPromo && (
                 <span className="points-pack-old-price">{formatUsdCents(previewPrice.baseCents, locale)}</span>
@@ -661,7 +752,6 @@ export function AdminPacks() {
               <strong className="points-pack-price">{formatUsdCents(previewPrice.finalCents, locale)}</strong>
             </div>
             <p style={{ margin: "6px 0 0", fontSize: "0.88rem" }}>
-              +{packFreeVoiceMinutes(previewPack.points)} {tr("min audio offertes", "free voice min")} ·{" "}
               {tr(
                 `Valable ${effectivePackValidityDays(previewPack, Number(purchasedValidityDays) || 365)} jours`,
                 `Valid ${effectivePackValidityDays(previewPack, Number(purchasedValidityDays) || 365)} days`,
@@ -729,8 +819,7 @@ export function AdminPacks() {
                         </>
                       ) : (
                         <strong>{formatUsdCents(pricing.baseCents, locale)}</strong>
-                      )}{" "}
-                      · +{packFreeVoiceMinutes(pack.points)} {tr("min audio", "voice min")}
+                      )}
                       {pack.promo_ends_at
                         ? ` · ${tr("Fin promo", "Promo ends")}: ${new Date(pack.promo_ends_at).toLocaleString(fr ? "fr-FR" : "en-US")}`
                         : ""}

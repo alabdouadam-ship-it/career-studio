@@ -27,7 +27,7 @@ export function LoginContent({
   registrationOpen = false,
   launchPromo,
   packs,
-  fullCycleCost = 40,
+  fullCycleCost = 30,
   next,
 }: {
   error?: string;

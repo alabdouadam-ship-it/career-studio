@@ -4,7 +4,7 @@ import {Dialog,DialogContent,DialogHeader,DialogTitle,DialogDescription} from ".
 import { Check, CheckCircle2, Coins, Copy, Download, HelpCircle, History, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { usePreferences } from "@/components/preferences";
-import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packFreeVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
+import { actionLabel, effectiveActionPrice, formatPointCostBadge, formatVoiceMinutes, packValueSummary, type Wallet, type PointAction } from "@/lib/points/catalog";
 import { formatOperationResult } from "@/lib/points/result-format";
 import { isValidActionPrice } from "@/lib/points/client";
 import { StaleWalletResponseError, WalletUnauthorizedError, walletCache } from "@/lib/points/wallet-cache";
@@ -293,7 +293,7 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
   const [busy, setBusy] = useState(false);
   const [buyingPackId, setBuyingPackId] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
-  const [celebration, setCelebration] = useState<{ points?: number; voiceMins?: number; expiresAt?: string | null } | null>(null);
+  const [celebration, setCelebration] = useState<{ points?: number; expiresAt?: string | null } | null>(null);
   const [celebrationLeaving, setCelebrationLeaving] = useState(false);
   const [resultPayload, setResultPayload] = useState<{ action: string; result: unknown } | null>(null);
   const [resultCopied, setResultCopied] = useState(false);
@@ -357,7 +357,6 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
             if (res.fulfilled && res.points) {
               setCelebration({
                 points: res.points,
-                voiceMins: packFreeVoiceMinutes(res.points),
                 expiresAt: res.expiresAt ?? null,
               });
             } else {
@@ -445,9 +444,6 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
             {celebration.points ? (
               <div className="purchase-celebration-pills">
                 <span className="purchase-celebration-pill">⚡ +{celebration.points} {fr ? "points IA" : "AI points"}</span>
-                {celebration.voiceMins ? (
-                  <span className="purchase-celebration-pill">🎙️ +{celebration.voiceMins} {fr ? "min audio offertes" : "free voice min"}</span>
-                ) : null}
               </div>
             ) : null}
             <p className="purchase-celebration-sub">
@@ -519,12 +515,11 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
           const fullCycleCost =
             (data.prices.analyze_job ?? 10) +
             (data.prices.rewrite_cv ?? 10) +
-            (data.prices.generate_letter ?? 10) +
-            (data.prices.prepare_interview ?? 10);
+            (data.prices.generate_letter ?? 10);
           return <>
             <h2>{fr ? (data.enabled && data.balance === 0 ? "Recharger mes points — votre solde est épuisé" : "Packs de points disponibles") : (data.enabled && data.balance === 0 ? "Top up your points — your balance is empty" : "Available point packs")}</h2>
-            <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours ; chaque tranche de 10 points consommés ajoute +5 min d’audio offertes (300 min max).` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days, and every 10 points spent adds +5 free voice minutes (300 min max).`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours ; chaque tranche de 10 points consommés ajoute +5 min d’audio offertes (300 min max). Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days, and every 10 points spent adds +5 free voice minutes (300 min max). Payments are temporarily unavailable.`)}</p>
-            <div className="points-packs" style={{ marginTop: 14 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const promoLabel = packPromoLabel(pack, locale); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); const estimate = packValueSummary(pack.points, locale, fullCycleCost); return <article className={`panel points-pack-card ${isFeatured ? "is-featured" : ""}`} key={pack.id}><div className="points-pack-head"><h3>{packDisplayName(pack, locale)}</h3>{(isFeatured || pricing.hasPromo) && <div className="points-pack-badges">{isFeatured && <span className="points-pack-featured-badge">{fr ? "Recommandé" : "Recommended"}</span>}{pricing.hasPromo && <span className="points-pack-promo-badge">-{pricing.discountPercent}%{promoLabel ? ` · ${promoLabel}` : ""}</span>}</div>}</div><p className="points-pack-points">{pack.points} points</p>{estimate && <p className="points-pack-estimate">{estimate}</p>}<div className="points-pack-price-row"><strong className="points-pack-price">{formatUsdCents(pricing.finalCents, locale)}</strong>{pricing.hasPromo && <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>}</div><p className="points-pack-voice">{fr ? `+${packFreeVoiceMinutes(pack.points)} min audio offertes à l’usage` : `+${packFreeVoiceMinutes(pack.points)} free voice min as you spend`}</p>{data.paymentsEnabled ? <button type="button" className="button button-primary points-pack-cta" disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
+            <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours.` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days.`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours. Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days. Payments are temporarily unavailable.`)}</p>
+            <div className="points-packs" style={{ marginTop: 14 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const promoLabel = packPromoLabel(pack, locale); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); const estimate = packValueSummary(pack.points, locale, fullCycleCost); return <article className={`panel points-pack-card ${isFeatured ? "is-featured" : ""}`} key={pack.id}><div className="points-pack-head"><h3>{packDisplayName(pack, locale)}</h3>{(isFeatured || pricing.hasPromo) && <div className="points-pack-badges">{isFeatured && <span className="points-pack-featured-badge">{fr ? "Recommandé" : "Recommended"}</span>}{pricing.hasPromo && <span className="points-pack-promo-badge">-{pricing.discountPercent}%{promoLabel ? ` · ${promoLabel}` : ""}</span>}</div>}</div><p className="points-pack-points">{pack.points} points</p>{estimate && <p className="points-pack-estimate">{estimate}</p>}<div className="points-pack-price-row"><strong className="points-pack-price">{formatUsdCents(pricing.finalCents, locale)}</strong>{pricing.hasPromo && <span className="points-pack-old-price">{formatUsdCents(pricing.baseCents, locale)}</span>}</div>{data.paymentsEnabled ? <button type="button" className="button button-primary points-pack-cta" disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
             <div className="points-free-callout">
               <div className="points-free-callout-body">
                 <span className="points-free-callout-icon" aria-hidden="true">
@@ -555,8 +550,6 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
         const reviewPrice = data.prices.review_experience ?? 3;
         const regenPrice = data.prices.regenerate_experience ?? 3;
         const transcribePrice = data.prices.transcribe ?? 1;
-        const recruiterMatchPrice = data.prices.recruiter_match_cv ?? 10;
-        const recruiterDraftPrice = data.prices.recruiter_draft_job ?? 10;
         const tieredLabel = (quota: string, price: number) =>
           price > 0
             ? fr
@@ -689,20 +682,6 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
                             ? "30 min/j avant achat · 2 h/j après achat · 8 h/j payant"
                             : "30 min/day before purchase · 2 h/day after · 8 h/day paid"}
                         </strong>
-                      </li>
-                    </ul>
-                  </details>
-
-                  <details className="points-pricing-details">
-                    <summary>{fr ? "Voir les tarifs recruteurs" : "View recruiter pricing"}</summary>
-                    <ul className="points-pricing-rows">
-                      <li>
-                        <span>{fr ? "Comparer un CV à une offre" : "Compare a CV against a job"}</span>
-                        <strong>{recruiterMatchPrice} pts</strong>
-                      </li>
-                      <li>
-                        <span>{fr ? "Rédiger ou réviser une offre" : "Draft or revise a job advertisement"}</span>
-                        <strong>{recruiterDraftPrice} pts</strong>
                       </li>
                     </ul>
                   </details>

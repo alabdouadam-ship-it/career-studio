@@ -8,7 +8,6 @@ import {
   type StripeWebhookSession,
 } from "./stripe-shared";
 import { effectivePackPrice, packDisplayName, type PointPack } from "./points/packs-shared";
-import { packFreeVoiceMinutes } from "./points/catalog";
 import { pointsDb, PointsError } from "./points/server";
 import { buildSiteUrl, notifyAdminEmail, sendEmail } from "./email";
 import { renderEmailHtml } from "./email-shared";
@@ -53,12 +52,11 @@ export async function createStripeCheckoutSession(args: {
   }
 
   const pricing = effectivePackPrice(args.pack);
-  const voiceMins = packFreeVoiceMinutes(args.pack.points);
   const name = `${packDisplayName(args.pack, args.locale)} — ${args.pack.points} points`;
   const description =
     args.locale === "en"
-      ? `Career Studio points (+${voiceMins} free voice min · valid ${args.validityDays} days · one-time payment)`
-      : `Points Career Studio (+${voiceMins} min audio offertes · valable ${args.validityDays} jours · paiement unique)`;
+      ? `Career Studio points (valid ${args.validityDays} days · one-time payment)`
+      : `Points Career Studio (valable ${args.validityDays} jours · paiement unique)`;
 
   const base = args.siteUrl.replace(/\/$/, "");
   const body = encodeStripeForm({
@@ -181,7 +179,6 @@ export async function fulfillStripeCheckoutSession(
       amountCents,
       currency,
     });
-    const voiceMins = packFreeVoiceMinutes(points);
     const amountFormatted = (amountCents / 100).toFixed(2);
     const isEur = currency.toLowerCase() === "eur";
     const formattedPrice = isEur ? `${amountFormatted} € EUR` : `$${amountFormatted} USD`;
@@ -204,7 +201,6 @@ export async function fulfillStripeCheckoutSession(
         "",
         `Crédits ajoutés à votre compte :`,
         `• +${points} points IA`,
-        `• +${voiceMins} minutes audio offertes`,
         ...(expiryDate ? [`• Validité du lot : jusqu’au ${expiryDate}`] : []),
         `• Montant réglé : ${formattedPrice}${session.livemode ? "" : " (Mode test)"}`,
       ].join("\n");
@@ -225,7 +221,7 @@ export async function fulfillStripeCheckoutSession(
       subject: `[Vente Stripe${session.livemode ? "" : " TEST"}] +${points} pts — ${formattedPrice}`,
       body: [
         `Nouvel achat confirmé via Stripe (${session.livemode ? "LIVE" : "SANDBOX / TEST"}).`,
-        `Pack : ${packId} (${points} points · +${voiceMins} min audio)`,
+        `Pack : ${packId} (${points} points)`,
         `Montant : ${formattedPrice}`,
         customerEmail ? `Client : ${customerEmail}` : `User ID : ${userId}`,
       ].join("\n"),

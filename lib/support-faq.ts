@@ -540,11 +540,12 @@ export function formatLivePricingContext(livePricing?: SupportLivePricing): stri
   if (typeof p.analyze_job === "number") rows.push(`analyze a job offer (analyze_job): ${p.analyze_job} points`);
   if (typeof p.rewrite_cv === "number") rows.push(`generate/tailor a CV (rewrite_cv): ${p.rewrite_cv} points`);
   if (typeof p.generate_letter === "number") rows.push(`generate a cover letter (generate_letter): ${p.generate_letter} points`);
-  if (typeof p.prepare_interview === "number") rows.push(`interview preparation (prepare_interview): ${p.prepare_interview} points`);
-  if (typeof p.extract_profile === "number") rows.push(`extract profile from CV (extract_profile): ${p.extract_profile} points`);
-  if (typeof p.structure_experience === "number") rows.push(`structure experience from text/voice (structure_experience): ${p.structure_experience} points`);
-  if (typeof p.review_experience === "number") rows.push(`review an experience with AI (review_experience): ${p.review_experience} points`);
-  if (typeof p.transcribe === "number") rows.push(`audio transcription after free minutes (transcribe): ${p.transcribe} points`);
+  if (typeof p.prepare_interview === "number") rows.push(`interview preparation — independent service (prepare_interview): ${p.prepare_interview} points`);
+  if (typeof p.interview_report === "number") rows.push(`interview debrief — independent service (interview_report): ${p.interview_report} points`);
+  if (typeof p.extract_profile === "number") rows.push(`extract profile from CV (extract_profile): 3/day · 15/month free, then ${p.extract_profile} points`);
+  if (typeof p.structure_experience === "number") rows.push(`structure experience from text/voice (structure_experience): 30/month free, then ${p.structure_experience} points`);
+  if (typeof p.review_experience === "number") rows.push(`review an experience with AI (review_experience): 30/month free, then ${p.review_experience} points`);
+  if (typeof p.transcribe === "number") rows.push(`audio transcription (transcribe): 2 h free + 5 min per 10 pts spent (300 min max), then ${p.transcribe} pt/min`);
   if (!rows.length) return "";
   const voiceNote =
     typeof livePricing.freeVoiceMinutes === "number" && livePricing.freeVoiceMinutes > 0
@@ -633,8 +634,9 @@ export function buildSupportKnowledgePrompt(
     "If the user points out a mistake in an earlier answer, acknowledge the specific inaccurate point directly before giving the corrected fact.",
     "Core verified facts:",
     "- Always free (even with 0 points): career profile editing, manual CV/letter editing, unlimited ATS PDF/Word exports, application tracking, public showcase sharing.",
-    "- Welcome points: granted on sign-up, valid 90 days, plus 30 free voice recording minutes.",
-    "- Purchased point packs: one-time secure payment via Stripe (no subscription), valid 365 days by default (or custom promo validity shown on the pack card), plus +1 free voice minute per 10 purchased points.",
+    "- Complete job application = 30 points (analyze job offer 10 + tailored CV 10 + cover letter 10). Interview preparation (10 pts) and interview debrief (5 pts) are separate independent services.",
+    "- Welcome points: granted on sign-up, valid 90 days, plus 2 hours (120 min) of free voice recording with no expiry.",
+    "- Purchased point packs: one-time secure payment via Stripe (no subscription), valid 365 days by default (or custom promo validity shown on the pack card). Every 10 points spent adds +5 free voice minutes (up to 300 min max, no expiry).",
     ...(livePricingLine ? [livePricingLine] : []),
     `- Supported CV & cover letter generation languages: ${supportedDocumentLanguages} only. Do NOT claim that AI CV or cover letter generation supports Arabic or other unlisted languages. Voice input and this help chat can handle other languages (including Arabic), but generated CV and letter documents currently output only in ${supportedDocumentLanguages}.`,
     "- AI truthfulness & human review (include when the user asks about AI accuracy, truthfulness, or document reliability): Career Studio instructs the AI to rely only on supplied profile facts and to flag missing details as confirmation questions, but AI can still make mistakes or misread nuance. Never guarantee that AI output is error-free or safe to send without reading it; always advise reviewing names, dates, numbers, qualifications, and achievements before sending.",

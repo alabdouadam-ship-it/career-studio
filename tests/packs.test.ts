@@ -131,11 +131,14 @@ test("effectivePackValidityDays honors per-pack override and falls back to globa
   assert.equal(effectivePackValidityDays({ validity_days: 0 }, 365), 365);
 });
 
-test("packFullCyclesEstimate and packValueSummary translate points into clear application counts", () => {
-  assert.equal(packFullCyclesEstimate(200, 40), 5);
-  assert.equal(packFullCyclesEstimate(500, 40), 12);
-  assert.equal(packFullCyclesEstimate(1100, 40), 27);
-  assert.equal(packFullCyclesEstimate(0, 40), 0);
-  assert.equal(packValueSummary(200, "fr", 40), "≈ 5 candidatures complètes");
-  assert.equal(packValueSummary(500, "en", 40), "≈ 12 full applications");
+test("packFullCyclesEstimate and packValueSummary translate points into clear application counts (30 pts per complete application)", () => {
+  assert.equal(packFullCyclesEstimate(30), 1);
+  assert.equal(packFullCyclesEstimate(200), 6);
+  assert.equal(packFullCyclesEstimate(500), 16);
+  assert.equal(packFullCyclesEstimate(1100), 36);
+  assert.equal(packFullCyclesEstimate(0), 0);
+  assert.equal(packValueSummary(30, "fr"), "≈ 1 candidature complète (analyse + CV + lettre)");
+  assert.equal(packValueSummary(30, "en"), "≈ 1 full application (fit + CV + letter)");
+  assert.equal(packValueSummary(200, "fr"), "≈ 6 candidatures complètes");
+  assert.equal(packValueSummary(500, "en"), "≈ 16 full applications");
 });
