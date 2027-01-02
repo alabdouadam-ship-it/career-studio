@@ -1,5 +1,5 @@
 "use client";
-import { memo, useCallback, useMemo, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -41,6 +41,7 @@ import {
   KANBAN_COLUMNS,
   latestScoreOfLine,
   paginateApplicationsPage,
+  reconcileArchivedIds,
   resolveApplicationPrimaryCta,
   statusOfApplication,
   type ApplicationBoardLine,
@@ -87,6 +88,7 @@ type RowProps = {
   tracker?: Tracker;
   hasDocuments: boolean;
   archived: boolean;
+  localArchiveOnly: boolean;
   selected: boolean;
   expanded: boolean;
   density: "compact" | "detailed";
@@ -120,6 +122,7 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
   tracker,
   hasDocuments,
   archived,
+  localArchiveOnly,
   selected,
   expanded,
   density,
@@ -326,7 +329,11 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => onToggleArchive(item.applicationId)}>
                       {archived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
-                      {archived ? tx("Désarchiver", "Unarchive") : tx("Archiver", "Archive")}
+                      {archived
+                        ? tx("Désarchiver", "Unarchive")
+                        : localArchiveOnly
+                          ? tx("Archiver (cet appareil)", "Archive (this device)")
+                          : tx("Archiver", "Archive")}
                     </DropdownMenuItem>
                     <DropdownMenuItem
                       className="menu-item-danger"
@@ -406,17 +413,15 @@ export function ApplicationsBoard({
   const tx = (a: string, b: string) => (fr ? a : b);
 
   const archiveStorageKey = `career-studio:archived-apps:${accountKey}`;
-  const serverArchiveSupported = useMemo(
-    () => applications.some((app) => typeof app.archived === "boolean"),
-    [applications],
-  );
   const [localArchivedIds, setLocalArchivedIds] = useState<Set<string>>(() => readArchivedIds(archiveStorageKey));
-  const archivedIds = useMemo(() => {
-    if (serverArchiveSupported) {
-      return new Set(applications.filter((app) => app.archived === true).map((app) => app.id));
-    }
-    return localArchivedIds;
-  }, [serverArchiveSupported, applications, localArchivedIds]);
+  const archiveState = useMemo(
+    () => reconcileArchivedIds(applications, localArchivedIds),
+    [applications, localArchivedIds],
+  );
+  const serverArchiveSupported = archiveState.serverBacked;
+  const archivedIds = archiveState.ids;
+  const listRef = useRef<HTMLUListElement | null>(null);
+  const pendingPageScrollRef = useRef(false);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [required, setRequired] = useState<HistoryKind[]>(initialAnalyzedOnly ? ["match_report"] : []);
@@ -476,15 +481,33 @@ export function ApplicationsBoard({
     () => paginateApplicationsPage(filtered, page, DEFAULT_APPLICATIONS_PAGE_SIZE),
     [filtered, page],
   );
-  const filteredIdSet = useMemo(() => new Set(filtered.map((item) => item.applicationId)), [filtered]);
+  const pagedIdSet = useMemo(() => new Set(paged.items.map((item) => item.applicationId)), [paged.items]);
   const effectiveSelectedIds = useMemo(() => {
     const next = new Set<string>();
     for (const id of selectedIds) {
-      if (filteredIdSet.has(id)) next.add(id);
+      if (pagedIdSet.has(id)) next.add(id);
     }
     return next;
-  }, [selectedIds, filteredIdSet]);
+  }, [selectedIds, pagedIdSet]);
   const activeFilterCount = (statusFilter !== "all" ? 1 : 0) + required.length + (showArchived ? 1 : 0);
+
+  const goToPage = useCallback((nextPage: number) => {
+    pendingPageScrollRef.current = true;
+    setSelectedIds(new Set());
+    setPage(nextPage);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingPageScrollRef.current) return;
+    pendingPageScrollRef.current = false;
+    const frame = window.requestAnimationFrame(() => {
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      listRef.current?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [paged.page]);
 
   const persistArchive = useCallback(
     (updater: (prev: Set<string>) => Set<string>) => {
@@ -830,7 +853,12 @@ export function ApplicationsBoard({
                 }}
               />
               <span>
-                {tx(`Afficher les archivées (${kpis.archived})`, `Show archived (${kpis.archived})`)}
+                {serverArchiveSupported
+                  ? tx(`Afficher les archivées (${kpis.archived})`, `Show archived (${kpis.archived})`)
+                  : tx(
+                      `Afficher les archivées (${kpis.archived} · sur cet appareil)`,
+                      `Show archived (${kpis.archived} · this device only)`,
+                    )}
               </span>
             </label>
 
@@ -931,7 +959,7 @@ export function ApplicationsBoard({
           />
         ) : viewMode === "list" ? (
           <>
-            <ul className="cand-list">
+            <ul className="cand-list" ref={listRef}>
               {paged.items.map((item) => {
                 const status = statusOfApplication(item.applicationId, trackers);
                 return (
@@ -942,6 +970,7 @@ export function ApplicationsBoard({
                     tracker={trackers[item.applicationId]}
                     hasDocuments={Boolean(hasDocsById.get(item.applicationId))}
                     archived={archivedIds.has(item.applicationId)}
+                    localArchiveOnly={!serverArchiveSupported}
                     selected={effectiveSelectedIds.has(item.applicationId)}
                     expanded={expandedIds.has(item.applicationId)}
                     density={density}
@@ -976,10 +1005,10 @@ export function ApplicationsBoard({
             </ul>
 
             <div className="cand-pagination">
-              <span className="cand-pagination-meta" role="status">
+              <span className="cand-pagination-meta" role="status" aria-live="polite">
                 {tx(
-                  `Affichage ${paged.start}–${paged.end} sur ${filtered.length} candidature${filtered.length > 1 ? "s" : ""}`,
-                  `Showing ${paged.start}–${paged.end} of ${filtered.length} application${filtered.length === 1 ? "" : "s"}`,
+                  `Affichage ${paged.start}–${paged.end} sur ${filtered.length} candidature${filtered.length > 1 ? "s" : ""}${paged.pageCount > 1 ? ` · Page ${paged.page + 1} sur ${paged.pageCount}` : ""}`,
+                  `Showing ${paged.start}–${paged.end} of ${filtered.length} application${filtered.length === 1 ? "" : "s"}${paged.pageCount > 1 ? ` · Page ${paged.page + 1} of ${paged.pageCount}` : ""}`,
                 )}
               </span>
               {paged.pageCount > 1 && (
@@ -988,7 +1017,7 @@ export function ApplicationsBoard({
                     type="button"
                     className="button button-outline small-button"
                     disabled={!paged.hasPrev}
-                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                    onClick={() => goToPage(Math.max(0, paged.page - 1))}
                   >
                     {tx("Précédent", "Previous")}
                   </button>
@@ -999,7 +1028,7 @@ export function ApplicationsBoard({
                     type="button"
                     className="button button-outline small-button"
                     disabled={!paged.hasNext}
-                    onClick={() => setPage((p) => Math.min(paged.pageCount - 1, p + 1))}
+                    onClick={() => goToPage(Math.min(paged.pageCount - 1, paged.page + 1))}
                   >
                     {tx("Suivant", "Next")}
                   </button>
@@ -1166,7 +1195,11 @@ export function ApplicationsBoard({
               onClick={() => handleBulkArchive(!allSelectedAreArchived)}
             >
               {allSelectedAreArchived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
-              {allSelectedAreArchived ? tx("Désarchiver", "Unarchive") : tx("Archiver", "Archive")}
+              {allSelectedAreArchived
+                ? tx("Désarchiver", "Unarchive")
+                : !serverArchiveSupported
+                  ? tx("Archiver (cet appareil)", "Archive (this device)")
+                  : tx("Archiver", "Archive")}
             </button>
             <button
               type="button"

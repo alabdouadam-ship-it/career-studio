@@ -178,6 +178,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  scroll-margin-top: 84px;
 }
 
 .cand-row {
@@ -598,6 +599,15 @@
   min-width: 0;
 }
 
+.doc-menu-title {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.78rem;
+  color: var(--muted-foreground);
+}
+
 @media (max-width: 1023px) {
   .cand-kanban-toggle,
   .cand-toolbar-controls .cand-view-switch {
@@ -628,6 +638,10 @@
   .cand-board-panel {
     padding: 10px;
     gap: 10px;
+  }
+
+  .cand-list {
+    scroll-margin-top: 72px;
   }
 
   .doc-lib-compact-list {

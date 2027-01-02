@@ -1397,7 +1397,15 @@ export default function CareerWorkspace({
     setHistory((current) => current.filter((item) => item.id !== id));
   }
 
-  async function openHistoryApplication(id: string, document?: "cv" | "letter"): Promise<boolean> {
+  async function openHistoryApplication(
+    id: string,
+    document?: "cv" | "letter",
+    options?: { preservePendingExport?: boolean },
+  ): Promise<boolean> {
+    if (!options?.preservePendingExport) {
+      pendingQuickExportRef.current = null;
+      setPendingQuickWord(null);
+    }
     if (switchingApplication || generating.length || analyzingMatch) return false;
     setSwitchingApplication(true);
     try {
@@ -1682,12 +1690,16 @@ export default function CareerWorkspace({
   const pendingQuickExportRef = useRef<{ id: string; format: "pdf" | "word"; doc: "cv" | "letter" } | null>(null);
   const [pendingQuickWord, setPendingQuickWord] = useState<{ id: string; doc: "cv" | "letter" } | null>(null);
 
+  function clearPendingQuickExport() {
+    pendingQuickExportRef.current = null;
+    setPendingQuickWord(null);
+  }
+
   async function quickExportFromLibrary(id: string, format: "pdf" | "word", doc: "cv" | "letter") {
     pendingQuickExportRef.current = { id, format, doc };
-    const opened = await openHistoryApplication(id, doc);
+    const opened = await openHistoryApplication(id, doc, { preservePendingExport: true });
     if (!opened) {
-      pendingQuickExportRef.current = null;
-      setPendingQuickWord(null);
+      clearPendingQuickExport();
     }
   }
 
@@ -4694,7 +4706,7 @@ export default function CareerWorkspace({
         </div>
       )}
 
-      <Dialog open={exportCheck !== null} onOpenChange={(open) => { if (!open && !exportCheck?.checking) { setExportCheck(null); setPrintMounted(false); } }}>
+      <Dialog open={exportCheck !== null} onOpenChange={(open) => { if (!open && !exportCheck?.checking) { clearPendingQuickExport(); setExportCheck(null); setPrintMounted(false); } }}>
         <DialogContent className="record-dialog export-check-dialog" closeLabel={t("Close")} showCloseButton={!exportCheck?.checking}>
           <DialogHeader>
             <DialogTitle>{t("Before you export")}</DialogTitle>
@@ -4792,7 +4804,7 @@ export default function CareerWorkspace({
               </>
             )}
             <DialogFooter className="form-actions">
-              <button className="button button-quiet" onClick={() => { setExportCheck(null); setPrintMounted(false); }}>{t("Cancel")}</button>
+              <button className="button button-quiet" onClick={() => { clearPendingQuickExport(); setExportCheck(null); setPrintMounted(false); }}>{t("Cancel")}</button>
               {exportCheck?.format === "word" ? (
                 <button
                   className="button button-primary"

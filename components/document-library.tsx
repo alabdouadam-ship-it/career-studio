@@ -16,11 +16,11 @@ import {
 } from "lucide-react";
 import { usePreferences } from "@/components/preferences";
 import { EmptyState } from "@/components/ui/empty-state";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { hasJobTarget, type ApplicationSummary } from "@/lib/career/applications";
 import { DEFAULT_APPLICATIONS_PAGE_SIZE, paginateApplications } from "@/lib/career/applications-board";
 import type { HistorySummary } from "@/lib/career/history";
-import { documentLabel, documentMatches, evaluatedOffers } from "@/lib/career/library";
+import { documentLabel, documentMatches, evaluatedOffers, resolveUniqueDocumentTitles } from "@/lib/career/library";
 
 export type LibraryQuery = { search: string; filter: string; sort: string };
 
@@ -142,6 +142,10 @@ const DocumentCompactCard = memo(function DocumentCompactCard({
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">
+                  <DropdownMenuLabel dir="auto" className="doc-menu-title" title={title}>
+                    {title}
+                  </DropdownMenuLabel>
+                  <DropdownMenuSeparator />
                   {doc.hasCv && (
                     <DropdownMenuItem onSelect={() => onOpen(doc.id, "cv")}>
                       <FileText size={14} aria-hidden="true" /> {t("Open CV")}
@@ -247,18 +251,14 @@ export function DocumentLibrary({
   const [saving, setSaving] = useState(false);
   const [renameError, setRenameError] = useState("");
 
-  function docTitle(a: ApplicationSummary): string {
-    if (a.name?.trim() || a.jobTitle?.trim() || a.company?.trim()) {
-      return documentLabel(a, t("Documents without an offer"));
-    }
-    if (a.updatedAt) {
-      const dateStr = new Date(a.updatedAt).toLocaleDateString(locale);
-      return fr ? `CV général · ${dateStr}` : `General CV · ${dateStr}`;
-    }
-    return t("Documents without an offer");
-  }
-
   const library = useMemo(() => applications.filter((a) => !hasJobTarget(a) || a.hasDocuments), [applications]);
+  const titleById = useMemo(
+    () => resolveUniqueDocumentTitles(library, locale, t("Documents without an offer")),
+    [library, locale, t],
+  );
+  function docTitle(a: ApplicationSummary): string {
+    return titleById.get(a.id) ?? documentLabel(a, t("Documents without an offer"));
+  }
   const docs = useMemo(() => {
     return library
       .filter(

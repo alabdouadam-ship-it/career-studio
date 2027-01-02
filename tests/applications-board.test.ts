@@ -12,9 +12,11 @@ import {
   normalizeSearchText,
   paginateApplications,
   paginateApplicationsPage,
+  reconcileArchivedIds,
   resolveApplicationPrimaryCta,
   type ApplicationBoardLine,
 } from "../lib/career/applications-board.ts";
+import { resolveUniqueDocumentTitles } from "../lib/career/library.ts";
 import type { Tracker } from "../lib/career/tracker.ts";
 
 function makeLine(index: number, overrides: Partial<ApplicationBoardLine> = {}): ApplicationBoardLine {
@@ -208,4 +210,78 @@ test("B1-01, B2-02, and B4-02 explicit document downloads, single contextual hel
   const completion = fs.readFileSync(path.join(process.cwd(), "lib", "career", "completion.ts"), "utf8");
   assert.match(completion, /Vérification facultative/);
   assert.match(completion, /Optional check:/);
+});
+
+test("B1 archive reconciliation: server-authoritative state overrides stale localStorage across devices", () => {
+  const localIds = new Set<string>(["app-1", "app-2"]);
+
+  // Pre-migration (no boolean `archived` on server rows) -> local fallback active
+  const preMigration = reconcileArchivedIds(
+    [{ id: "app-1" }, { id: "app-2" }, { id: "app-3" }],
+    localIds,
+  );
+  assert.equal(preMigration.serverBacked, false);
+  assert.deepEqual([...preMigration.ids].sort(), ["app-1", "app-2"]);
+
+  // Post-migration: server returns archived: false for all -> stale local device does NOT re-archive
+  const postMigration = reconcileArchivedIds(
+    [
+      { id: "app-1", archived: false },
+      { id: "app-2", archived: false },
+      { id: "app-3", archived: false },
+    ],
+    localIds,
+  );
+  assert.equal(postMigration.serverBacked, true);
+  assert.deepEqual([...postMigration.ids], []);
+
+  // Device B archives app-2 on server, then unarchives app-1 -> Device A with stale localIds sees exact server truth
+  const synced = reconcileArchivedIds(
+    [
+      { id: "app-1", archived: false },
+      { id: "app-2", archived: true },
+      { id: "app-3", archived: false },
+    ],
+    localIds,
+  );
+  assert.equal(synced.serverBacked, true);
+  assert.deepEqual([...synced.ids], ["app-2"]);
+});
+
+test("B2 resolveUniqueDocumentTitles disambiguates duplicate folder names by timestamp and stable ID", () => {
+  const titles = resolveUniqueDocumentTitles(
+    [
+      { id: "11111111-aaaa-4aaa-8aaa-111111111111", name: "", jobTitle: "Chef de projet", company: "Acme", updatedAt: "2027-01-01T10:15:00.000Z", hasCv: true, hasLetter: false, hasDocuments: true },
+      { id: "22222222-bbbb-4bbb-8bbb-222222222222", name: "", jobTitle: "Chef de projet", company: "Acme", updatedAt: "2027-01-01T14:45:00.000Z", hasCv: false, hasLetter: true, hasDocuments: true },
+      { id: "33333333-cccc-4ccc-8ccc-333333333333", name: "", jobTitle: "Chef de projet", company: "Acme", updatedAt: "2027-01-01T14:45:00.000Z", hasCv: true, hasLetter: true, hasDocuments: true },
+    ],
+    "fr",
+    "Documents sans offre",
+  );
+
+  const t1 = titles.get("11111111-aaaa-4aaa-8aaa-111111111111")!;
+  const t2 = titles.get("22222222-bbbb-4bbb-8bbb-222222222222")!;
+  const t3 = titles.get("33333333-cccc-4ccc-8ccc-333333333333")!;
+  assert.equal(new Set([t1, t2, t3]).size, 3, `Expected 3 distinct titles, got: ${t1} | ${t2} | ${t3}`);
+  assert.match(t2, /#222222/);
+  assert.match(t3, /#333333/);
+});
+
+test("B1 & B2 source invariants: scroll-to-top on explicit page change, single-page selection, local-only archive label, and export cancel cleanup", () => {
+  const board = fs.readFileSync(path.join(process.cwd(), "components", "applications-board.tsx"), "utf8");
+  assert.match(board, /const goToPage = useCallback/);
+  assert.match(board, /pendingPageScrollRef\.current = true/);
+  assert.match(board, /setSelectedIds\(new Set\(\)\)/);
+  assert.match(board, /prefers-reduced-motion: reduce/);
+  assert.match(board, /listRef\.current\?\.scrollIntoView/);
+  assert.match(board, /pagedIdSet/);
+  assert.match(board, /sur cet appareil/);
+  assert.match(board, /aria-live="polite"/);
+
+  const docLib = fs.readFileSync(path.join(process.cwd(), "components", "document-library.tsx"), "utf8");
+  assert.match(docLib, /<DropdownMenuLabel[^>]*doc-menu-title/);
+
+  const ws = fs.readFileSync(path.join(process.cwd(), "components", "career-workspace.tsx"), "utf8");
+  assert.match(ws, /preservePendingExport/);
+  assert.match(ws, /clearPendingQuickExport\(\); setExportCheck\(null\)/);
 });

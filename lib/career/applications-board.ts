@@ -51,6 +51,29 @@ export function statusOfApplication(
   return trackers[applicationId]?.status ?? "preparing";
 }
 
+/**
+ * Reconciles archived application IDs between server-backed `applications.archived`
+ * and the localStorage fallback. Whenever the server returns explicit boolean `archived`
+ * flags, the server is strictly authoritative so a stale device can never re-archive
+ * an item that was unarchived on another device.
+ */
+export function reconcileArchivedIds(
+  applications: ReadonlyArray<Pick<ApplicationSummary, "id" | "archived">>,
+  localArchivedIds: ReadonlySet<string>,
+): { ids: Set<string>; serverBacked: boolean } {
+  const serverBacked = applications.some((app) => typeof app.archived === "boolean");
+  if (serverBacked) {
+    return {
+      ids: new Set(applications.filter((app) => app.archived === true).map((app) => app.id)),
+      serverBacked: true,
+    };
+  }
+  return {
+    ids: new Set(localArchivedIds),
+    serverBacked: false,
+  };
+}
+
 export function latestScoreOfLine(line: Pick<ApplicationBoardLine, "byKind">): number | null {
   const report = line.byKind.match_report[0];
   return typeof report?.score === "number" ? report.score : null;
