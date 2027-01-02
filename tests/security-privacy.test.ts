@@ -321,3 +321,35 @@ test("P0-B next.config.ts defines exact security header values and deletion rout
   assert.match(deletionRoute, /deliverDeletionAdminAlert/);
   assert.match(deletionRoute, /ACCOUNT_PURGE_ENABLED === "true"/);
 });
+
+test("B0-01/B0-02/B0-04 privacy policy names Mistral AI, fixes domain typo, enforces L221-28 checkout waiver, and gates simulation banner", () => {
+  const privacyPage = readFileSync(new URL("../app/privacy/page.tsx", import.meta.url), "utf8");
+  assert.match(privacyPage, /Mistral AI/);
+  assert.match(privacyPage, /Google Gemini/);
+  assert.doesNotMatch(privacyPage, /OpenAI, Anthropic \(Claude\) ou DeepSeek/);
+  assert.match(privacyPage, /30 jours/);
+
+  const defaultsSrc = readFileSync(new URL("../lib/privacy-defaults.ts", import.meta.url), "utf8");
+  assert.match(defaultsSrc, /https:\/\/careerstudio\.botsify\.app/);
+  assert.doesNotMatch(defaultsSrc, /boostify/);
+  assert.match(defaultsSrc, /Mistral AI/);
+
+  const termsPage = readFileSync(new URL("../app/terms/page.tsx", import.meta.url), "utf8");
+  assert.match(termsPage, /L221-18/);
+  assert.match(termsPage, /L221-28/);
+
+  const checkoutRoute = readFileSync(new URL("../app/api/stripe/checkout/route.ts", import.meta.url), "utf8");
+  assert.match(checkoutRoute, /withdrawalWaiverAccepted:\s*z\.literal\(true\)/);
+
+  const stripeLib = readFileSync(new URL("../lib/stripe.ts", import.meta.url), "utf8");
+  assert.match(stripeLib, /metadata\[withdrawal_waiver_accepted\]/);
+  assert.match(stripeLib, /metadata\[withdrawal_waiver_accepted_at\]/);
+
+  const walletSrc = readFileSync(new URL("../components/points-wallet.tsx", import.meta.url), "utf8");
+  assert.match(walletSrc, /withdrawalWaiverAccepted:\s*true/);
+  assert.match(walletSrc, /L221-28/);
+
+  const deletionUi = readFileSync(new URL("../components/account-deletion.tsx", import.meta.url), "utf8");
+  assert.match(deletionUi, /state && state\.mode !== "enabled"/);
+  assert.match(deletionUi, /state\?\.mode === "enabled"/);
+});

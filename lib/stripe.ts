@@ -45,6 +45,7 @@ export async function createStripeCheckoutSession(args: {
   validityDays: number;
   locale: "fr" | "en";
   siteUrl: string;
+  withdrawalWaiverAcceptedAt?: string;
 }): Promise<{ id: string; url: string; finalCents: number }> {
   const secretKey = await getRuntimeSecret("STRIPE_SECRET_KEY");
   if (detectStripeMode(secretKey) === "off") {
@@ -78,6 +79,8 @@ export async function createStripeCheckoutSession(args: {
     "metadata[points]": String(totalPoints),
     "metadata[base_cents]": String(pricing.baseCents),
     "metadata[final_cents]": String(pricing.finalCents),
+    "metadata[withdrawal_waiver_accepted]": "true",
+    "metadata[withdrawal_waiver_accepted_at]": args.withdrawalWaiverAcceptedAt ?? new Date().toISOString(),
     "payment_intent_data[statement_descriptor]": "CAREER STUDIO",
     "invoice_creation[enabled]": "true",
     locale: args.locale === "en" ? "en" : "fr",

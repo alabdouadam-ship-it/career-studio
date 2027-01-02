@@ -10,6 +10,7 @@ const headers = { "Cache-Control": "private, no-store" };
 const bodySchema = z.object({
   packId: z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{1,39}$/),
   locale: z.enum(["fr", "en"]).optional(),
+  withdrawalWaiverAccepted: z.literal(true),
 }).strict();
 
 export async function POST(request: Request) {
@@ -52,6 +53,7 @@ export async function POST(request: Request) {
       validityDays: effectiveValidityDays,
       locale: parsed.data.locale === "en" ? "en" : "fr",
       siteUrl,
+      withdrawalWaiverAcceptedAt: new Date().toISOString(),
     });
 
     void recordProductEvent(user.id, "checkout_started", { packId: pack.id, points: pricing.totalPoints });

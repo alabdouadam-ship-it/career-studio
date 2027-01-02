@@ -293,6 +293,9 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
   const [hasMore, setHasMore] = useState(true);
   const [busy, setBusy] = useState(false);
   const [buyingPackId, setBuyingPackId] = useState<string | null>(null);
+  const [waiverAccepted, setWaiverAccepted] = useState(false);
+  const [waiverPrompted, setWaiverPrompted] = useState(false);
+  const waiverRef = useRef<HTMLLabelElement | null>(null);
   const [notice, setNotice] = useState("");
   const [celebration, setCelebration] = useState<{ points?: number; expiresAt?: string | null } | null>(null);
   const [celebrationLeaving, setCelebrationLeaving] = useState(false);
@@ -379,13 +382,23 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
   }, [fr, refresh]);
 
   async function startCheckout(packId: string) {
+    if (!waiverAccepted) {
+      setWaiverPrompted(true);
+      setNotice(
+        fr
+          ? "Veuillez cocher la case d’accord ci-dessous avant de procéder au paiement."
+          : "Please tick the consent box below before proceeding to checkout.",
+      );
+      waiverRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
     setBuyingPackId(packId);
     setNotice("");
     try {
       const r = await fetch("/api/stripe/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ packId, locale: fr ? "fr" : "en" }),
+        body: JSON.stringify({ packId, locale: fr ? "fr" : "en", withdrawalWaiverAccepted: true }),
       });
       if (!r.ok) throw new Error();
       const json = (await r.json()) as { url?: string };
@@ -531,6 +544,35 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
           return <>
             <h2>{fr ? (data.enabled && data.balance === 0 ? "Recharger mes points — votre solde est épuisé" : "Packs de points disponibles") : (data.enabled && data.balance === 0 ? "Top up your points — your balance is empty" : "Available point packs")}</h2>
             <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours.` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days.`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours. Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days. Payments are temporarily unavailable.`)}</p>
+            {data.paymentsEnabled && (
+              <label
+                ref={waiverRef}
+                className={`points-waiver-consent${waiverPrompted && !waiverAccepted ? " is-error" : ""}`}
+              >
+                <input
+                  type="checkbox"
+                  checked={waiverAccepted}
+                  onChange={(e) => {
+                    setWaiverAccepted(e.target.checked);
+                    if (e.target.checked) {
+                      setWaiverPrompted(false);
+                      setNotice("");
+                    }
+                  }}
+                />
+                <span>
+                  {fr ? (
+                    <>
+                      J’accepte les <Link href="/terms">Conditions Générales d’Utilisation</Link>, je demande la mise à disposition immédiate des points dès validation du paiement et je reconnais expressément renoncer à mon droit de rétractation de 14 jours (art. L221-28, 13° du Code de la consommation).
+                    </>
+                  ) : (
+                    <>
+                      I accept the <Link href="/terms">Terms of Use</Link>, request immediate delivery of the points upon payment confirmation, and expressly acknowledge waiving my 14-day right of withdrawal (French Consumer Code, art. L221-28, 13°).
+                    </>
+                  )}
+                </span>
+              </label>
+            )}
             <div className="points-packs" style={{ marginTop: 22 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); return <article className={packCardClassName(isFeatured, pricing)} key={pack.id}><PackCardBody pack={pack} pricing={pricing} locale={locale} fullCycleCost={fullCycleCost} isFeatured={isFeatured} />{data.paymentsEnabled ? <button type="button" className={"button points-pack-cta " + (isFeatured ? "button-primary" : "button-outline")} disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
             <div className="points-free-callout">
               <div className="points-free-callout-body">
