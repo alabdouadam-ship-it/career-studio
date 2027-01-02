@@ -63,6 +63,10 @@ export type StripeWebhookSession = {
   status?: string | null;
   payment_status?: string | null;
   payment_intent?: string | null;
+  charge?: string | null;
+  reason?: string | null;
+  amount?: number | null;
+  amount_refunded?: number | null;
   client_reference_id?: string | null;
   customer_email?: string | null;
   customer_details?: { email?: string | null } | null;

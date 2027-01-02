@@ -50,6 +50,7 @@ function significantTokens(text: string): string[] {
 function isValidCredentialName(raw: string): boolean {
   const cleaned = raw.trim().replace(/^[,.;:()\-–—\s]+|[,.;:()\-–—\s]+$/g, "");
   if (!cleaned) return false;
+  if (/\b(?:non|pas|not|sans)\b/i.test(cleaned)) return false;
   const compact = cleaned.replace(/\s+/g, "");
   if (compact.length < 3 && !KNOWN_SHORT_ACRONYMS.has(compact.toUpperCase())) return false;
   const lower = cleaned.toLowerCase();
@@ -313,6 +314,9 @@ export type OfferMandatoryCredential = {
 const OPTIONAL_ONLY_CLAUSE_RE =
   /\b(souhait[ée]e?s?|appr[ée]ci[ée]e?s?|serait\s+un\s+plus|est\s+un\s+plus|facultatif|facultative|optionnel(?:le)?|optional|preferred|nice\s+to\s+have|a\s+plus|bonus|desirable)\b/i;
 
+const NEGATED_REQUIREMENT_RE =
+  /\b(?:non\s+obligatoire|pas\s+obligatoire|n['’]est\s+pas\s+(?:obligatoire|requise?|exig[ée]e?|indispensable)|sans\s+obligation|not\s+(?:required|mandatory|needed|necessary|essential)|is\s+not\s+(?:required|mandatory|needed|necessary|essential)|no\s+(?:certification|certificate|license|licence|degree)\s+(?:is\s+)?(?:required|needed|mandatory))\b/i;
+
 const MANDATORY_CLAUSE_RE =
   /\b(obligatoire|exig[ée]e?s?|requis(?:e|es)?|indispensable|imp[ée]ratif|imp[ée]rative|required|mandatory|must\s+(?:hold|have|possess)|essential)\b/i;
 
@@ -328,19 +332,66 @@ const SUFFIX_CRED_RE =
 const VERB_CRED_RE =
   /(?:must\s+(?:hold|possess)|doit\s+d[ée]tenir)\s+(?:a\s+|an\s+|the\s+|la\s+|le\s+|une?\s+)?(?:certification\s+)?([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9+#&/-]*(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,4}?)(?=\s+(?:certification|certificate|by|before|au\s+plus|avant|[.,;\n]|$))/gi;
 
+const OPT_PREFIX_CRED_RE =
+  /(?:certification|habilitation|dipl[ôo]me|licence|certificate)\s+(?:en\s+|of\s+|in\s+)?([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9+#&/-]*(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,4}?)(?=\s+(?:est\s+|is\s+|n['’]est\s+pas\s+|is\s+not\s+|non\s+)?(?:souhait[ée]e?|appr[ée]ci[ée]e?|facultative|optionnelle|optional|preferred|desirable|obligatoire|required|mandatory)\b)/gi;
+
+const OPT_SUFFIX_CRED_RE =
+  /(?:^|[.,;:\n]\s*|(?:a|an|the|valid)\s+)([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9+#&/-]*(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,4}?)\s+(?:certification|certificate|license|licence|degree)\s+(?:(?:is|est)\s+)?(?:not\s+(?:required|mandatory)|n['’]est\s+pas\s+obligatoire|non\s+obligatoire|preferred|optional|facultative|souhait[ée]e?|appr[ée]ci[ée]e?|desirable|is\s+a\s+plus|est\s+un\s+plus)\b/gi;
+
+function splitOfferClauses(offer: string): string[] {
+  return offer
+    .trim()
+    .split(/(?<=[.!?\n;])\s+|,?\s+(?=(?:mais|but|cependant|however)\s+)/i)
+    .map((c) => c.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Extracts explicitly optional/preferred or negated credentials from a job offer
+ * so `postCheckJobMatch` can downgrade or remove model-hallucinated `required` flags.
+ */
+export function extractOfferOptionalOrNegatedCredentials(
+  offer: string,
+): Array<{ name: string; kind: "optional" | "negated"; sourceQuote: string }> {
+  const clauses = splitOfferClauses(offer);
+  const found: Array<{ name: string; kind: "optional" | "negated"; sourceQuote: string }> = [];
+  const seen = new Set<string>();
+
+  for (const clause of clauses) {
+    const isNegated = NEGATED_REQUIREMENT_RE.test(clause);
+    const isOptional = !isNegated && OPTIONAL_ONLY_CLAUSE_RE.test(clause) && !MANDATORY_CLAUSE_RE.test(clause);
+    if (!isNegated && !isOptional) continue;
+
+    for (const pattern of [OPT_PREFIX_CRED_RE, OPT_SUFFIX_CRED_RE]) {
+      pattern.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = pattern.exec(clause)) !== null) {
+        const cleaned = cleanExtractedCredentialName(m[1] ?? "");
+        if (!isValidCredentialName(cleaned)) continue;
+        const key = `${isNegated ? "neg" : "opt"}:${cleaned.toLowerCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        found.push({
+          name: cleaned,
+          kind: isNegated ? "negated" : "optional",
+          sourceQuote: clause.slice(0, 240),
+        });
+      }
+    }
+  }
+  return found;
+}
+
 /**
  * Extracts mandatory certifications/credentials from a job offer in both FR and EN
  * (supporting name before OR after "certification" and "must hold" phrasing),
- * keeping each credential's own sentence-local deadline and locally-scoped
- * registration-insufficient flag.
+ * skipping negated or optional-only clauses and keeping each credential's own
+ * sentence-local deadline and locally-scoped registration-insufficient flag.
  */
 export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryCredential[] {
   const text = offer.trim();
   if (!text) return [];
-  const clauses = text
-    .split(/(?<=[.!?\n;])\s+/)
-    .map((c) => c.trim())
-    .filter(Boolean);
+  const clauses = splitOfferClauses(text);
 
   const found: OfferMandatoryCredential[] = [];
   const seen = new Set<string>();
@@ -352,6 +403,9 @@ export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryC
   for (let i = 0; i < clauses.length; i += 1) {
     const clause = clauses[i];
     const nextClause = clauses[i + 1] ?? "";
+    if (NEGATED_REQUIREMENT_RE.test(clause)) {
+      continue;
+    }
     if (OPTIONAL_ONLY_CLAUSE_RE.test(clause) && !MANDATORY_CLAUSE_RE.test(clause)) {
       continue;
     }

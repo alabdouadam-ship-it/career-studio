@@ -1,6 +1,14 @@
 -- Disposable local database, all migrations applied. Rolls back all test data.
 begin;
-insert into auth.users(id) values('11111111-1111-4111-8111-111111111111'),('22222222-2222-4222-8222-222222222222');
+insert into auth.users(id, email, email_confirmed_at)
+values
+  ('11111111-1111-4111-8111-111111111111', 'rem-a@example.invalid', now()),
+  ('22222222-2222-4222-8222-222222222222', 'rem-b@example.invalid', now());
+insert into public.private_signup_invitations(email)
+values ('rem-a@example.invalid'), ('rem-b@example.invalid')
+on conflict do nothing;
+select public.enroll_account_kind('11111111-1111-4111-8111-111111111111', 'candidate');
+select public.enroll_account_kind('22222222-2222-4222-8222-222222222222', 'candidate');
 set local role authenticated;
 select set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',true);
 insert into public.applications(id) values('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');

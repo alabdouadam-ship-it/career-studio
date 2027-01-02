@@ -3,19 +3,21 @@ begin;
 insert into auth.users(id) values('11111111-1111-4111-8111-111111111111'),('22222222-2222-4222-8222-222222222222');
 do $$
 declare uid uuid:='11111111-1111-4111-8111-111111111111'; other uuid:='22222222-2222-4222-8222-222222222222';
-  operation uuid:=gen_random_uuid(); second uuid:=gen_random_uuid(); receipt jsonb; snapshot jsonb; amount integer;
+  operation uuid:=gen_random_uuid(); second uuid:=gen_random_uuid(); receipt jsonb; snapshot jsonb; amount integer; expected_welcome integer;
 begin
+  select case when promo_enabled and promo_claimed < promo_limit and promo_welcome > 0 then promo_welcome else welcome end
+    into expected_welcome from public.points_policy where id;
   perform public.points_initialize(uid);
   perform public.points_initialize(uid);
   select sum(original) into amount from public.points_lots where user_id=uid;
-  assert amount=100, 'Welcome must be granted once';
+  assert amount=expected_welcome, 'Welcome must be granted once';
   -- An old ten-point lot + a new two-hundred-point lot.
   update public.points_lots set remaining=10,expires_at=now()+interval '10 days' where user_id=uid;
   perform public.points_grant(uid,200,'test pack','test:pack');
   perform public.points_grant(uid,200,'test pack','test:pack');
   update public.points_prices set points=15 where action='rewrite_cv';
   receipt:=public.points_reserve(uid,operation,'rewrite_cv','hash',15);
-  select remaining into amount from public.points_lots where user_id=uid and source='welcome';
+  select remaining into amount from public.points_lots where user_id=uid and source in ('welcome','welcome_promo');
   assert amount=0, 'Old points must be spent first';
   select remaining into amount from public.points_lots where reference='test:pack';
   assert amount=195, 'Only five new points must be reserved';

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { checkOrigin, pointFailure, PointsError, pointsSession } from "@/lib/points/server";
-import { fulfillStripeCheckoutSession, retrieveStripeCheckoutSession } from "@/lib/stripe";
+import {
+  checkAndAlertDelayedCheckout,
+  fulfillStripeCheckoutSession,
+  retrieveStripeCheckoutSession,
+} from "@/lib/stripe";
+import { makePurchaseRef } from "@/lib/purchase-contract";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "private, no-store" };
@@ -23,7 +28,30 @@ export async function POST(request: Request) {
     if (ownerId !== user.id) throw new PointsError("forbidden", 403);
 
     const result = await fulfillStripeCheckoutSession(session);
-    return Response.json({ ok: true, ...result }, { headers });
+    if (!result.fulfilled) {
+      const delay = await checkAndAlertDelayedCheckout(session.id, user.id);
+      return Response.json(
+        {
+          ok: true,
+          fulfilled: false,
+          processing: true,
+          delayed: delay.delayed,
+          points: 0,
+          expiresAt: null,
+        },
+        { headers },
+      );
+    }
+
+    return Response.json(
+      {
+        ok: true,
+        ...result,
+        sessionId: session.id,
+        purchaseRef: makePurchaseRef(session.id),
+      },
+      { headers },
+    );
   } catch (e) {
     return pointFailure(e);
   }

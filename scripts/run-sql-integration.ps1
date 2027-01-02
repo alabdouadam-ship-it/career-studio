@@ -1,4 +1,4 @@
-﻿# Runs the unified SQL integration manifest against a completely disposable
+# Runs the unified SQL integration manifest against a completely disposable
 # local PostgreSQL 17 cluster in $env:TEMP (never touches production).
 # Each executed test runs in its own fresh database cloned from `cs_test_template`
 # (created once after applying all Supabase migrations), preventing cross-test collisions.
@@ -48,7 +48,7 @@ $manifest = @(
   @{ File = "admin-points.integration.sql";             Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "ai-allowance.integration.sql";             Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "ai-budget.integration.sql";                Mode = "run";             Owner = "Server/DB"; Reason = "" },
-  @{ File = "ai-budget-controls.integration.sql";       Mode = "excluded";        Owner = "Server/DB"; Reason = "Legacy pre-20270101 welcome-points=100 assertion superseded by fair pricing welcome balance (points_initialize); budget RPCs covered by ai-budget.integration.sql & tests/ai-budget-controls.test.ts" },
+  @{ File = "ai-budget-controls.integration.sql";       Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "ai-routing.integration.sql";               Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "calendar.integration.sql";                 Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "calendar-host.integration.sql";            Mode = "run";             Owner = "Server/DB"; Reason = "" },
@@ -59,10 +59,11 @@ $manifest = @(
   @{ File = "deletion-alert-outbox.integration.sql";    Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "directory.integration.sql";                Mode = "excluded";        Owner = "Product";   Reason = "Public candidate directory is disabled for candidate-only Beta launch" },
   @{ File = "exchange-followup.integration.sql";        Mode = "excluded";        Owner = "Product";   Reason = "Recruiter-candidate exchange flow is disabled for candidate-only Beta launch" },
-  @{ File = "import-retry.integration.sql";             Mode = "excluded";        Owner = "Server/DB"; Reason = "Legacy pre-account_kinds fixture omits enroll_account_kind('candidate'); candidate_space_only RLS & CV import covered by tenant-isolation.integration.sql and unit tests" },
+  @{ File = "import-retry.integration.sql";             Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "interviews-redesign-v1.integration.sql";   Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "partage-vitrine-v1.integration.sql";       Mode = "run";             Owner = "Server/DB"; Reason = "" },
-  @{ File = "points.integration.sql";                   Mode = "excluded";        Owner = "Server/DB"; Reason = "Legacy pre-20270101 welcome-points/prices fixture superseded by voice-free-cap.integration.sql & admin-points.integration.sql" },
+  @{ File = "partial-generation-pg.integration.sql";    Mode = "run";             Owner = "Server/DB"; Reason = "" },
+  @{ File = "points.integration.sql";                   Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "privacy.integration.sql";                  Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "profile-contact.integration.sql";          Mode = "run_open_signup"; Owner = "Server/DB"; Reason = "" },
   @{ File = "purge-engine.integration.sql";             Mode = "run";             Owner = "Server/DB"; Reason = "" },
@@ -70,11 +71,12 @@ $manifest = @(
   @{ File = "recruiter-tools.integration.sql";          Mode = "excluded";        Owner = "Product";   Reason = "Recruiter tools are disabled for candidate-only Beta launch" },
   @{ File = "recruitment-interactions.integration.sql"; Mode = "excluded";        Owner = "Product";   Reason = "Recruiter interactions are disabled for candidate-only Beta launch" },
   @{ File = "registration-access.integration.sql";      Mode = "run";             Owner = "Server/DB"; Reason = "" },
-  @{ File = "reminders.integration.sql";                Mode = "excluded";        Owner = "Server/DB"; Reason = "Legacy pre-account_kinds fixture omits enroll_account_kind('candidate'); applications RLS covered by tenant-isolation.integration.sql" },
+  @{ File = "reminders.integration.sql";                Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "session-enrollment.integration.sql";       Mode = "run_open_signup"; Owner = "Server/DB"; Reason = "" },
   @{ File = "showcase-audience.integration.sql";        Mode = "run_open_signup"; Owner = "Server/DB"; Reason = "" },
   @{ File = "showcase-temporary-ip.integration.sql";    Mode = "run_open_signup"; Owner = "Server/DB"; Reason = "" },
-  @{ File = "support.integration.sql";                  Mode = "excluded";        Owner = "Server/DB"; Reason = "Legacy pre-account_kinds fixture omits enroll_account_kind('candidate'); support RLS & notifications covered by tenant-isolation.integration.sql & support-notifications.integration.sql" },
+  @{ File = "stripe-reconciliation.integration.sql";    Mode = "run";             Owner = "Server/DB"; Reason = "" },
+  @{ File = "support.integration.sql";                  Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "support-notifications.integration.sql";    Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "tenant-isolation.integration.sql";         Mode = "run";             Owner = "Server/DB"; Reason = "" },
   @{ File = "version-history.integration.sql";          Mode = "run";             Owner = "Server/DB"; Reason = "" },

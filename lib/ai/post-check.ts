@@ -6,6 +6,7 @@ import {
   formatFrenchOrdinalDate,
   guardCefrLanguageInflation,
   guardCrossCompanyExperienceLeakage,
+  guardOfferAndNegatedToolClaims,
   guardTeamVsManagerEscalation,
   guardUnsupportedPercentageClaims,
   polishEnglishWording,
@@ -15,6 +16,7 @@ import {
   classifyEligibilityEvidence,
   credentialBoundaryRegex,
   extractOfferMandatoryCredentials,
+  extractOfferOptionalOrNegatedCredentials,
   formatCredentialDeadlineForLocale,
   normalizeEligibilityConfirmations,
   type CredentialEvidenceItem,
@@ -97,12 +99,87 @@ function classifyCredentialOrAlternatives(args: {
   return bestNonCertified;
 }
 
-function appendUniqueQuestions(target: string[], additions: string[], cap = 12) {
+function appendUniqueQuestions(target: string[], additions: string[], cap = 10) {
   for (const q of additions) {
     if (q && !target.includes(q) && target.length < cap) {
       target.push(q);
     }
   }
+}
+
+const CLAIMED_CRED_FR_RE =
+  /\b(?:titulaire\s+de\s+(?:la\s+|l['’])?(?:certification|habilitation|dipl[ôo]me|licence)\s+|d[ée]tiens\s+(?:la\s+|l['’])?(?:certification|habilitation|dipl[ôo]me|licence)\s+|poss[èe]de\s+(?:la\s+|l['’])?(?:certification|habilitation|dipl[ôo]me|licence)\s+|certifi[ée]e?\s+(?:en\s+)?)([A-ZÀ-Ÿ0-9][A-Za-zÀ-ÿ0-9+#&/-]*(?:\s+[A-Za-zÀ-ÿ0-9+#&/-]+){0,3}?)(?=[.,;:\n!?]|$|\s+(?:depuis|en|et|pour|avec|dans)\b)/gi;
+
+const CLAIMED_CRED_EN_RE =
+  /\b(?:(?:hold(?:ing)?|possess(?:ing)?|earned|obtained|holder\s+of)\s+(?:the\s+|a\s+|an\s+)?(?:certification\s+(?:in\s+)?)?([A-Z0-9][A-Za-z0-9+#&/-]*(?:\s+[A-Za-z0-9+#&/-]+){0,3}?)\s+(?:certification|certificate|license|licence)|certified\s+(?:in\s+)?([A-Z0-9][A-Za-z0-9+#&/-]*(?:\s+[A-Za-z0-9+#&/-]+){0,3}?)|([A-Z0-9][A-Za-z0-9+#&/-]{1,20})\s+certified)\b/gi;
+
+/**
+ * Strips unverified certification possession claims from final CV/letter prose
+ * (e.g. "Je suis titulaire de la certification PMP." / "I hold the PMP certification.")
+ * whenever the credential is not classified as `certified` in profile/credentials.
+ */
+function guardUnsupportedCredentialClaims(args: {
+  text: string;
+  offer: string;
+  profileText: string;
+  credentials?: CredentialEvidenceItem[];
+  language: "fr" | "en";
+}): { text: string; questions: string[] } {
+  if (!args.text.trim()) return { text: args.text, questions: [] };
+  const mandatoryCreds = extractOfferMandatoryCredentials(args.offer);
+  const sentences = args.text
+    .split(/(?<=[.!?\n])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const kept: string[] = [];
+  const questions: string[] = [];
+
+  for (const sentence of sentences) {
+    const claimedNames = new Set<string>();
+    for (const re of [CLAIMED_CRED_FR_RE, CLAIMED_CRED_EN_RE]) {
+      re.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(sentence)) !== null) {
+        const raw = (m[1] || m[2] || m[3] || "").trim();
+        if (raw && raw.length >= 2) claimedNames.add(raw);
+      }
+    }
+
+    let drop = false;
+    for (const name of claimedNames) {
+      const matchedOfferCred = mandatoryCreds.find(
+        (c) =>
+          credentialBoundaryRegex(c.name).test(name) ||
+          (c.alternatives ?? []).some((a) => credentialBoundaryRegex(a).test(name)),
+      );
+      const state = matchedOfferCred
+        ? classifyCredentialOrAlternatives({
+            cred: matchedOfferCred,
+            profileText: args.profileText,
+            credentials: args.credentials,
+          })
+        : classifyEligibilityEvidence({
+            profileText: args.profileText,
+            credentialName: name,
+            credentials: args.credentials,
+          });
+
+      if (state !== "certified") {
+        drop = true;
+        const q = matchedOfferCred
+          ? buildCredentialQuestion(matchedOfferCred, state, args.language)
+          : args.language === "fr"
+            ? `Détiendrez-vous la certification ${name} ? Cette mention a été retirée du texte faute de preuve dans votre profil.`
+            : `Do you hold the ${name} certification? This claim was removed from the text because it is not documented in your profile.`;
+        if (!questions.includes(q)) questions.push(q);
+      }
+    }
+
+    if (!drop) kept.push(sentence);
+  }
+
+  return { text: kept.join(" ").replace(/\s{2,}/g, " ").trim(), questions };
 }
 
 function reconcileConfirmationsWithOffer(
@@ -114,36 +191,72 @@ function reconcileConfirmationsWithOffer(
 ): string[] {
   const normalized = normalizeEligibilityConfirmations(existing, offer, language);
   const mandatoryCreds = extractOfferMandatoryCredentials(offer);
-  if (!mandatoryCreds.length) return normalized;
+  const optOrNegCreds = extractOfferOptionalOrNegatedCredentials(offer);
+  const standaloneMandatoryNames = new Set(
+    mandatoryCreds.filter((c) => !c.alternatives?.length).map((c) => c.name.toLowerCase()),
+  );
 
-  const result = [...normalized];
+  // Start with existing confirmations, removing any that match negated offer credentials.
+  const optionalPool = normalized.filter((q) => {
+    for (const neg of optOrNegCreds.filter((o) => o.kind === "negated")) {
+      if (standaloneMandatoryNames.has(neg.name.toLowerCase())) continue;
+      if (credentialBoundaryRegex(neg.name).test(q)) return false;
+    }
+    return true;
+  });
+
+  const requiredConfirmations: string[] = [];
+
   for (const cred of mandatoryCreds) {
     const state = classifyCredentialOrAlternatives({
       cred,
       profileText,
       credentials,
     });
-    const credRe = credentialBoundaryRegex(cred.name);
-    const existingIdx = result.findIndex((q) => credRe.test(q));
+    const matchNames = cred.alternatives?.length
+      ? [cred.name, ...cred.alternatives.filter((a) => !standaloneMandatoryNames.has(a.toLowerCase()))]
+      : [cred.name];
+    const matchesCred = (q: string) => matchNames.some((n) => credentialBoundaryRegex(n).test(q));
+
     if (state === "certified") {
-      // ONLY remove an existing question when we have a high-confidence FULL-NAME match on a certified credential.
-      for (let i = result.length - 1; i >= 0; i -= 1) {
-        if (credRe.test(result[i])) {
-          result.splice(i, 1);
+      for (let i = optionalPool.length - 1; i >= 0; i -= 1) {
+        if (matchesCred(optionalPool[i])) {
+          optionalPool.splice(i, 1);
         }
       }
       continue;
     }
+
     const canonicalQuestion = buildCredentialQuestion(cred, state, language);
+    const existingIdx = optionalPool.findIndex(matchesCred);
     if (existingIdx >= 0) {
-      if (isQuestionIncompleteForCredential(result[existingIdx], cred, language)) {
-        result[existingIdx] = canonicalQuestion;
-      }
-    } else if (result.length < 10) {
-      result.push(canonicalQuestion);
+      const existingQ = optionalPool.splice(existingIdx, 1)[0];
+      requiredConfirmations.push(
+        isQuestionIncompleteForCredential(existingQ, cred, language) ? canonicalQuestion : existingQ,
+      );
+    } else if (!requiredConfirmations.includes(canonicalQuestion)) {
+      requiredConfirmations.push(canonicalQuestion);
     }
   }
-  return result;
+
+  // Mandatory confirmations ALWAYS take priority over non-mandatory confirmations (cap = 10).
+  const CAP = 10;
+  if (requiredConfirmations.length > CAP) {
+    const overflowCount = requiredConfirmations.length - (CAP - 1);
+    const overflowNotice =
+      language === "fr"
+        ? `Vérification incomplète : ${overflowCount} autre(s) exigence(s) obligatoire(s) dépassent la limite d’affichage et doivent être vérifiées manuellement.`
+        : `Incomplete review: ${overflowCount} additional mandatory requirement(s) exceed the display cap and must be verified manually.`;
+    return [...requiredConfirmations.slice(0, CAP - 1), overflowNotice];
+  }
+
+  const merged = [...requiredConfirmations];
+  for (const q of optionalPool) {
+    if (!merged.includes(q) && merged.length < CAP) {
+      merged.push(q);
+    }
+  }
+  return merged;
 }
 
 function stripFrequencyAdverbFromSentence(sentence: string, frequency: string): string {
@@ -168,6 +281,7 @@ export function postCheckGeneratedLetter(args: {
   offer: string;
   experiences: Array<{ role?: string; company?: string; description: string }>;
   profileText: string;
+  profileSkills?: string[];
   credentials?: CredentialEvidenceItem[];
   documentLanguage: "fr" | "en";
 }): {
@@ -247,6 +361,30 @@ export function postCheckGeneratedLetter(args: {
   text = cefrGuard.text;
   appendUniqueQuestions(confirmations, cefrGuard.questions);
 
+  const certifiedCredNames = (args.credentials ?? [])
+    .filter((c) => classifyEligibilityEvidence({ profileText: args.profileText, credentialName: c.name, credentials: args.credentials }) === "certified")
+    .map((c) => c.name);
+  const toolGuard = guardOfferAndNegatedToolClaims(
+    text,
+    args.profileText,
+    [...(args.profileSkills ?? []), ...certifiedCredNames],
+    args.offer,
+    [],
+    args.documentLanguage,
+  );
+  text = toolGuard.text;
+  appendUniqueQuestions(confirmations, toolGuard.questions);
+
+  const credGuard = guardUnsupportedCredentialClaims({
+    text,
+    offer: args.offer,
+    profileText: args.profileText,
+    credentials: args.credentials,
+    language: args.documentLanguage,
+  });
+  text = credGuard.text;
+  appendUniqueQuestions(confirmations, credGuard.questions);
+
   return { letterText: text, confirmations, strippedFrequencyClaims };
 }
 
@@ -255,7 +393,8 @@ export function postCheckGeneratedLetter(args: {
  * 1) Applies unit-bound, language-aware comparator preservation to `summary`.
  * 2) Applies deterministic English wording polish when `documentLanguage === "en"`.
  * 3) Guards against team-vs-manager escalation, unverified percentages, CEFR inflation,
- *    offer-only skill injection, and cross-company achievement leakage.
+ *    offer-only / negated tool claims, unverified certification claims, and cross-company leakage
+ *    across EVERY field separately (title, summary, experiences[], skills[]).
  * 4) Reconciles mandatory offer certifications & deadlines against structured 5-state profile evidence.
  */
 export function postCheckGeneratedCv(args: {
@@ -280,35 +419,56 @@ export function postCheckGeneratedCv(args: {
     args.credentials,
     args.documentLanguage,
   );
+  const certifiedCredNames = (args.credentials ?? [])
+    .filter((c) => classifyEligibilityEvidence({ profileText: args.profileText, credentialName: c.name, credentials: args.credentials }) === "certified")
+    .map((c) => c.name);
+  const declaredSkills = [...(args.profileSkills ?? []), ...certifiedCredNames];
+  const candidateTools = args.cv.skills ?? [];
 
-  const sumTeam = guardTeamVsManagerEscalation(summary, args.profileText, args.documentLanguage);
-  summary = sumTeam.text;
-  appendUniqueQuestions(confirmations, sumTeam.questions);
-
-  const sumPct = guardUnsupportedPercentageClaims(summary, args.profileText, args.documentLanguage);
-  summary = sumPct.text;
-  appendUniqueQuestions(confirmations, sumPct.questions);
-
-  const sumCefr = guardCefrLanguageInflation(summary, args.profileText, args.documentLanguage);
-  summary = sumCefr.text;
-  appendUniqueQuestions(confirmations, sumCefr.questions);
-
-  let checkedExperiences = args.cv.experiences.map((exp) => {
-    let desc = exp.description;
-    const tGuard = guardTeamVsManagerEscalation(desc, args.profileText, args.documentLanguage);
-    desc = tGuard.text;
+  const applyProseGuards = (input: string): string => {
+    let out = input;
+    const tGuard = guardTeamVsManagerEscalation(out, args.profileText, args.documentLanguage);
+    out = tGuard.text;
     appendUniqueQuestions(confirmations, tGuard.questions);
 
-    const pGuard = guardUnsupportedPercentageClaims(desc, args.profileText, args.documentLanguage);
-    desc = pGuard.text;
+    const pGuard = guardUnsupportedPercentageClaims(out, args.profileText, args.documentLanguage);
+    out = pGuard.text;
     appendUniqueQuestions(confirmations, pGuard.questions);
 
-    const cGuard = guardCefrLanguageInflation(desc, args.profileText, args.documentLanguage);
-    desc = cGuard.text;
+    const cGuard = guardCefrLanguageInflation(out, args.profileText, args.documentLanguage);
+    out = cGuard.text;
     appendUniqueQuestions(confirmations, cGuard.questions);
 
-    return { ...exp, description: desc };
-  });
+    const toolGuard = guardOfferAndNegatedToolClaims(
+      out,
+      args.profileText,
+      declaredSkills,
+      args.offer,
+      candidateTools,
+      args.documentLanguage,
+    );
+    out = toolGuard.text;
+    appendUniqueQuestions(confirmations, toolGuard.questions);
+
+    const credGuard = guardUnsupportedCredentialClaims({
+      text: out,
+      offer: args.offer,
+      profileText: args.profileText,
+      credentials: args.credentials,
+      language: args.documentLanguage,
+    });
+    out = credGuard.text;
+    appendUniqueQuestions(confirmations, credGuard.questions);
+    return out;
+  };
+
+  const title = applyProseGuards(args.cv.title);
+  summary = applyProseGuards(summary);
+
+  let checkedExperiences = args.cv.experiences.map((exp) => ({
+    ...exp,
+    description: applyProseGuards(exp.description),
+  }));
 
   const indexedSources = args.experiences.filter(
     (e): e is { id: string; role?: string; company?: string; description: string } =>
@@ -339,6 +499,7 @@ export function postCheckGeneratedCv(args: {
 
   return {
     ...args.cv,
+    title,
     summary,
     experiences: checkedExperiences,
     skills: checkedSkills,
@@ -348,10 +509,12 @@ export function postCheckGeneratedCv(args: {
 
 /**
  * Product-pipeline post-check for `analyze_job` reports BEFORE saving:
- * Ensures every mandatory offer certification that is undocumented, negated,
- * expired, or registration-only remains explicitly flagged in `checks` with
- * `importance: "required"` and its exact offer `sourceQuote`.
- * NEVER drops a model-generated check unless a full-name certified match exists.
+ * - Downgrades model-hallucinated `required` checks when offer marks them preferred/optional.
+ * - Removes model-hallucinated `required` checks when offer negates the requirement or when
+ *   an alternative group (`A or B`) is satisfied by another certified credential (without
+ *   dropping an independent standalone requirement for `A`).
+ * - Merges all mandatory offer checks, sorts `required` BEFORE `preferred`, and handles >12
+ *   mandatory overflow explicitly instead of silently dropping required checks.
  */
 export function postCheckJobMatch(args: {
   report: JobMatch;
@@ -361,24 +524,74 @@ export function postCheckJobMatch(args: {
   locale: "fr" | "en";
 }): JobMatch {
   const mandatoryCreds = extractOfferMandatoryCredentials(args.offer);
-  if (!mandatoryCreds.length) return args.report;
+  const optOrNegCreds = extractOfferOptionalOrNegatedCredentials(args.offer);
+  const standaloneMandatoryNames = new Set(
+    mandatoryCreds.filter((c) => !c.alternatives?.length).map((c) => c.name.toLowerCase()),
+  );
 
-  const checks = [...(args.report.checks ?? [])];
+  // 1. Reconcile existing model checks against optional / negated offer clauses
+  const checks = [...(args.report.checks ?? [])].reduce<NonNullable<JobMatch["checks"]>>(
+    (acc, item) => {
+      if (item.importance === "required") {
+        const negMatch = optOrNegCreds.find(
+          (o) =>
+            o.kind === "negated" &&
+            !standaloneMandatoryNames.has(o.name.toLowerCase()) &&
+            (credentialBoundaryRegex(o.name).test(item.point) ||
+              credentialBoundaryRegex(o.name).test(item.question)),
+        );
+        if (negMatch) {
+          return acc; // Drop false mandatory check on explicitly negated requirement
+        }
+
+        const optMatch = optOrNegCreds.find(
+          (o) =>
+            o.kind === "optional" &&
+            !standaloneMandatoryNames.has(o.name.toLowerCase()) &&
+            (credentialBoundaryRegex(o.name).test(item.point) ||
+              credentialBoundaryRegex(o.name).test(item.question)),
+        );
+        if (optMatch) {
+          acc.push({
+            ...item,
+            importance: "preferred",
+            sourceQuote: item.sourceQuote || optMatch.sourceQuote,
+          });
+          return acc;
+        }
+      }
+      acc.push(item);
+      return acc;
+    },
+    [],
+  );
+
+  // 2. Reconcile all mandatory offer credentials & alternatives
   for (const cred of mandatoryCreds) {
     const state = classifyCredentialOrAlternatives({
       cred,
       profileText: args.profileText,
       credentials: args.credentials,
     });
-    const credRe = credentialBoundaryRegex(cred.name);
-    const existingIdx = checks.findIndex(
-      (c) => credRe.test(c.point) || credRe.test(c.question),
-    );
+    const matchNames = cred.alternatives?.length
+      ? [cred.name, ...cred.alternatives.filter((a) => !standaloneMandatoryNames.has(a.toLowerCase()))]
+      : [cred.name];
+    const matchesCheck = (c: { point: string; question: string }) =>
+      matchNames.some(
+        (n) => credentialBoundaryRegex(n).test(c.point) || credentialBoundaryRegex(n).test(c.question),
+      );
+
     if (state === "certified") {
-      if (existingIdx >= 0) checks.splice(existingIdx, 1);
+      for (let i = checks.length - 1; i >= 0; i -= 1) {
+        if (matchesCheck(checks[i])) {
+          checks.splice(i, 1);
+        }
+      }
       continue;
     }
+
     const question = buildCredentialQuestion(cred, state, args.locale);
+    const existingIdx = checks.findIndex(matchesCheck);
     if (existingIdx >= 0) {
       checks[existingIdx] = {
         ...checks[existingIdx],
@@ -386,7 +599,7 @@ export function postCheckJobMatch(args: {
         sourceQuote: checks[existingIdx].sourceQuote || cred.sourceQuote,
         question,
       };
-    } else if (checks.length < 12) {
+    } else {
       checks.push({
         point: cred.name,
         question,
@@ -396,8 +609,32 @@ export function postCheckJobMatch(args: {
     }
   }
 
+  // 3. Stably prioritize required BEFORE preferred and handle >12 mandatory overflow explicitly
+  const requiredChecks = checks.filter((c) => c.importance === "required");
+  const preferredChecks = checks.filter((c) => c.importance !== "required");
+  const CAP = 12;
+
+  let finalChecks: NonNullable<JobMatch["checks"]>;
+  if (requiredChecks.length > CAP) {
+    const overflowCount = requiredChecks.length - (CAP - 1);
+    finalChecks = [
+      ...requiredChecks.slice(0, CAP - 1),
+      {
+        point: args.locale === "fr" ? "Vérification incomplète" : "Incomplete review",
+        question:
+          args.locale === "fr"
+            ? `${overflowCount} autre(s) exigence(s) obligatoire(s) dépassent la limite d’affichage (12) et doivent être vérifiées manuellement.`
+            : `${overflowCount} additional mandatory requirement(s) exceed the display cap (12) and must be verified manually.`,
+        importance: "required",
+        sourceQuote: "",
+      },
+    ];
+  } else {
+    finalChecks = [...requiredChecks, ...preferredChecks.slice(0, CAP - requiredChecks.length)];
+  }
+
   return {
     ...args.report,
-    checks,
+    checks: finalChecks,
   };
 }

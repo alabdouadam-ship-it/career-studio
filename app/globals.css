@@ -8205,6 +8205,17 @@ html:not([data-ui-theme="dark"]) :where(.career-app, .privacy-page, .points-page
   }
 }
 
+.points-consent-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.points-consent-group .points-waiver-consent {
+  margin-top: 0;
+}
+
 .points-waiver-consent {
   display: flex;
   align-items: flex-start;

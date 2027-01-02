@@ -57,7 +57,7 @@ begin
  -- A foreign operation ID cannot change funding classification.
  assert not (public.ai_budget_attempt(other_id,op,'test','text','text',1000,256,0)->>'allowed')::boolean;
  reset role;
- insert into public.points_allocations(operation_id,lot_id,points) select op,id,10 from public.points_lots where user_id=u and source='welcome';
+ insert into public.points_allocations(operation_id,lot_id,points) select op,id,10 from public.points_lots where user_id=u and source in ('welcome','welcome_promo');
  set local role service_role;
  assert not (public.ai_budget_attempt(u,op,'test','text','text',1000,256,0)->>'allowed')::boolean;
  select settings,updated_at into cfg,version from public.ai_financial_policy where id;
@@ -80,16 +80,18 @@ begin
  assert not (answer->>'allowed')::boolean and answer->>'reason'='missing_rate';
 end $$;
 do $$
-declare u uuid:='33333333-3333-4333-8333-333333333333'; admin_id uuid:='11111111-1111-4111-8111-111111111111'; op uuid:=gen_random_uuid(); reservation jsonb; v timestamptz;
+declare u uuid:='33333333-3333-4333-8333-333333333333'; admin_id uuid:='11111111-1111-4111-8111-111111111111'; op uuid:=gen_random_uuid(); reservation jsonb; v timestamptz; expected_welcome integer;
 begin
+ select case when promo_enabled and promo_claimed < promo_limit and promo_welcome > 0 then promo_welcome else welcome end
+   into expected_welcome from public.points_policy where id;
  perform public.points_initialize(u);
  reservation:=public.points_reserve(u,op,'rewrite_cv','budget-rejection-test',10);
- assert (select sum(remaining)=90 from public.points_lots where user_id=u);
+ assert (select sum(remaining)=expected_welcome-10 from public.points_lots where user_id=u);
  select updated_at into v from public.ai_financial_policy where id;
  perform public.admin_budget_update(admin_id,v,null,'Reject before dispatch',u,'deny');
  assert not (public.ai_budget_attempt(u,op,'test','text','text',1000,256,0)->>'allowed')::boolean;
  perform public.points_finish(u,op,(reservation->>'claim')::uuid,false);
- assert (select sum(remaining)=100 from public.points_lots where user_id=u);
+ assert (select sum(remaining)=expected_welcome from public.points_lots where user_id=u);
  assert (select state='failed' from public.points_operations where id=op);
 end $$;
 reset role;

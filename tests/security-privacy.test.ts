@@ -339,15 +339,20 @@ test("B0-01/B0-02/B0-04 privacy policy names Mistral AI, fixes domain typo, enfo
   assert.match(termsPage, /L221-28/);
 
   const checkoutRoute = readFileSync(new URL("../app/api/stripe/checkout/route.ts", import.meta.url), "utf8");
-  assert.match(checkoutRoute, /withdrawalWaiverAccepted:\s*z\.literal\(true\)/);
+  assert.match(checkoutRoute, /termsAccepted:\s*z\.literal\(true\)/);
+  assert.match(checkoutRoute, /terms_version_changed/);
+  assert.match(checkoutRoute, /withdrawal_waiver_required/);
 
   const stripeLib = readFileSync(new URL("../lib/stripe.ts", import.meta.url), "utf8");
   assert.match(stripeLib, /metadata\[withdrawal_waiver_accepted\]/);
   assert.match(stripeLib, /metadata\[withdrawal_waiver_accepted_at\]/);
 
   const walletSrc = readFileSync(new URL("../components/points-wallet.tsx", import.meta.url), "utf8");
-  assert.match(walletSrc, /withdrawalWaiverAccepted:\s*true/);
-  assert.match(walletSrc, /L221-28/);
+  assert.match(walletSrc, /termsAccepted:\s*true/);
+  assert.match(walletSrc, /withdrawalWaiverAccepted:/);
+
+  const termsConfigSrc = readFileSync(new URL("../lib/legal/terms-config.ts", import.meta.url), "utf8");
+  assert.match(termsConfigSrc, /L221-28/);
 
   const deletionUi = readFileSync(new URL("../components/account-deletion.tsx", import.meta.url), "utf8");
   assert.match(deletionUi, /state && state\.mode !== "enabled"/);

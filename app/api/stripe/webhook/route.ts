@@ -4,8 +4,11 @@ import {
   verifyStripeSignature,
   type StripeWebhookEvent,
 } from "@/lib/stripe-shared";
-import { fulfillStripeCheckoutSession } from "@/lib/stripe";
-import { notifyAdminEmail } from "@/lib/email";
+import {
+  fulfillStripeCheckoutSession,
+  reconcileStripeRefundOrDispute,
+  recordFailedOrExpiredCheckout,
+} from "@/lib/stripe";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
@@ -31,23 +34,13 @@ export async function POST(request: Request) {
 
     await processStripeWebhookEvent(event, {
       fulfill: fulfillStripeCheckoutSession,
-      onPaymentFailed: (ev) => {
+      onPaymentFailed: async (ev) => {
         console.warn("[stripe-webhook] payment failed/expired:", ev.type, ev.data?.object?.id ?? "unknown");
+        await recordFailedOrExpiredCheckout(ev);
       },
-      onRefundOrDispute: (ev) => {
+      onRefundOrDispute: async (ev) => {
         console.warn("[stripe-webhook] refund/dispute event:", ev.type, ev.id ?? "unknown");
-        void notifyAdminEmail({
-          subject: `[Stripe ${ev.type}] Événement à vérifier`,
-          body: [
-            `Un événement Stripe de type ${ev.type ?? "unknown"} a été reçu.`,
-            ev.id ? `Event ID : ${ev.id}` : "",
-            `Vérifiez le tableau de bord Stripe et l’administration Career Studio si un ajustement de points est nécessaire.`,
-          ]
-            .filter(Boolean)
-            .join("\n"),
-          ctaPath: "/admin",
-          ctaLabel: "Ouvrir l’administration",
-        });
+        await reconcileStripeRefundOrDispute(ev);
       },
     });
 

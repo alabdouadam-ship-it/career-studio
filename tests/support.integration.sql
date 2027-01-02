@@ -1,6 +1,9 @@
 \set ON_ERROR_STOP on
 begin;
-insert into auth.users(id,email,raw_app_meta_data) values('11111111-1111-4111-8111-111111111111','admin@example.invalid','{"role":"admin"}'),('22222222-2222-4222-8222-222222222222','user@example.invalid','{}'),('33333333-3333-4333-8333-333333333333','other@example.invalid','{}');
+insert into auth.users(id,email,email_confirmed_at,raw_app_meta_data) values('11111111-1111-4111-8111-111111111111','admin@example.invalid',now(),'{"role":"admin"}'),('22222222-2222-4222-8222-222222222222','user@example.invalid',now(),'{}'),('33333333-3333-4333-8333-333333333333','other@example.invalid',now(),'{}');
+insert into public.private_signup_invitations(email) values('user@example.invalid'),('other@example.invalid') on conflict do nothing;
+select public.enroll_account_kind('22222222-2222-4222-8222-222222222222','candidate');
+select public.enroll_account_kind('33333333-3333-4333-8333-333333333333','candidate');
 set local role authenticated;
 select set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',true);
 select public.submit_support_request('aaaaaaaa-1111-4111-8111-111111111111','Problem saving','My save failed.');

@@ -10,6 +10,11 @@ import { isValidActionPrice } from "@/lib/points/client";
 import { StaleWalletResponseError, WalletUnauthorizedError, walletCache } from "@/lib/points/wallet-cache";
 import { effectivePackPrice, effectivePackValidityDays, packDisplayName } from "@/lib/points/packs-shared";
 import { PackCardBody, packCardClassName } from "@/components/pack-card-diff";
+import {
+  getCheckoutConsentCopy,
+  shouldResetCheckoutConsents,
+  TERMS_VERSION,
+} from "@/lib/legal/terms-config";
 
 /** Clears the in-memory wallet cache and aborts any in-flight request (called on sign-out or session invalidation). */
 export function clearWalletCache() {
@@ -293,11 +298,13 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
   const [hasMore, setHasMore] = useState(true);
   const [busy, setBusy] = useState(false);
   const [buyingPackId, setBuyingPackId] = useState<string | null>(null);
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const [waiverAccepted, setWaiverAccepted] = useState(false);
-  const [waiverPrompted, setWaiverPrompted] = useState(false);
-  const waiverRef = useRef<HTMLLabelElement | null>(null);
+  const [consentPrompted, setConsentPrompted] = useState(false);
+  const consentGroupRef = useRef<HTMLDivElement | null>(null);
+  const prevConsentIdentityRef = useRef<{ userId?: string; termsVersion?: string }>({});
   const [notice, setNotice] = useState("");
-  const [celebration, setCelebration] = useState<{ points?: number; expiresAt?: string | null } | null>(null);
+  const [celebration, setCelebration] = useState<{ points?: number; expiresAt?: string | null; sessionId?: string } | null>(null);
   const [celebrationLeaving, setCelebrationLeaving] = useState(false);
   const [resultPayload, setResultPayload] = useState<{ action: string; result: unknown } | null>(null);
   const [resultCopied, setResultCopied] = useState(false);
@@ -311,6 +318,23 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
     [resultPayload, fr],
   );
   const date = (value: string) => new Date(value).toLocaleString(locale === "fr" ? "fr-FR" : "en-GB");
+
+  const activeTermsVersion = data?.termsVersion ?? TERMS_VERSION;
+  const withdrawalPolicyMode = data?.withdrawalPolicyMode ?? "digital_content_waiver";
+  const consentCopy = useMemo(
+    () => getCheckoutConsentCopy(fr ? "fr" : "en", withdrawalPolicyMode, activeTermsVersion),
+    [fr, withdrawalPolicyMode, activeTermsVersion],
+  );
+
+  useEffect(() => {
+    const nextIdentity = { userId: data?.userId, termsVersion: activeTermsVersion };
+    if (shouldResetCheckoutConsents(prevConsentIdentityRef.current, nextIdentity)) {
+      setTermsAccepted(false);
+      setWaiverAccepted(false);
+      setConsentPrompted(false);
+    }
+    prevConsentIdentityRef.current = nextIdentity;
+  }, [data?.userId, activeTermsVersion]);
 
   useEffect(() => {
     if (!celebration) return;
@@ -354,18 +378,38 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
         })
           .then(async (r) => {
             if (!r.ok) throw new Error();
-            const res = (await r.json()) as { fulfilled?: boolean; points?: number; expiresAt?: string | null };
+            const res = (await r.json()) as {
+              fulfilled?: boolean;
+              processing?: boolean;
+              delayed?: boolean;
+              points?: number;
+              expiresAt?: string | null;
+              sessionId?: string;
+            };
             await refresh();
             window.dispatchEvent(new Event("points-updated"));
+            if (!res.fulfilled && res.processing) {
+              setNotice(
+                res.delayed
+                  ? fr
+                    ? "Votre paiement est encore en cours de validation après 5 minutes. Notre équipe a été alertée automatiquement ; cliquez sur Actualiser ou contactez l’Assistance."
+                    : "Your payment is still settling after 5 minutes. Our team has been alerted automatically; click Refresh or contact Support."
+                  : fr
+                    ? "Paiement en cours de confirmation par Stripe. Vos points apparaîtront dès validation (cliquez sur Actualiser dans quelques secondes)."
+                    : "Payment confirmation is still being processed by Stripe. Your points will appear as soon as it settles (click Refresh in a few seconds).",
+              );
+              return;
+            }
             setNotice("");
             setCelebrationLeaving(false);
             if (res.fulfilled && res.points) {
               setCelebration({
                 points: res.points,
                 expiresAt: res.expiresAt ?? null,
+                sessionId: res.sessionId ?? sessionId,
               });
             } else {
-              setCelebration({ expiresAt: res.expiresAt ?? null });
+              setCelebration({ expiresAt: res.expiresAt ?? null, sessionId: res.sessionId ?? sessionId });
             }
           })
           .catch(() => {
@@ -381,15 +425,17 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
     return () => window.clearTimeout(timer);
   }, [fr, refresh]);
 
-  async function startCheckout(packId: string) {
-    if (!waiverAccepted) {
-      setWaiverPrompted(true);
+  async function startCheckout(packId: string, expectedFinalCents: number, expectedTotalPoints: number) {
+    const missingTerms = !termsAccepted;
+    const missingWaiver = consentCopy.waiverRequired && !waiverAccepted;
+    if (missingTerms || missingWaiver) {
+      setConsentPrompted(true);
       setNotice(
         fr
-          ? "Veuillez cocher la case d’accord ci-dessous avant de procéder au paiement."
-          : "Please tick the consent box below before proceeding to checkout.",
+          ? "Veuillez cocher les cases d’accord requises ci-dessous avant de procéder au paiement."
+          : "Please tick the required consent boxes below before proceeding to checkout.",
       );
-      waiverRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+      consentGroupRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
     setBuyingPackId(packId);
@@ -398,9 +444,44 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
       const r = await fetch("/api/stripe/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ packId, locale: fr ? "fr" : "en", withdrawalWaiverAccepted: true }),
+        body: JSON.stringify({
+          packId,
+          locale: fr ? "fr" : "en",
+          termsAccepted: true,
+          termsVersion: activeTermsVersion,
+          withdrawalWaiverAccepted: consentCopy.waiverRequired ? true : waiverAccepted,
+          expectedFinalCents,
+          expectedTotalPoints,
+        }),
       });
-      if (!r.ok) throw new Error();
+      if (!r.ok) {
+        const errJson = (await r.json().catch(() => null)) as { error?: { code?: string } } | null;
+        const code = errJson?.error?.code;
+        if (code === "pack_price_changed") {
+          await refresh();
+          setNotice(
+            fr
+              ? "Le tarif ou le bonus de ce pack vient d’être mis à jour. Vérifiez le nouveau détail puis réessayez."
+              : "This pack’s price or bonus was just updated. Please review the refreshed offer and retry.",
+          );
+          setBuyingPackId(null);
+          return;
+        }
+        if (code === "terms_version_changed") {
+          setTermsAccepted(false);
+          setWaiverAccepted(false);
+          setConsentPrompted(true);
+          await refresh();
+          setNotice(
+            fr
+              ? "Les conditions ont été mises à jour. Veuillez les consulter et confirmer à nouveau votre accord."
+              : "The terms have been updated. Please review them and confirm your consent again.",
+          );
+          setBuyingPackId(null);
+          return;
+        }
+        throw new Error();
+      }
       const json = (await r.json()) as { url?: string };
       if (!json.url) throw new Error();
       window.location.assign(json.url);
@@ -483,6 +564,17 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
               : `Valid until ${new Date(celebration.expiresAt).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`}
           </p>
         )}
+        {celebration.sessionId && (
+          <p className="purchase-celebration-meta">
+            <a
+              className="button button-outline small-button"
+              href={`/api/points/receipt?sessionId=${encodeURIComponent(celebration.sessionId)}&download=1`}
+            >
+              <Download size={14} aria-hidden="true" />
+              {fr ? "Télécharger la confirmation de contrat" : "Download contract confirmation"}
+            </a>
+          </p>
+        )}
       </section>
     )}
     {error && <p role="alert">{fr ? "Le portefeuille est temporairement indisponible." : "The wallet is temporarily unavailable."} <button onClick={() => void refresh()}>{fr ? "Réessayer" : "Retry"}</button></p>}
@@ -545,35 +637,48 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
             <h2>{fr ? (data.enabled && data.balance === 0 ? "Recharger mes points — votre solde est épuisé" : "Packs de points disponibles") : (data.enabled && data.balance === 0 ? "Top up your points — your balance is empty" : "Available point packs")}</h2>
             <p>{data.paymentsEnabled ? (fr ? `Sans abonnement. Paiement sécurisé via Stripe${data.paymentsMode === "test" ? " (Mode test)" : ""}. Chaque pack acheté est valable ${packValidityDays} jours.` : `No subscription. Secure one-time checkout via Stripe${data.paymentsMode === "test" ? " (Test mode)" : ""}. Each purchased pack is valid for ${packValidityDays} days.`) : (fr ? `Sans abonnement. Chaque pack acheté est valable ${packValidityDays} jours. Paiement momentanément indisponible.` : `No subscription. Each purchased pack is valid for ${packValidityDays} days. Payments are temporarily unavailable.`)}</p>
             {data.paymentsEnabled && (
-              <label
-                ref={waiverRef}
-                className={`points-waiver-consent${waiverPrompted && !waiverAccepted ? " is-error" : ""}`}
-              >
-                <input
-                  type="checkbox"
-                  checked={waiverAccepted}
-                  onChange={(e) => {
-                    setWaiverAccepted(e.target.checked);
-                    if (e.target.checked) {
-                      setWaiverPrompted(false);
-                      setNotice("");
-                    }
-                  }}
-                />
-                <span>
-                  {fr ? (
-                    <>
-                      J’accepte les <Link href="/terms">Conditions Générales d’Utilisation</Link>, je demande la mise à disposition immédiate des points dès validation du paiement et je reconnais expressément renoncer à mon droit de rétractation de 14 jours (art. L221-28, 13° du Code de la consommation).
-                    </>
-                  ) : (
-                    <>
-                      I accept the <Link href="/terms">Terms of Use</Link>, request immediate delivery of the points upon payment confirmation, and expressly acknowledge waiving my 14-day right of withdrawal (French Consumer Code, art. L221-28, 13°).
-                    </>
-                  )}
-                </span>
-              </label>
+              <div ref={consentGroupRef} className="points-consent-group">
+                <label className={`points-waiver-consent${consentPrompted && !termsAccepted ? " is-error" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={termsAccepted}
+                    onChange={(e) => {
+                      setTermsAccepted(e.target.checked);
+                      if (e.target.checked && (!consentCopy.waiverRequired || waiverAccepted)) {
+                        setConsentPrompted(false);
+                        setNotice("");
+                      }
+                    }}
+                  />
+                  <span>
+                    {fr ? (
+                      <>
+                        J’accepte les <Link href="/terms">Conditions Générales d’Utilisation et de Vente</Link> (version {activeTermsVersion}).
+                      </>
+                    ) : (
+                      <>
+                        I accept the <Link href="/terms">Terms of Use and Terms of Sale</Link> (version {activeTermsVersion}).
+                      </>
+                    )}
+                  </span>
+                </label>
+                <label className={`points-waiver-consent${consentPrompted && consentCopy.waiverRequired && !waiverAccepted ? " is-error" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={waiverAccepted}
+                    onChange={(e) => {
+                      setWaiverAccepted(e.target.checked);
+                      if (e.target.checked && termsAccepted) {
+                        setConsentPrompted(false);
+                        setNotice("");
+                      }
+                    }}
+                  />
+                  <span>{consentCopy.waiverLabel}</span>
+                </label>
+              </div>
             )}
-            <div className="points-packs" style={{ marginTop: 22 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); return <article className={packCardClassName(isFeatured, pricing)} key={pack.id}><PackCardBody pack={pack} pricing={pricing} locale={locale} fullCycleCost={fullCycleCost} isFeatured={isFeatured} />{data.paymentsEnabled ? <button type="button" className={"button points-pack-cta " + (isFeatured ? "button-primary" : "button-outline")} disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
+            <div className="points-packs" style={{ marginTop: 22 }}>{(data.packs ?? []).map(pack => { const pricing = effectivePackPrice(pack); const isFeatured = pack.featured ?? pack.id === "medium"; const cardValidityDays = effectivePackValidityDays(pack, packValidityDays); return <article className={packCardClassName(isFeatured, pricing)} key={pack.id}><PackCardBody pack={pack} pricing={pricing} locale={locale} fullCycleCost={fullCycleCost} isFeatured={isFeatured} />{data.paymentsEnabled ? <button type="button" className={"button points-pack-cta " + (isFeatured ? "button-primary" : "button-outline")} disabled={buyingPackId !== null} onClick={() => void startCheckout(pack.id, pricing.finalCents, pricing.totalPoints)}>{buyingPackId === pack.id ? (fr ? "Redirection vers Stripe…" : "Redirecting to Stripe…") : (fr ? "Acheter ce pack" : "Buy this pack")}</button> : <button className="button button-outline points-pack-cta" disabled>{fr ? "Bientôt disponible" : "Coming soon"}</button>}<p className="points-pack-validity">{fr ? `Valable ${cardValidityDays} jours` : `Valid ${cardValidityDays} days`}</p></article>; })}</div>
             <div className="points-free-callout">
               <div className="points-free-callout-body">
                 <span className="points-free-callout-icon" aria-hidden="true">
@@ -803,8 +908,36 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
               if (rows.length === 0) {
                 return <p>{fr ? "Aucune opération enregistrée pour le moment." : "No transactions recorded yet."}</p>;
               }
+              const confirmedPurchases = (data.purchases ?? []).filter((p) => p.hasContract);
               return (
-                <ul className="points-history">
+                <>
+                  {confirmedPurchases.length > 0 && (
+                    <section style={{ marginBottom: 14 }}>
+                      <h3 style={{ fontSize: "0.9rem", marginBottom: 6 }}>
+                        {fr ? "Confirmations de contrat archivées" : "Archived contract confirmations"}
+                      </h3>
+                      <ul className="points-history">
+                        {confirmedPurchases.map((p) => (
+                          <li key={p.sessionId}>
+                            <div>
+                              <strong>{p.purchaseRef}</strong>
+                              <small>
+                                {date(p.createdAt)} · +{p.points} pts · {(p.amountCents / 100).toFixed(2)} {p.currency.toUpperCase()}
+                              </small>
+                            </div>
+                            <a
+                              className="button button-outline small-button"
+                              href={`/api/points/receipt?sessionId=${encodeURIComponent(p.sessionId)}&download=1`}
+                            >
+                              <Download size={14} aria-hidden="true" />
+                              {fr ? "Confirmation" : "Confirmation"}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+                  <ul className="points-history">
                   {rows.map((row) => {
                     const purchasePack = row.description.startsWith("purchase:")
                       ? (data.packs ?? []).find((p) => p.id === row.description.slice("purchase:".length))
@@ -841,17 +974,21 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
                                 ? fr
                                   ? "Remboursement"
                                   : "Refund"
-                                : row.kind === "grant"
+                                : row.kind === "refund_clawback"
                                   ? fr
-                                    ? "Attribution"
-                                    : "Grant"
-                                  : row.kind === "expiration"
+                                    ? "Ajustement remboursement"
+                                    : "Refund adjustment"
+                                  : row.kind === "grant"
                                     ? fr
-                                      ? "Expiration"
-                                      : "Expiry"
-                                    : fr
-                                      ? "Consommation"
-                                      : "Consumption"}
+                                      ? "Attribution"
+                                      : "Grant"
+                                    : row.kind === "expiration"
+                                      ? fr
+                                        ? "Expiration"
+                                        : "Expiry"
+                                      : fr
+                                        ? "Consommation"
+                                        : "Consumption"}
                           </small>
                         </div>
                         <strong>
@@ -871,6 +1008,7 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
                     );
                   })}
                 </ul>
+                </>
               );
             })()}
             {data.history.length === 50 && hasMore && (

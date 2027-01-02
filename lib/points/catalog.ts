@@ -45,10 +45,25 @@ export type FairUseQuota = {
   reviewExperienceLimit30d: number;
   freeRegenerationsPerExperience: number;
 };
+export type WalletPurchaseSummary = {
+  sessionId: string;
+  purchaseRef: string;
+  packId: string;
+  points: number;
+  amountCents: number;
+  currency: string;
+  createdAt: string;
+  status: string;
+  hasContract: boolean;
+};
+
 export type Wallet = {
   userId: string; balance: number; reserved: number; welcomeSeen: boolean; welcomePoints: number; enabled: boolean; admin: boolean;
   paymentsEnabled?: boolean;
   paymentsMode?: "live" | "test" | "off";
+  termsVersion?: string;
+  withdrawalPolicyMode?: "digital_content_waiver" | "withdrawal_14_days";
+  purchases?: WalletPurchaseSummary[];
   voiceFree?: VoiceFreeQuota;
   fairUse?: FairUseQuota;
   lots: { id: string; source: string; original: number; remaining: number; expires_at: string }[];
