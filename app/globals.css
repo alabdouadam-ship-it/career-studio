@@ -5531,13 +5531,11 @@ html[data-ui-theme="dark"] .hub-tab { color: var(--muted-foreground); }
 
 /* Point pack cards & promotional pricing */
 .points-pack-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-.points-pack-card.is-featured {
-  border-color: var(--primary, #147b61);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary, #147b61) 30%, transparent);
+  transition: transform 160ms ease, box-shadow 160ms ease, border-color 160ms ease;
 }
 .points-pack-head {
   display: flex;
@@ -5561,15 +5559,76 @@ html[data-ui-theme="dark"] .hub-tab { color: var(--muted-foreground); }
   gap: 6px;
 }
 .points-pack-card.has-bonus-promo {
-  border-color: color-mix(in srgb, #10b981 48%, var(--border));
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, #10b981 7%, var(--card)) 0%,
-    var(--card) 42%
-  );
+  border-color: color-mix(in srgb, #10b981 26%, var(--border));
+  background: var(--card);
 }
 .points-pack-card.has-price-promo {
-  border-color: color-mix(in srgb, #0d9488 42%, var(--border));
+  border-color: color-mix(in srgb, #0d9488 26%, var(--border));
+}
+.points-pack-card.is-featured {
+  border: 2px solid var(--primary, #147b61);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--primary, #147b61) 10%, var(--card)) 0%,
+    var(--card) 58%
+  );
+  box-shadow:
+    0 16px 34px -14px rgba(20, 123, 97, 0.34),
+    0 0 0 2px color-mix(in srgb, var(--primary, #147b61) 18%, transparent);
+  padding-top: 28px;
+  z-index: 1;
+}
+.points-pack-featured-ribbon {
+  position: absolute;
+  top: -13px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 13px;
+  border-radius: 999px;
+  background: var(--primary, #147b61);
+  color: #ffffff;
+  font-size: 0.74rem;
+  font-weight: 750;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  box-shadow: 0 4px 12px rgba(20, 123, 97, 0.32);
+}
+@media (min-width: 651px) {
+  .points-pack-card.is-featured {
+    transform: translateY(-6px);
+  }
+}
+@media (max-width: 650px) {
+  .points-pack-card.is-featured {
+    margin-top: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .points-pack-card {
+    transition: none;
+  }
+  .points-pack-card.is-featured {
+    transform: none;
+  }
+}
+html[data-ui-theme="dark"] .points-pack-card.is-featured {
+  border-color: #10b981;
+  background: linear-gradient(
+    180deg,
+    rgba(16, 185, 129, 0.16) 0%,
+    var(--card) 58%
+  );
+  box-shadow:
+    0 16px 34px -12px rgba(16, 185, 129, 0.32),
+    0 0 0 2px rgba(16, 185, 129, 0.24);
+}
+html[data-ui-theme="dark"] .points-pack-featured-ribbon {
+  background: #10b981;
+  color: #042f2e;
 }
 .points-pack-card .points-pack-tagline {
   margin: 4px 0 8px;

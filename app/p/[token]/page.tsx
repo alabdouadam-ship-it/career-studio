@@ -40,7 +40,10 @@ export async function generateMetadata({ params }: { params: Promise<{ token: st
       robots: { index: false, follow: false },
     };
   }
-  return publicationPreviewMetadata(result.body);
+  return publicationPreviewMetadata(result.body, {
+    pagePath: `/p/${token}`,
+    ogImagePath: `/p/${token}/opengraph-image`,
+  });
 }
 
 export default async function SharedPublication({ params }: { params: Promise<{ token: string }> }) {

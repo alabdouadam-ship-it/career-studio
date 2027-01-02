@@ -34,7 +34,10 @@ export async function generateMetadata({ params }: { params: Promise<{ alias: st
       robots: { index: false, follow: false },
     };
   }
-  return publicationPreviewMetadata(result.body);
+  return publicationPreviewMetadata(result.body, {
+    pagePath: `/v/${alias}`,
+    ogImagePath: `/v/${alias}/opengraph-image`,
+  });
 }
 
 export default async function ShortShowcasePage({ params }: { params: Promise<{ alias: string }> }) {

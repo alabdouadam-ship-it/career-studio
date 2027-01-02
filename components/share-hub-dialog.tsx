@@ -116,17 +116,24 @@ export function ShareHubDialog({
   const [accessNotice, setAccessNotice] = useState("");
 
   const fallbackInputRef = useRef<HTMLInputElement>(null);
+  const recheckRef = useRef(target?.onRecheck);
+  const targetKind = target?.kind;
+  const targetId = target?.id;
 
   useEffect(() => {
-    if (!open || !target?.onRecheck) return;
+    recheckRef.current = target?.onRecheck;
+  });
+
+  useEffect(() => {
+    if (!open || !targetId || !recheckRef.current) return;
     let cancelled = false;
     void Promise.resolve()
       .then(() => {
         if (!cancelled) setChecking(true);
-        return target.onRecheck!();
+        return recheckRef.current?.();
       })
       .then((next) => {
-        if (!cancelled) setLiveState(next);
+        if (!cancelled && next) setLiveState(next);
       })
       .catch(() => {})
       .finally(() => {
@@ -135,7 +142,7 @@ export function ShareHubDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, target]);
+  }, [open, targetKind, targetId]);
 
   if (!open || !target) return null;
 

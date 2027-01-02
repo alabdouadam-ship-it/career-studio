@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 
 export async function proxy(request: NextRequest) {
-  if ((request.nextUrl.pathname.startsWith("/p/") || request.nextUrl.pathname.startsWith("/jobs/") || request.nextUrl.pathname.startsWith("/cv/") || request.nextUrl.pathname.startsWith("/book/"))) {
+  if ((request.nextUrl.pathname.startsWith("/p/") || request.nextUrl.pathname.startsWith("/v/") || request.nextUrl.pathname.startsWith("/jobs/") || request.nextUrl.pathname.startsWith("/cv/") || request.nextUrl.pathname.startsWith("/book/"))) {
     const response = NextResponse.next();
     response.headers.set("Cache-Control", "private, no-store, max-age=0");
     response.headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
@@ -31,4 +31,4 @@ export async function proxy(request: NextRequest) {
   return response;
 }
 
-export const config = { matcher: ["/", "/exchanges", "/recruiter/:path*", "/login", "/auth/:path*", "/p/:path*", "/jobs/:path*", "/cv/:path*", "/book/:path*"] };
+export const config = { matcher: ["/", "/exchanges", "/recruiter/:path*", "/login", "/auth/:path*", "/p/:path*", "/v/:path*", "/jobs/:path*", "/cv/:path*", "/book/:path*"] };

@@ -84,7 +84,8 @@ try {
     "tests\account-access.integration.sql",
     "tests\version-history.integration.sql",
     "tests\voice-free-cap.integration.sql",
-    "tests\partage-vitrine-v1.integration.sql"
+    "tests\partage-vitrine-v1.integration.sql",
+    "tests\interviews-redesign-v1.integration.sql"
   )
 
   $failures = 0

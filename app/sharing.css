@@ -726,13 +726,55 @@
 }
 
 .share-social-preview {
-  padding: 12px 14px;
+  padding: 12px;
   border-radius: 10px;
   border: 1px solid #cbd5e1;
   background: #f8fafc;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
+}
+
+.share-social-og-banner {
+  border-radius: 8px;
+  padding: 14px;
+  background: linear-gradient(135deg, #0d3b2e 0%, #145343 55%, #1b6b56 100%);
+  color: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.share-social-og-brand {
+  font-size: 0.72rem;
+  font-weight: 700;
+  opacity: 0.9;
+}
+
+.share-social-og-inner {
+  background: #ffffff;
+  color: #0f172a;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.share-social-og-name {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #145343;
+}
+
+.share-social-og-inner strong {
+  font-size: 0.95rem;
+}
+
+.share-social-meta-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .share-social-domain {

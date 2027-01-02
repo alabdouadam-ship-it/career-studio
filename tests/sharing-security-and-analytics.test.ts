@@ -79,12 +79,22 @@ test("CS-04 OG metadata scrubs email/phone and supports neutral preview without 
   assert.ok(!JSON.stringify(scrubbed).includes("alice@example.com"));
   assert.ok(!JSON.stringify(scrubbed).includes("06 12 34") && !JSON.stringify(scrubbed).includes("+33 6 12 34 56 78"));
 
-  const neutral = publicationPreviewMetadata({
-    title: "Ingénieur QA",
-    displayName: "Alice Martin",
-    summary: "Mon résumé",
-    neutralSocialPreview: true,
-  });
+  const neutral = publicationPreviewMetadata(
+    {
+      title: "Ingénieur QA",
+      displayName: "Alice Martin",
+      summary: "Mon résumé",
+      neutralSocialPreview: true,
+    },
+    {
+      pagePath: "/p/abcdef",
+      ogImagePath: "/p/abcdef/opengraph-image",
+      siteUrl: "https://careerstudio.botsify.app",
+    },
+  );
   assert.ok(!JSON.stringify(neutral).includes("Alice Martin"));
   assert.equal(neutral.openGraph?.title, "Vitrine professionnelle · Career Studio");
+  assert.equal(neutral.openGraph?.url, "https://careerstudio.botsify.app/p/abcdef");
+  assert.ok(JSON.stringify(neutral.openGraph?.images).includes("https://careerstudio.botsify.app/p/abcdef/opengraph-image"));
+  assert.equal((neutral.twitter as { card?: string })?.card, "summary_large_image");
 });

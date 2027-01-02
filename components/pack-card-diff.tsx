@@ -1,4 +1,4 @@
-import { Gift } from "lucide-react";
+import { Gift, Star } from "lucide-react";
 import { packValueSummary } from "@/lib/points/catalog";
 import {
   formatUsdCents,
@@ -40,27 +40,26 @@ export function PackCardBody({
 
   return (
     <>
+      {isFeatured && (
+        <span className="points-pack-featured-ribbon">
+          <Star size={12} fill="currentColor" aria-hidden="true" />
+          {fr ? "Recommandé" : "Recommended"}
+        </span>
+      )}
       <div className="points-pack-head">
         <h3>{packDisplayName(pack, locale)}</h3>
-        {(isFeatured || pricing.hasPromo) && (
+        {pricing.hasPromo && badgeText && (
           <div className="points-pack-badges">
-            {isFeatured && (
-              <span className="points-pack-featured-badge">
-                {fr ? "Recommandé" : "Recommended"}
-              </span>
-            )}
-            {pricing.hasPromo && badgeText && (
-              <span
-                className={
-                  pricing.hasBonusPoints
-                    ? "points-pack-bonus-badge"
-                    : "points-pack-promo-badge"
-                }
-              >
-                {pricing.hasBonusPoints && <Gift size={13} aria-hidden="true" />}
-                {badgeText}
-              </span>
-            )}
+            <span
+              className={
+                pricing.hasBonusPoints
+                  ? "points-pack-bonus-badge"
+                  : "points-pack-promo-badge"
+              }
+            >
+              {pricing.hasBonusPoints && <Gift size={13} aria-hidden="true" />}
+              {badgeText}
+            </span>
           </div>
         )}
       </div>

@@ -45,7 +45,7 @@ function GuestCalendar({ token, initial }: { token:string; initial:GuestData }) 
       }
       const r=await bookInvitation(token,action,p);
       if(!r.ok){setError(r.error);if(action!=="cancel")setSelected(null);await refresh(moving??undefined);return;}
-      setMoving(null);setSelected(null);setNotice("Your appointment change was saved. Check its status below.");await refresh();
+      setMoving(null);setSelected(null);setNotice(action==="book"?(data.invitation.approval?(locale==="fr"?"Demande envoyée, en attente de confirmation.":"Request sent, awaiting confirmation."):(locale==="fr"?"Entretien confirmé.":"Interview confirmed.")):"Your appointment change was saved. Check its status below.");await refresh();
     }catch{setError("The change could not be saved. Please try again.");}
     finally{changing.current=false;setBusy(false);}
   }
@@ -68,7 +68,7 @@ function GuestCalendar({ token, initial }: { token:string; initial:GuestData }) 
         </div>
       )}
       <PreferenceControls/>
-      <p className="field-help">{t("Keep this private link to view, cancel or move your appointments. No email or notification is sent.")}</p>
+      <p className="field-help">{locale === "fr" ? "Conservez ce lien privé pour consulter, déplacer ou annuler votre rendez-vous. Si vous indiquez votre e-mail, un récapitulatif pourra vous être transmis." : "Keep this private link to view, move or cancel your appointment. If you enter your email, a summary may be sent to you."}</p>
       {error&&<p className="inline-error" role="alert">{t(error)}</p>}{refreshError&&<p className="inline-error" role="alert">{t(refreshError)}</p>}<p role="status" aria-atomic="true">{notice?t(notice):""}</p>
       <button className="button button-outline" disabled={busy} onClick={()=>{setBusy(true);setError("");void refresh(moving??undefined).catch(()=>setError("The calendar could not be loaded. Try refreshing it.")).finally(()=>setBusy(false));}}>{t("Refresh")}</button>
     </section>

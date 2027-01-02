@@ -3684,6 +3684,24 @@ export default function CareerWorkspace({
                 onOpenApplication={(id) => void openHistoryApplication(id)}
                 onOpenTracker={(id) => void openTracker(id)}
                 onTrackerSaved={(item) => setTrackers((current) => ({ ...current, [item.application_id]: item }))}
+                onPrepareInterview={(booking) => {
+                  if (booking.application_id) {
+                    const existing = applicationList.find((a) => a.id === booking.application_id);
+                    if (existing) {
+                      void loadApplication(existing.id).then((full) => {
+                        if (full) setInterviewApplication(full);
+                      });
+                      return;
+                    }
+                  }
+                  setInterviewApplication({
+                    ...currentApplication,
+                    id: booking.application_id || currentApplication.id,
+                    company: booking.company || currentApplication.company,
+                    jobTitle: booking.job_title || currentApplication.jobTitle,
+                    jobOffer: booking.details || currentApplication.jobOffer,
+                  });
+                }}
               />
             )}
             {view === "overview" && (

@@ -9,9 +9,47 @@ export const entryInput = z.object({ ...optionalIdentity, category: z.enum(["ava
   return minutes > 0 && minutes <= 1440 && (v.category !== "availability" || (v.duration % 5 === 0 && minutes >= v.duration && (v.mode !== "fixed" || minutes === v.duration)));
 }, "INVALID_TIME");
 export const invitationInput = z.object({ ...optionalIdentity, label: z.string().trim().min(1).max(200), company: z.string().max(200), host_name: z.string().trim().max(200).optional(), host_email: z.union([z.literal(""), z.string().trim().email().max(320)]).optional(), active: z.boolean(), expires_at: instant.nullable(), total_limit: z.number().int().min(1).max(100), active_limit: z.number().int().min(1).max(100), approval: z.boolean(), cutoff_hours: z.number().int().min(0).max(720), slot_ids: z.array(uuid).max(500).nullable() });
+export const bookingPrivateSchema = z.object({
+  interview_type: z.enum(["hr", "technical", "manager", "other"]).default("other"),
+  interview_format: z.enum(["video", "phone", "onsite", "tbd"]).default("tbd"),
+  meeting_url: z.string().max(1000).default(""),
+  meeting_phone: z.string().max(60).default(""),
+  meeting_address: z.string().max(500).default(""),
+  private_notes: z.string().max(8000).default(""),
+  outcome: z.enum(["", "waiting", "next_step", "offer", "rejected", "withdrawn"]).default(""),
+  outcome_notes: z.string().max(8000).default(""),
+  followup_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  reminder_24h: z.boolean().default(true),
+  reminder_1h: z.boolean().default(true),
+  thank_you_draft: z.string().max(4000).default(""),
+  updated_at: z.string().optional(),
+});
+export type BookingPrivate = z.infer<typeof bookingPrivateSchema>;
+
 export const bookingInput = z.object({ id: uuid, invitation_id: uuid.nullable().optional(), slot_id: uuid.nullable(), starts_at: instant, ends_at: instant, person: z.string().trim().min(1).max(200), company: z.string().trim().min(1).max(200), email: z.union([z.literal(""), z.string().email().max(320)]), job_title: z.string().max(300), offer_url: z.string().max(1000), details: z.string().max(4000) });
+
+/** Direct owner interview input: `person` is optional when not tied to an invitation, required when tied to an invitation. */
+export const ownerBookingInput = z
+  .object({
+    id: uuid,
+    invitation_id: uuid.nullable().optional(),
+    slot_id: uuid.nullable(),
+    starts_at: instant,
+    ends_at: instant,
+    person: z.string().trim().max(200),
+    company: z.string().trim().min(1).max(200),
+    email: z.union([z.literal(""), z.string().email().max(320)]),
+    job_title: z.string().max(300),
+    offer_url: z.string().max(1000),
+    details: z.string().max(4000),
+  })
+  .refine((v) => !v.invitation_id || v.person.trim().length > 0, {
+    message: "INVALID_INPUT",
+    path: ["person"],
+  });
+
 /** Information of an appointment the owner can correct without cancelling it (not its time). */
-export const bookingDetails = z.object({ id: uuid, revision, person: z.string().trim().min(1).max(200), company: z.string().trim().min(1).max(200), email: z.union([z.literal(""), z.string().trim().email().max(320)]), job_title: z.string().trim().max(300), offer_url: z.string().trim().max(1000), details: z.string().max(4000) });
+export const bookingDetails = z.object({ id: uuid, revision, person: z.string().trim().max(200), company: z.string().trim().min(1).max(200), email: z.union([z.literal(""), z.string().trim().email().max(320)]), job_title: z.string().trim().max(300), offer_url: z.string().trim().max(1000), details: z.string().max(4000) });
 export type BookingDetails = z.infer<typeof bookingDetails>;
 export const bookingMove = z.object({ id: uuid, revision, slot_id: uuid.nullable(), starts_at: instant, ends_at: instant });
 export const recordIdentity = z.object({ id: uuid, revision });
@@ -26,6 +64,7 @@ export const bookingSchema = z.object({
   id: uuid, invitation_id: uuid.nullable().optional(), slot_id: uuid.nullable(), starts_at: instant, ends_at: instant,
   person: storedText, company: storedText, email: storedText, job_title: storedText, offer_url: storedText, details: storedText,
   revision, application_id: uuid.nullable().optional(), status: z.enum(["pending", "confirmed", "completed", "cancelled", "declined"]),
+  private: bookingPrivateSchema.nullable().optional(),
   history: z.array(z.object({ at: z.string(), action: z.string(), by: z.string(), starts_at: z.string().optional(), ends_at: z.string().optional(), from_start: z.string().optional(), from_end: z.string().optional() })),
 });
 export const calendarSchema = z.object({ entries: z.array(entrySchema), invitations: z.array(invitationSchema), bookings: z.array(bookingSchema) });
