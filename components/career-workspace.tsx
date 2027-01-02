@@ -20,7 +20,7 @@ import { measureCvPages } from "@/lib/measure-cv";
 import { DocumentChecklist } from "@/components/document-checklist";
 import { CvPageGuides } from "@/components/cv-page-guides";
 import { preExportWarnings, type ExportWarning } from "@/lib/career/pre-export";
-import { createQuickExportController, type QuickWordRequest } from "@/lib/career/quick-export";
+import { createQuickExportController, type QuickExportController } from "@/lib/career/quick-export";
 
 import {
   useCallback,
@@ -1404,8 +1404,7 @@ export default function CareerWorkspace({
     options?: { preservePendingExport?: boolean },
   ): Promise<boolean> {
     if (!options?.preservePendingExport) {
-      quickExportCtrlRef.current.onDirectNavigate();
-      setPendingQuickWord(null);
+      quickExportCtrl.onDirectNavigate();
     }
     if (switchingApplication || generating.length || analyzingMatch) return false;
     setSwitchingApplication(true);
@@ -1688,21 +1687,17 @@ export default function CareerWorkspace({
     if (id === applicationId) showApplication(emptyApplication(newId(), locale));
   }
 
-  const quickExportCtrlRef = useRef(createQuickExportController());
-  const [pendingQuickWord, setPendingQuickWord] = useState<QuickWordRequest | null>(null);
+  const [quickExportCtrl] = useState(() => createQuickExportController());
+  const [quickWordTick, setQuickWordTick] = useState(0);
 
   function clearPendingQuickExport() {
-    quickExportCtrlRef.current.cancel();
-    setPendingQuickWord(null);
+    quickExportCtrl.cancel();
   }
 
   async function quickExportFromLibrary(id: string, format: "pdf" | "word", doc: "cv" | "letter") {
-    quickExportCtrlRef.current.request({ id, format, doc });
+    quickExportCtrl.request({ id, format, doc });
     const opened = await openHistoryApplication(id, doc, { preservePendingExport: true });
-    quickExportCtrlRef.current.onOpenFinished(opened);
-    if (!opened) {
-      setPendingQuickWord(null);
-    }
+    quickExportCtrl.onOpenFinished(opened);
   }
 
   async function quickUpdateApplicationStatus(
@@ -2795,7 +2790,7 @@ export default function CareerWorkspace({
   }
 
   useEffect(() => {
-    const req = quickExportCtrlRef.current.consumeWhenReady({
+    const req = quickExportCtrl.consumeWhenReady({
       view,
       step: studioStep,
       applicationId,
@@ -2804,15 +2799,22 @@ export default function CareerWorkspace({
     });
     if (!req) return;
     const timer = window.setTimeout(() => {
+      if (!quickExportCtrl.isEpochActive(req.epoch)) return;
       if (req.format === "pdf") {
         void printDocuments(req.doc);
       } else {
-        setPendingQuickWord({ id: req.id, doc: req.doc });
+        setQuickWordTick((n) => n + 1);
       }
     }, 180);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, studioStep, applicationId, outputTab, switchingApplication]);
+  }, [quickExportCtrl, view, studioStep, applicationId, outputTab, switchingApplication]);
+
+  useEffect(() => {
+    if (view !== "create" && !switchingApplication) {
+      quickExportCtrl.cancel();
+    }
+  }, [quickExportCtrl, view, switchingApplication]);
 
   async function requestWordExport(mode: "cv" | "letter", executeDownload: (headerOptions?: LetterHeaderOptions) => Promise<void>) {
     if (exportBusy.current) return;
@@ -2820,6 +2822,7 @@ export default function CareerWorkspace({
     try {
       const refreshRes = await refreshBeforeExport();
       if (refreshRes.blocked) {
+        clearPendingQuickExport();
         setExportCheck(null);
         return;
       }
@@ -4151,8 +4154,8 @@ export default function CareerWorkspace({
                   onOutputTabChange={setOutputTab}
                   onPrint={printDocuments}
                   onWordCheck={requestWordExport}
-                  pendingQuickWord={pendingQuickWord}
-                  onQuickWordConsumed={() => setPendingQuickWord(null)}
+                  quickExportController={quickExportCtrl}
+                  quickWordTick={quickWordTick}
                   onShare={() => setSharingOpen("create")}
                 />
                 {studioStep === "review" && hasJobTarget(currentApplication) && <ApplicationNextAction tracker={trackers[applicationId]} hasDocuments={Boolean(tailoredCv || letterDraft.trim())} verdict={jobMatch?.verdict} busy={trackingBusy} onDocuments={() => setStudioStep("review")} onTracker={() => void openTracker(applicationId)} onInterview={() => void openInterview(applicationId)} />}
@@ -5815,8 +5818,8 @@ function CreateDocumentsView({
   onOutputTabChange,
   onPrint,
   onWordCheck,
-  pendingQuickWord,
-  onQuickWordConsumed,
+  quickExportController,
+  quickWordTick,
   onShare,
 }: {
   focusOfferTick: number;
@@ -5892,8 +5895,8 @@ function CreateDocumentsView({
   onOutputTabChange: (value: OutputTab) => void;
   onPrint: (mode: PrintMode) => void;
   onWordCheck: (mode: "cv" | "letter", executeDownload: (headerOptions?: LetterHeaderOptions) => Promise<void>) => void;
-  pendingQuickWord?: { id: string; doc: "cv" | "letter" } | null;
-  onQuickWordConsumed?: () => void;
+  quickExportController?: QuickExportController;
+  quickWordTick?: number;
   onShare: () => void;
 }) {
   const { t, locale } = usePreferences();
@@ -5960,11 +5963,18 @@ function CreateDocumentsView({
     });
   }
   useEffect(() => {
-    if (!pendingQuickWord || step !== "review" || applicationId !== pendingQuickWord.id || outputTab !== pendingQuickWord.doc || wordBusy || busy) return;
-    onQuickWordConsumed?.();
-    triggerWordExport(pendingQuickWord.doc);
+    if (!quickExportController || !quickWordTick) return;
+    const ready = quickExportController.consumeWordWhenReady({
+      step,
+      applicationId,
+      outputTab,
+      wordBusy,
+      busy,
+    });
+    if (!ready) return;
+    triggerWordExport(ready.doc);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingQuickWord, step, applicationId, outputTab, wordBusy, busy]);
+  }, [quickExportController, quickWordTick, step, applicationId, outputTab, wordBusy, busy]);
   const selectedDocs: GeneratedDoc[] = [...(includeCv ? ["cv" as const] : []), ...(includeLetter ? ["letter" as const] : [])];
   const allSelectedGenerated = selectedDocs.length > 0 && selectedDocs.every((doc) => (doc === "cv" ? Boolean(tailoredCv) : generated));
   const hasJobTarget = Boolean(jobTitle.trim() || company.trim() || jobOffer.trim());
