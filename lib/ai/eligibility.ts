@@ -303,11 +303,18 @@ export function classifyEligibilityEvidence(args: {
 
 export type OfferMandatoryCredential = {
   name: string;
+  alternatives?: string[];
   deadline: string;
   deadlineIso?: string;
   sourceQuote: string;
   registrationInsufficient: boolean;
 };
+
+const OPTIONAL_ONLY_CLAUSE_RE =
+  /\b(souhait[ée]e?s?|appr[ée]ci[ée]e?s?|serait\s+un\s+plus|est\s+un\s+plus|facultatif|facultative|optionnel(?:le)?|optional|preferred|nice\s+to\s+have|a\s+plus|bonus|desirable)\b/i;
+
+const MANDATORY_CLAUSE_RE =
+  /\b(obligatoire|exig[ée]e?s?|requis(?:e|es)?|indispensable|imp[ée]ratif|imp[ée]rative|required|mandatory|must\s+(?:hold|have|possess)|essential)\b/i;
 
 // Pattern 1 (Prefix noun, FR & EN): "La certification ISTQB Foundation est obligatoire..."
 const PREFIX_CRED_RE =
@@ -345,6 +352,9 @@ export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryC
   for (let i = 0; i < clauses.length; i += 1) {
     const clause = clauses[i];
     const nextClause = clauses[i + 1] ?? "";
+    if (OPTIONAL_ONLY_CLAUSE_RE.test(clause) && !MANDATORY_CLAUSE_RE.test(clause)) {
+      continue;
+    }
     const candidates: string[] = [];
 
     for (const pattern of [PREFIX_CRED_RE, SUFFIX_CRED_RE, VERB_CRED_RE]) {
@@ -362,6 +372,11 @@ export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryC
       const key = name.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
+      const altParts = name
+        .split(/\s+(?:ou|or)\s+/i)
+        .map((p) => cleanExtractedCredentialName(p))
+        .filter((p) => isValidCredentialName(p));
+      const alternatives = altParts.length >= 2 ? altParts : undefined;
       const deadline =
         clause.match(OFFER_DEADLINE_FR_RE)?.[1]?.trim() ??
         clause.match(OFFER_DEADLINE_EN_RE)?.[1]?.trim() ??
@@ -375,6 +390,7 @@ export function extractOfferMandatoryCredentials(offer: string): OfferMandatoryC
 
       found.push({
         name,
+        ...(alternatives ? { alternatives } : {}),
         deadline,
         deadlineIso,
         sourceQuote: clause.slice(0, 240),

@@ -352,4 +352,5 @@ test("B0-01/B0-02/B0-04 privacy policy names Mistral AI, fixes domain typo, enfo
   const deletionUi = readFileSync(new URL("../components/account-deletion.tsx", import.meta.url), "utf8");
   assert.match(deletionUi, /state && state\.mode !== "enabled"/);
   assert.match(deletionUi, /state\?\.mode === "enabled"/);
+  assert.doesNotMatch(deletionUi, /politique finalis[ée]e|final policy/i);
 });

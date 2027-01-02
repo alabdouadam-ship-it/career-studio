@@ -67,6 +67,9 @@ function canonicalUnitFamily(rawUnit: string): string {
   }
   if (["pays", "countries", "country"].includes(u)) return "countries";
   if (["entreprises", "entreprise", "societes", "societe", "companies", "company"].includes(u)) return "companies";
+  if (["ans", "an", "annees", "annee", "years", "year"].includes(u)) return "years";
+  if (["commandes", "commande", "orders", "order"].includes(u)) return "orders";
+  if (["colis", "parcels", "parcel", "packages", "package"].includes(u)) return "parcels";
   // Fallback to normalized stem (strip trailing plural 's')
   return u.length > 3 && u.endsWith("s") ? u.slice(0, -1) : u;
 }
@@ -256,7 +259,7 @@ export function findUnsupportedFrequencyClaims(
 }
 
 const CROSS_PROJECT_GENERALIZER_RE =
-  /\b(across\s+(?:these|all|my)\s+(?:projects|roles|positions)|consistently\s+(?:used|applied|worked\s+with)|dans\s+tous\s+mes\s+projets|syst[ée]matiquement\s+utilis[ée])\b/i;
+  /\b(across\s+(?:all\s+(?:of\s+)?)?(?:these|all|my)\s+(?:projects|roles|positions)|consistently\s+(?:used|applied|worked\s+with)|dans\s+tous\s+mes\s+projets|syst[ée]matiquement\s+utilis[ée])\b/i;
 
 /**
  * Flags sentences claiming a tool was used "across these/all projects" or "consistently"
@@ -319,4 +322,302 @@ export function polishEnglishWording(text: string): string {
     .replace(/\bcall detail records collection\b/gi, "the collection of call detail records")
     .replace(/\b([A-ZÀ-Ÿ][A-Za-zÀ-ÿ0-9&.-]+)\s+par\s+([A-ZÀ-Ÿ][A-Za-zÀ-ÿ0-9&.-]+)\b/g, "$1 through $2")
     .replace(/\bDuring my mission with\b/gi, "While working with");
+}
+
+function normalizeForMatch(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+const MANAGER_HEADCOUNT_RE =
+  /\b(managed|led|supervised|directed|headed|dirig[ée]|manag[ée]|encadr[ée]|pilot[ée])\s+(?:a\s+team\s+of\s+|une\s+[ée]quipe\s+de\s+)?(\d{1,3})\s+(employees|people|engineers|developers|staff|members|personnes|collaborateurs|employ[ée]s|membres|salari[ée]s)\b/gi;
+
+const MANAGEMENT_VERB_RE =
+  /\b(managed|led|supervised|directed|headed|manager|dirig[ée]|manag[ée]|encadr[ée]|responsable\s+d['’]une\s+[ée]quipe|chef\s+d['’][ée]quipe)\b/i;
+
+/**
+ * Prevents contributor-to-manager escalation (e.g. "contributed within a team of 12"
+ * turning into "managed 12 employees"). Softens back to contributor phrasing when the
+ * source profile mentions that headcount only in a team-member context without management proof.
+ */
+export function guardTeamVsManagerEscalation(
+  text: string,
+  profileText: string,
+  language: "fr" | "en",
+): { text: string; questions: string[] } {
+  if (!text.trim() || !profileText.trim()) return { text, questions: [] };
+  const questions: string[] = [];
+  const normProfile = normalizeForMatch(profileText);
+
+  const updated = text.replace(
+    MANAGER_HEADCOUNT_RE,
+    (fullMatch, _verb: string, count: string, noun: string) => {
+      const contributorInProfile = new RegExp(
+        `(?:equipe\\s+de\\s+${count}|team\\s+of\\s+${count}|${count}[-\\s]+person\\s+team|${count}\\s+(?:personnes|membres|collaborateurs|employees|people|members))`,
+        "i",
+      ).test(normProfile);
+      const hasManagementProof =
+        new RegExp(
+          `(?:managed|led|supervised|directed|headed|dirige|manage|encadre)[^.\\n]{0,40}\\b${count}\\b`,
+          "i",
+        ).test(normProfile) ||
+        (MANAGEMENT_VERB_RE.test(normProfile) && !contributorInProfile);
+
+      if (hasManagementProof || !contributorInProfile) {
+        return fullMatch;
+      }
+
+      const q =
+        language === "fr"
+          ? `Avez-vous managé directement ${count} personnes, ou contribué au sein d’une équipe de ${count} ? La formulation a été ramenée au rôle de contributeur faute de preuve d’encadrement.`
+          : `Did you directly manage ${count} people, or contribute within a team of ${count}? The wording was softened to a team-contributor role because management was not documented.`;
+      if (!questions.includes(q)) questions.push(q);
+      return language === "fr"
+        ? `contribué au sein d’une équipe de ${count} ${noun}`
+        : `contributed within a team of ${count} ${noun}`;
+    },
+  );
+
+  return { text: updated, questions };
+}
+
+const PERCENT_CLAIM_RE =
+  /(?:(?:by|de|d['’]|à|a|of|up\s+to|jusqu['’]à)\s*)?[+-]?\s*(\d{1,3}(?:[.,]\d{1,2})?)\s*%/gi;
+
+/**
+ * Strips unverified percentage improvement claims (e.g. "+35%", "improved by 25%")
+ * that do not appear anywhere in the candidate's profile/experiences, without inventing
+ * a replacement figure, and returns a targeted verification question.
+ */
+export function guardUnsupportedPercentageClaims(
+  text: string,
+  profileText: string,
+  language: "fr" | "en",
+): { text: string; questions: string[] } {
+  if (!text.trim() || !profileText.trim()) return { text, questions: [] };
+  const profilePercents = new Set<string>();
+  const scanRe = /(\d{1,3}(?:[.,]\d{1,2})?)\s*%/g;
+  let m: RegExpExecArray | null;
+  while ((m = scanRe.exec(profileText)) !== null) {
+    profilePercents.add(m[1].replace(",", "."));
+  }
+
+  const questions: string[] = [];
+  const updated = text
+    .replace(PERCENT_CLAIM_RE, (fullMatch, num: string) => {
+      const normalized = num.replace(",", ".");
+      if (profilePercents.has(normalized)) return fullMatch;
+      const q =
+        language === "fr"
+          ? `Pouvez-vous confirmer le pourcentage « ${num} % » ? Ce chiffre a été retiré faute de source dans votre profil.`
+          : `Can you confirm the "${num}%" figure? It was removed because no matching percentage appears in your profile.`;
+      if (!questions.includes(q)) questions.push(q);
+      return "";
+    })
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.;!?])/g, "$1")
+    .trim();
+
+  return { text: updated, questions };
+}
+
+/**
+ * Removes offer-only skills from `tailoredCv.skills` that have zero support in the
+ * candidate's declared `profileSkills` or `profileText` (e.g. "Excel" appearing only
+ * in the job offer), returning filtered skills and review questions.
+ */
+export function filterOfferOnlySkills(
+  skills: string[],
+  profileText: string,
+  profileSkills: string[],
+  offerText: string,
+  language: "fr" | "en",
+): { skills: string[]; questions: string[] } {
+  if (!skills.length || (!profileText.trim() && !profileSkills.length)) {
+    return { skills, questions: [] };
+  }
+  const normProfile = normalizeForMatch(`${profileText}\n${profileSkills.join("\n")}`);
+  const normProfileSkills = new Set(profileSkills.map((s) => normalizeForMatch(s)).filter(Boolean));
+  const normOffer = normalizeForMatch(offerText);
+  const kept: string[] = [];
+  const questions: string[] = [];
+
+  for (const skill of skills) {
+    const clean = skill.trim();
+    if (!clean) continue;
+    const norm = normalizeForMatch(clean);
+    const inDeclared = normProfileSkills.has(norm);
+    const tokenRe = new RegExp(`(?<![a-z0-9])${escapeRegex(norm)}(?![a-z0-9])`, "i");
+    const inProfileText = norm.length >= 2 && tokenRe.test(normProfile);
+    if (inDeclared || inProfileText) {
+      kept.push(clean);
+      continue;
+    }
+    if (normOffer && tokenRe.test(normOffer)) {
+      const q =
+        language === "fr"
+          ? `L’offre mentionne « ${clean} » : maîtrisez-vous cette compétence ? Elle a été retirée du CV faute de preuve dans votre profil.`
+          : `The offer mentions "${clean}": do you have this skill? It was removed from the CV because it is not documented in your profile.`;
+      if (!questions.includes(q)) questions.push(q);
+    }
+  }
+
+  return { skills: kept, questions };
+}
+
+const CEFR_RANK: Record<string, number> = { A1: 1, A2: 2, B1: 3, B2: 4, C1: 5, C2: 6 };
+const CEFR_LANG_GROUPS: Array<{ key: string; re: string }> = [
+  { key: "fr", re: "fran[cç]ais|french" },
+  { key: "en", re: "anglais|english" },
+  { key: "es", re: "espagnol|spanish" },
+  { key: "de", re: "allemand|german" },
+  { key: "ar", re: "arabe|arabic" },
+];
+
+/**
+ * Prevents CEFR language level inflation (e.g. "Français B1" in profile becoming
+ * "Français C1" in generated CV/letter). Restores the documented level and adds a review question.
+ */
+export function guardCefrLanguageInflation(
+  text: string,
+  profileText: string,
+  language: "fr" | "en",
+): { text: string; questions: string[] } {
+  if (!text.trim() || !profileText.trim()) return { text, questions: [] };
+  let updated = text;
+  const questions: string[] = [];
+
+  for (const lang of CEFR_LANG_GROUPS) {
+    const profileRe = new RegExp(
+      `(?:${lang.re})[^.\\n,;]{0,20}\\b(A1|A2|B1|B2|C1|C2)\\b|\\b(A1|A2|B1|B2|C1|C2)\\b[^.\\n,;]{0,20}(?:${lang.re})`,
+      "gi",
+    );
+    const documentedLevels: string[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = profileRe.exec(profileText)) !== null) {
+      const lvl = (m[1] || m[2] || "").toUpperCase();
+      if (lvl && CEFR_RANK[lvl]) documentedLevels.push(lvl);
+    }
+    if (!documentedLevels.length) continue;
+    const maxDocLevel = documentedLevels.sort((a, b) => CEFR_RANK[b] - CEFR_RANK[a])[0];
+    const maxRank = CEFR_RANK[maxDocLevel];
+
+    const replaceRe = new RegExp(
+      `((?:${lang.re})[^.\\n,;]{0,20}\\b)(A1|A2|B1|B2|C1|C2)\\b|\\b(A1|A2|B1|B2|C1|C2)(\\b[^.\\n,;]{0,20}(?:${lang.re}))`,
+      "gi",
+    );
+    updated = updated.replace(
+      replaceRe,
+      (
+        fullMatch,
+        pre: string | undefined,
+        lvl1: string | undefined,
+        lvl2: string | undefined,
+        post: string | undefined,
+      ) => {
+        const claimed = (lvl1 || lvl2 || "").toUpperCase();
+        if (!claimed || !CEFR_RANK[claimed] || CEFR_RANK[claimed] <= maxRank) return fullMatch;
+        const q =
+          language === "fr"
+            ? `Votre niveau de langue documenté est ${maxDocLevel} (et non ${claimed}) : confirmez-vous votre niveau actuel ?`
+            : `Your documented language level is ${maxDocLevel} (not ${claimed}): can you confirm your current level?`;
+        if (!questions.includes(q)) questions.push(q);
+        return pre ? `${pre}${maxDocLevel}` : `${maxDocLevel}${post ?? ""}`;
+      },
+    );
+  }
+
+  return { text: updated, questions };
+}
+
+/**
+ * Guards against cross-company achievement leakage in `tailoredCv.experiences[]`:
+ * if an entry for Company B mentions another employer's name or a distinctive numeric
+ * figure (>= 3 digits or percentage) documented ONLY in Company A's source experience,
+ * removes the leaked foreign-company sentence/clause and raises a verification question.
+ */
+export function guardCrossCompanyExperienceLeakage(
+  cvExperiences: Array<{ id: string; role?: string; description: string }>,
+  sourceExperiences: Array<{ id: string; role?: string; company?: string; description: string }>,
+  language: "fr" | "en",
+): {
+  experiences: Array<{ id: string; role?: string; description: string }>;
+  questions: string[];
+} {
+  if (cvExperiences.length < 2 || sourceExperiences.length < 2) {
+    return { experiences: cvExperiences, questions: [] };
+  }
+  const sourceById = new Map(sourceExperiences.map((e) => [e.id, e]));
+  const questions: string[] = [];
+
+  const tokensByExpId = new Map<string, Set<string>>();
+  for (const src of sourceExperiences) {
+    const nums = new Set<string>();
+    const re = /\b\d{3,}(?:[.,]\d+)?\b|\b\d{1,3}(?:[.,]\d+)?%/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(src.description)) !== null) {
+      nums.add(m[0]);
+    }
+    tokensByExpId.set(src.id, nums);
+  }
+
+  const cleaned = cvExperiences.map((item) => {
+    const ownSrc = sourceById.get(item.id);
+    if (!ownSrc) return item;
+    const ownTokens = tokensByExpId.get(item.id) ?? new Set<string>();
+    const ownCompanyNorm = normalizeForMatch(ownSrc.company ?? "");
+    const ownDescNorm = normalizeForMatch(ownSrc.description);
+
+    const otherSources = sourceExperiences.filter((s) => s.id !== item.id);
+    const sentences = item.description.split(/(?<=[.!?\n])\s+/).filter(Boolean);
+    const keptSentences: string[] = [];
+
+    for (const sentence of sentences) {
+      let leakedFrom: string | null = null;
+      const sentNorm = normalizeForMatch(sentence);
+
+      for (const other of otherSources) {
+        const otherCompany = (other.company ?? "").trim();
+        const otherCompanyNorm = normalizeForMatch(otherCompany);
+        if (
+          otherCompanyNorm.length >= 3 &&
+          otherCompanyNorm !== ownCompanyNorm &&
+          !ownDescNorm.includes(otherCompanyNorm) &&
+          new RegExp(`(?<![a-z0-9])${escapeRegex(otherCompanyNorm)}(?![a-z0-9])`, "i").test(sentNorm)
+        ) {
+          leakedFrom = otherCompany;
+          break;
+        }
+        const otherTokens = tokensByExpId.get(other.id) ?? new Set<string>();
+        for (const tok of otherTokens) {
+          if (ownTokens.has(tok) || ownSrc.description.includes(tok)) continue;
+          if (sentence.includes(tok)) {
+            leakedFrom = otherCompany || other.role || "autre expérience";
+            break;
+          }
+        }
+        if (leakedFrom) break;
+      }
+
+      if (leakedFrom) {
+        const q =
+          language === "fr"
+            ? `Un résultat attribué à « ${leakedFrom} » a été retiré du poste « ${ownSrc.company || ownSrc.role || item.id} » afin d’éviter toute confusion entre expériences.`
+            : `An achievement documented under "${leakedFrom}" was removed from "${ownSrc.company || ownSrc.role || item.id}" to prevent cross-company attribution.`;
+        if (!questions.includes(q)) questions.push(q);
+      } else {
+        keptSentences.push(sentence);
+      }
+    }
+
+    return {
+      ...item,
+      description: keptSentences.length > 0 ? keptSentences.join(" ") : ownSrc.description,
+    };
+  });
+
+  return { experiences: cleaned, questions };
 }

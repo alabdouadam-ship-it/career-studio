@@ -1,8 +1,13 @@
 import type { JobMatch, TailoredCv } from "./schemas.ts";
 import {
+  filterOfferOnlySkills,
   findUnsupportedCrossProjectClaims,
   findUnsupportedFrequencyClaims,
   formatFrenchOrdinalDate,
+  guardCefrLanguageInflation,
+  guardCrossCompanyExperienceLeakage,
+  guardTeamVsManagerEscalation,
+  guardUnsupportedPercentageClaims,
   polishEnglishWording,
   preserveSummaryComparators,
 } from "./content-guard.ts";
@@ -69,6 +74,37 @@ function isQuestionIncompleteForCredential(
   return false;
 }
 
+function classifyCredentialOrAlternatives(args: {
+  cred: OfferMandatoryCredential;
+  profileText: string;
+  credentials?: CredentialEvidenceItem[];
+}): EligibilityEvidenceState {
+  const names = args.cred.alternatives?.length ? args.cred.alternatives : [args.cred.name];
+  let bestNonCertified: EligibilityEvidenceState = "undocumented";
+  for (const candidateName of names) {
+    const state = classifyEligibilityEvidence({
+      profileText: args.profileText,
+      credentialName: candidateName,
+      credentials: args.credentials,
+      registrationInsufficient: args.cred.registrationInsufficient,
+      referenceDate: args.cred.deadlineIso,
+    });
+    if (state === "certified") return "certified";
+    if (bestNonCertified === "undocumented" && state !== "undocumented") {
+      bestNonCertified = state;
+    }
+  }
+  return bestNonCertified;
+}
+
+function appendUniqueQuestions(target: string[], additions: string[], cap = 12) {
+  for (const q of additions) {
+    if (q && !target.includes(q) && target.length < cap) {
+      target.push(q);
+    }
+  }
+}
+
 function reconcileConfirmationsWithOffer(
   existing: string[] | undefined,
   offer: string,
@@ -82,12 +118,10 @@ function reconcileConfirmationsWithOffer(
 
   const result = [...normalized];
   for (const cred of mandatoryCreds) {
-    const state = classifyEligibilityEvidence({
+    const state = classifyCredentialOrAlternatives({
+      cred,
       profileText,
-      credentialName: cred.name,
       credentials,
-      registrationInsufficient: cred.registrationInsufficient,
-      referenceDate: cred.deadlineIso,
     });
     const credRe = credentialBoundaryRegex(cred.name);
     const existingIdx = result.findIndex((q) => credRe.test(q));
@@ -175,7 +209,7 @@ export function postCheckGeneratedLetter(args: {
   const crossProjectClaims = findUnsupportedCrossProjectClaims(text, args.experiences);
   for (const claim of crossProjectClaims) {
     const softened = claim.sentence
-      .replace(/\bAcross\s+(?:these|all|my)\s+(?:projects|roles|positions),?\s*/i, "")
+      .replace(/\bAcross\s+(?:all\s+(?:of\s+)?)?(?:these|all|my)\s+(?:projects|roles|positions),?\s*/i, "")
       .replace(/\bconsistently\s+/i, "")
       .replace(/\bDans\s+tous\s+mes\s+projets,?\s*/i, "")
       .replace(/\bsyst[ée]matiquement\s+/i, "")
@@ -201,6 +235,18 @@ export function postCheckGeneratedLetter(args: {
     }
   }
 
+  const teamGuard = guardTeamVsManagerEscalation(text, args.profileText, args.documentLanguage);
+  text = teamGuard.text;
+  appendUniqueQuestions(confirmations, teamGuard.questions);
+
+  const pctGuard = guardUnsupportedPercentageClaims(text, args.profileText, args.documentLanguage);
+  text = pctGuard.text;
+  appendUniqueQuestions(confirmations, pctGuard.questions);
+
+  const cefrGuard = guardCefrLanguageInflation(text, args.profileText, args.documentLanguage);
+  text = cefrGuard.text;
+  appendUniqueQuestions(confirmations, cefrGuard.questions);
+
   return { letterText: text, confirmations, strippedFrequencyClaims };
 }
 
@@ -208,13 +254,16 @@ export function postCheckGeneratedLetter(args: {
  * Product-pipeline post-check for generated tailored CVs BEFORE saving/exporting:
  * 1) Applies unit-bound, language-aware comparator preservation to `summary`.
  * 2) Applies deterministic English wording polish when `documentLanguage === "en"`.
- * 3) Reconciles mandatory offer certifications & deadlines against structured 5-state profile evidence.
+ * 3) Guards against team-vs-manager escalation, unverified percentages, CEFR inflation,
+ *    offer-only skill injection, and cross-company achievement leakage.
+ * 4) Reconciles mandatory offer certifications & deadlines against structured 5-state profile evidence.
  */
 export function postCheckGeneratedCv(args: {
   cv: TailoredCv;
   offer: string;
-  experiences: Array<{ description: string }>;
+  experiences: Array<{ id?: string; role?: string; company?: string; description: string }>;
   profileText: string;
+  profileSkills?: string[];
   credentials?: CredentialEvidenceItem[];
   documentLanguage: "fr" | "en";
 }): TailoredCv {
@@ -223,7 +272,7 @@ export function postCheckGeneratedCv(args: {
     args.experiences,
     args.documentLanguage,
   );
-  const summary = args.documentLanguage === "en" ? polishEnglishWording(rawSummary) : rawSummary;
+  let summary = args.documentLanguage === "en" ? polishEnglishWording(rawSummary) : rawSummary;
   const confirmations = reconcileConfirmationsWithOffer(
     args.cv.confirmations,
     args.offer,
@@ -231,9 +280,68 @@ export function postCheckGeneratedCv(args: {
     args.credentials,
     args.documentLanguage,
   );
+
+  const sumTeam = guardTeamVsManagerEscalation(summary, args.profileText, args.documentLanguage);
+  summary = sumTeam.text;
+  appendUniqueQuestions(confirmations, sumTeam.questions);
+
+  const sumPct = guardUnsupportedPercentageClaims(summary, args.profileText, args.documentLanguage);
+  summary = sumPct.text;
+  appendUniqueQuestions(confirmations, sumPct.questions);
+
+  const sumCefr = guardCefrLanguageInflation(summary, args.profileText, args.documentLanguage);
+  summary = sumCefr.text;
+  appendUniqueQuestions(confirmations, sumCefr.questions);
+
+  let checkedExperiences = args.cv.experiences.map((exp) => {
+    let desc = exp.description;
+    const tGuard = guardTeamVsManagerEscalation(desc, args.profileText, args.documentLanguage);
+    desc = tGuard.text;
+    appendUniqueQuestions(confirmations, tGuard.questions);
+
+    const pGuard = guardUnsupportedPercentageClaims(desc, args.profileText, args.documentLanguage);
+    desc = pGuard.text;
+    appendUniqueQuestions(confirmations, pGuard.questions);
+
+    const cGuard = guardCefrLanguageInflation(desc, args.profileText, args.documentLanguage);
+    desc = cGuard.text;
+    appendUniqueQuestions(confirmations, cGuard.questions);
+
+    return { ...exp, description: desc };
+  });
+
+  const indexedSources = args.experiences.filter(
+    (e): e is { id: string; role?: string; company?: string; description: string } =>
+      typeof e.id === "string" && e.id.length > 0,
+  );
+  if (indexedSources.length >= 2) {
+    const crossGuard = guardCrossCompanyExperienceLeakage(
+      checkedExperiences,
+      indexedSources,
+      args.documentLanguage,
+    );
+    checkedExperiences = crossGuard.experiences;
+    appendUniqueQuestions(confirmations, crossGuard.questions);
+  }
+
+  let checkedSkills = args.cv.skills;
+  if (args.profileSkills !== undefined) {
+    const skillGuard = filterOfferOnlySkills(
+      args.cv.skills,
+      args.profileText,
+      args.profileSkills,
+      args.offer,
+      args.documentLanguage,
+    );
+    checkedSkills = skillGuard.skills;
+    appendUniqueQuestions(confirmations, skillGuard.questions);
+  }
+
   return {
     ...args.cv,
     summary,
+    experiences: checkedExperiences,
+    skills: checkedSkills,
     confirmations,
   };
 }
@@ -257,12 +365,10 @@ export function postCheckJobMatch(args: {
 
   const checks = [...(args.report.checks ?? [])];
   for (const cred of mandatoryCreds) {
-    const state = classifyEligibilityEvidence({
+    const state = classifyCredentialOrAlternatives({
+      cred,
       profileText: args.profileText,
-      credentialName: cred.name,
       credentials: args.credentials,
-      registrationInsufficient: cred.registrationInsufficient,
-      referenceDate: cred.deadlineIso,
     });
     const credRe = credentialBoundaryRegex(cred.name);
     const existingIdx = checks.findIndex(

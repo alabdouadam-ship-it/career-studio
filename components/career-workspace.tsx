@@ -2358,6 +2358,7 @@ export default function CareerWorkspace({
             offer: application.jobOffer,
             experiences: workspace.experiences,
             profileText: profileEvidenceText,
+            profileSkills: workspace.skills.map((s) => s.name),
             credentials: workspace.credentials,
             documentLanguage,
           });
