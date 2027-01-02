@@ -12,6 +12,7 @@ import {
   normalizeSearchText,
   paginateApplications,
   paginateApplicationsPage,
+  pruneSelectedIds,
   reconcileArchivedIds,
   resolveApplicationPrimaryCta,
   type ApplicationBoardLine,
@@ -284,4 +285,36 @@ test("B1 & B2 source invariants: scroll-to-top on explicit page change, single-p
   const ws = fs.readFileSync(path.join(process.cwd(), "components", "career-workspace.tsx"), "utf8");
   assert.match(ws, /preservePendingExport/);
   assert.match(ws, /clearPendingQuickExport\(\); setExportCheck\(null\)/);
+  assert.match(ws, /createQuickExportController/);
+  assert.match(board, /const updateCriteria = useCallback/);
+  assert.match(board, /pruneSelectedIds/);
+});
+
+test("B1 stale selection does NOT resurface after search, filter, or sort changes (exact reviewer scenario)", () => {
+  const lines: ApplicationBoardLine[] = [
+    makeLine(1, { name: "Cedar Vale QA 79", jobTitle: "Software Test Engineer", company: "Cedar Vale QA", lastActivity: "2027-01-20T10:00:00.000Z" }),
+    makeLine(2, { name: "Développeur C++ scientifique – Optique Boréale", jobTitle: "Développeur C++", company: "Optique Boréale", lastActivity: "2027-01-19T10:00:00.000Z" }),
+    makeLine(3, { name: "Frontend Dev", jobTitle: "Frontend", company: "Acme", lastActivity: "2027-01-18T10:00:00.000Z" }),
+  ];
+
+  // Step 1: Select Cedar Vale QA 79 on Page 1
+  let selected = new Set<string>([lines[0].applicationId]);
+
+  // Step 2: Search "Boréal" -> Cedar Vale leaves visible page -> pruned immediately!
+  const borealVisible = new Set(
+    paginateApplicationsPage(filterAndSortApplications(lines, {}, { search: "Boréal" }), 0, 15).items.map((i) => i.applicationId),
+  );
+  selected = pruneSelectedIds(selected, borealVisible);
+  assert.equal(selected.size, 0, "Hidden Cedar Vale selection must be pruned on search");
+
+  // Step 3: Select Optique Boréale
+  selected.add(lines[1].applicationId);
+  assert.deepEqual([...selected], [lines[1].applicationId]);
+
+  // Step 4: Clear search -> Optique Boréale stays selected (still on Page 1), Cedar Vale does NOT resurface!
+  const allVisible = new Set(
+    paginateApplicationsPage(filterAndSortApplications(lines, {}, { search: "" }), 0, 15).items.map((i) => i.applicationId),
+  );
+  selected = pruneSelectedIds(selected, allVisible);
+  assert.deepEqual([...selected], [lines[1].applicationId], "Only Optique Boréale should remain selected; Cedar Vale must not return");
 });

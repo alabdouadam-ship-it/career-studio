@@ -98,10 +98,19 @@ function buildTestHtml(totalItems) {
     const prevBtn = document.getElementById("btn-prev");
     const nextBtn = document.getElementById("btn-next");
     const sortEl = document.getElementById("sort-select");
+    const searchEl = document.getElementById("search-input");
+
+    function computeFiltered() {
+      const q = (searchEl.value || "").trim().toLowerCase();
+      const items = q
+        ? ALL.filter((it) => (it.title + " " + it.company).toLowerCase().includes(q))
+        : [...ALL];
+      if (sortEl.value === "score_desc") items.sort((a, b) => b.score - a.score);
+      return items;
+    }
 
     function render() {
-      const items = [...ALL];
-      if (sortEl.value === "score_desc") items.sort((a, b) => b.score - a.score);
+      const items = computeFiltered();
       const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
       page = Math.min(Math.max(0, page), pageCount - 1);
       const startIdx = page * PAGE_SIZE;
@@ -164,6 +173,7 @@ function buildTestHtml(totalItems) {
     prevBtn.addEventListener("click", () => goToPage(Math.max(0, page - 1)));
     nextBtn.addEventListener("click", () => goToPage(page + 1));
     sortEl.addEventListener("change", () => { page = 0; render(); });
+    searchEl.addEventListener("input", () => { page = 0; render(); });
 
     window.__measure = () => {
       const firstRow = document.querySelector("li.cand-row");
@@ -179,6 +189,7 @@ function buildTestHtml(totalItems) {
         topbarBottom: topbarRect ? Math.round(topbarRect.bottom) : 0,
         viewportHeight: window.innerHeight,
         selectedCount: selected.size,
+        selectedIds: [...selected],
         sortValue: sortEl.value,
         mainButtons: document.querySelectorAll("main button").length,
       };
@@ -368,6 +379,46 @@ try {
         backP2RowTop: afterBack2 ? afterBack2.rowTopViewport : "n/a",
         buttons: afterPage2.mainButtons,
       });
+
+      // Verify search-and-clear never resurrects pruned selection (reviewer 02 scenario) on 37/1366x768
+      if (total === 37 && vp.name === "1366x768") {
+        await cdp.evalJson(`(() => {
+          document.getElementById("btn-prev").click();
+          const s = document.getElementById("sort-select");
+          s.value = "date_desc";
+          s.dispatchEvent(new Event("change"));
+          const firstCb = document.querySelector('input[data-check="app-1"]');
+          if (firstCb) { firstCb.checked = true; firstCb.dispatchEvent(new Event("change", { bubbles: true })); }
+          return true;
+        })()`);
+        await new Promise((r) => setTimeout(r, 60));
+        // Search for "Entreprise 2" (app-1 is Entreprise 1, so app-1 leaves visible page)
+        await cdp.evalJson(`(() => {
+          const inp = document.getElementById("search-input");
+          inp.value = "Entreprise 2";
+          inp.dispatchEvent(new Event("input", { bubbles: true }));
+          return true;
+        })()`);
+        await new Promise((r) => setTimeout(r, 60));
+        const mid = await cdp.evalJson("window.__measure()");
+        if (mid.selectedCount !== 0) {
+          throw new Error(`Expected app-1 pruned during search, got ${JSON.stringify(mid.selectedIds)}`);
+        }
+        // Select app-2 (Entreprise 2) then clear search
+        await cdp.evalJson(`(() => {
+          const cb2 = document.querySelector('input[data-check="app-2"]');
+          if (cb2) { cb2.checked = true; cb2.dispatchEvent(new Event("change", { bubbles: true })); }
+          const inp = document.getElementById("search-input");
+          inp.value = "";
+          inp.dispatchEvent(new Event("input", { bubbles: true }));
+          return true;
+        })()`);
+        await new Promise((r) => setTimeout(r, 60));
+        const afterClear = await cdp.evalJson("window.__measure()");
+        if (afterClear.selectedCount !== 1 || afterClear.selectedIds[0] !== "app-2") {
+          throw new Error(`Stale selection resurrected after clearing search: ${JSON.stringify(afterClear.selectedIds)}`);
+        }
+      }
     }
   }
 

@@ -20,6 +20,7 @@ import { measureCvPages } from "@/lib/measure-cv";
 import { DocumentChecklist } from "@/components/document-checklist";
 import { CvPageGuides } from "@/components/cv-page-guides";
 import { preExportWarnings, type ExportWarning } from "@/lib/career/pre-export";
+import { createQuickExportController, type QuickWordRequest } from "@/lib/career/quick-export";
 
 import {
   useCallback,
@@ -1403,7 +1404,7 @@ export default function CareerWorkspace({
     options?: { preservePendingExport?: boolean },
   ): Promise<boolean> {
     if (!options?.preservePendingExport) {
-      pendingQuickExportRef.current = null;
+      quickExportCtrlRef.current.onDirectNavigate();
       setPendingQuickWord(null);
     }
     if (switchingApplication || generating.length || analyzingMatch) return false;
@@ -1687,19 +1688,20 @@ export default function CareerWorkspace({
     if (id === applicationId) showApplication(emptyApplication(newId(), locale));
   }
 
-  const pendingQuickExportRef = useRef<{ id: string; format: "pdf" | "word"; doc: "cv" | "letter" } | null>(null);
-  const [pendingQuickWord, setPendingQuickWord] = useState<{ id: string; doc: "cv" | "letter" } | null>(null);
+  const quickExportCtrlRef = useRef(createQuickExportController());
+  const [pendingQuickWord, setPendingQuickWord] = useState<QuickWordRequest | null>(null);
 
   function clearPendingQuickExport() {
-    pendingQuickExportRef.current = null;
+    quickExportCtrlRef.current.cancel();
     setPendingQuickWord(null);
   }
 
   async function quickExportFromLibrary(id: string, format: "pdf" | "word", doc: "cv" | "letter") {
-    pendingQuickExportRef.current = { id, format, doc };
+    quickExportCtrlRef.current.request({ id, format, doc });
     const opened = await openHistoryApplication(id, doc, { preservePendingExport: true });
+    quickExportCtrlRef.current.onOpenFinished(opened);
     if (!opened) {
-      clearPendingQuickExport();
+      setPendingQuickWord(null);
     }
   }
 
@@ -2793,9 +2795,14 @@ export default function CareerWorkspace({
   }
 
   useEffect(() => {
-    const req = pendingQuickExportRef.current;
-    if (!req || view !== "create" || studioStep !== "review" || applicationId !== req.id || outputTab !== req.doc || switchingApplication) return;
-    pendingQuickExportRef.current = null;
+    const req = quickExportCtrlRef.current.consumeWhenReady({
+      view,
+      step: studioStep,
+      applicationId,
+      outputTab,
+      switching: switchingApplication,
+    });
+    if (!req) return;
     const timer = window.setTimeout(() => {
       if (req.format === "pdf") {
         void printDocuments(req.doc);

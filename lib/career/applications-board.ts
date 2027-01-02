@@ -74,6 +74,22 @@ export function reconcileArchivedIds(
   };
 }
 
+/**
+ * Prunes a selection set down to only the IDs currently visible in the active page.
+ * Called on explicit user scope changes (search, filter, sort) so hidden items
+ * never silently resurface later when the user clears search/filters.
+ */
+export function pruneSelectedIds(
+  selectedIds: ReadonlySet<string>,
+  visibleIds: ReadonlySet<string>,
+): Set<string> {
+  const next = new Set<string>();
+  for (const id of selectedIds) {
+    if (visibleIds.has(id)) next.add(id);
+  }
+  return next;
+}
+
 export function latestScoreOfLine(line: Pick<ApplicationBoardLine, "byKind">): number | null {
   const report = line.byKind.match_report[0];
   return typeof report?.score === "number" ? report.score : null;

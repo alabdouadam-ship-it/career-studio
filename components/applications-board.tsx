@@ -41,6 +41,7 @@ import {
   KANBAN_COLUMNS,
   latestScoreOfLine,
   paginateApplicationsPage,
+  pruneSelectedIds,
   reconcileArchivedIds,
   resolveApplicationPrimaryCta,
   statusOfApplication,
@@ -497,6 +498,42 @@ export function ApplicationsBoard({
     setPage(nextPage);
   }, []);
 
+  const updateCriteria = useCallback(
+    (next: {
+      query?: string;
+      statusFilter?: string;
+      required?: HistoryKind[];
+      showArchived?: boolean;
+      sortBy?: ApplicationSortBy;
+    }) => {
+      const nextQuery = next.query !== undefined ? next.query : query;
+      const nextStatus = next.statusFilter !== undefined ? next.statusFilter : statusFilter;
+      const nextRequired = next.required !== undefined ? next.required : required;
+      const nextShowArchived = next.showArchived !== undefined ? next.showArchived : showArchived;
+      const nextSort = next.sortBy !== undefined ? next.sortBy : sortBy;
+
+      const nextFiltered = filterAndSortApplications(allLines, trackers, {
+        search: nextQuery,
+        statusFilter: nextStatus,
+        requiredKinds: nextRequired,
+        showArchived: nextShowArchived,
+        archivedIds,
+        sortBy: nextSort,
+      });
+      const nextVisible = paginateApplicationsPage(nextFiltered, 0, DEFAULT_APPLICATIONS_PAGE_SIZE).items;
+      const nextVisibleIds = new Set(nextVisible.map((item) => item.applicationId));
+
+      if (next.query !== undefined) setQuery(next.query);
+      if (next.statusFilter !== undefined) setStatusFilter(next.statusFilter);
+      if (next.required !== undefined) setRequired(next.required);
+      if (next.showArchived !== undefined) setShowArchived(next.showArchived);
+      if (next.sortBy !== undefined) setSortBy(next.sortBy);
+      setPage(0);
+      setSelectedIds((prev) => pruneSelectedIds(prev, nextVisibleIds));
+    },
+    [allLines, trackers, archivedIds, query, statusFilter, required, showArchived, sortBy],
+  );
+
   useEffect(() => {
     if (!pendingPageScrollRef.current) return;
     pendingPageScrollRef.current = false;
@@ -619,10 +656,8 @@ export function ApplicationsBoard({
           status: nextStatus,
           succeededCount: res.succeeded.length,
         });
-        setSelectedIds(new Set(res.failed));
-      } else {
-        setSelectedIds(new Set());
       }
+      if (!overrideIds) setSelectedIds(new Set());
     } finally {
       setBulkBusy(false);
     }
@@ -647,10 +682,21 @@ export function ApplicationsBoard({
   async function handleBulkDelete() {
     const ids = [...effectiveSelectedIds];
     if (!ids.length || bulkBusy) return;
+    const idSet = new Set(ids);
+    const titles = paged.items
+      .filter((item) => idSet.has(item.applicationId))
+      .map((item) => applicationDisplayTitle(item, locale));
+    const previewList = titles.slice(0, 3).join(", ");
+    const extraCount = Math.max(0, ids.length - 3);
+    const details = previewList
+      ? extraCount > 0
+        ? ` (${previewList}${fr ? ` + ${extraCount} autre(s)` : ` + ${extraCount} more`})`
+        : ` (${previewList})`
+      : "";
     const confirmed = window.confirm(
       fr
-        ? `Supprimer définitivement ${ids.length} candidature(s) sélectionnée(s) ? Cette action est irréversible.`
-        : `Permanently delete ${ids.length} selected application(s)? This cannot be undone.`,
+        ? `Supprimer définitivement ${ids.length} candidature(s) sélectionnée(s)${details} ? Cette action est irréversible.`
+        : `Permanently delete ${ids.length} selected application(s)${details}? This cannot be undone.`,
     );
     if (!confirmed) return;
     setBulkBusy(true);
@@ -688,11 +734,7 @@ export function ApplicationsBoard({
           type="button"
           className={"cand-kpi-pill" + (statusFilter === "all" && !showArchived ? " is-active" : "")}
           aria-pressed={statusFilter === "all" && !showArchived}
-          onClick={() => {
-            setStatusFilter("all");
-            setShowArchived(false);
-            setPage(0);
-          }}
+          onClick={() => updateCriteria({ statusFilter: "all", showArchived: false })}
         >
           <strong>{kpis.total}</strong>
           <span>{tx("Total", "Total")}</span>
@@ -701,10 +743,7 @@ export function ApplicationsBoard({
           type="button"
           className={"cand-kpi-pill" + (statusFilter === "applied" ? " is-active" : "")}
           aria-pressed={statusFilter === "applied"}
-          onClick={() => {
-            setStatusFilter((prev) => (prev === "applied" ? "all" : "applied"));
-            setPage(0);
-          }}
+          onClick={() => updateCriteria({ statusFilter: statusFilter === "applied" ? "all" : "applied" })}
         >
           <strong>{kpis.applied}</strong>
           <span>{tx("Envoyées", "Applied")}</span>
@@ -713,10 +752,7 @@ export function ApplicationsBoard({
           type="button"
           className={"cand-kpi-pill" + (statusFilter === "interview" ? " is-active" : "")}
           aria-pressed={statusFilter === "interview"}
-          onClick={() => {
-            setStatusFilter((prev) => (prev === "interview" ? "all" : "interview"));
-            setPage(0);
-          }}
+          onClick={() => updateCriteria({ statusFilter: statusFilter === "interview" ? "all" : "interview" })}
         >
           <strong>{kpis.interview}</strong>
           <span>{tx("Entretiens", "Interviews")}</span>
@@ -725,10 +761,7 @@ export function ApplicationsBoard({
           type="button"
           className={"cand-kpi-pill" + (statusFilter === "offer" ? " is-active" : "")}
           aria-pressed={statusFilter === "offer"}
-          onClick={() => {
-            setStatusFilter((prev) => (prev === "offer" ? "all" : "offer"));
-            setPage(0);
-          }}
+          onClick={() => updateCriteria({ statusFilter: statusFilter === "offer" ? "all" : "offer" })}
         >
           <strong>{kpis.offer}</strong>
           <span>{tx("Offres", "Offers")}</span>
@@ -746,10 +779,7 @@ export function ApplicationsBoard({
               dir="auto"
               type="search"
               value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setPage(0);
-              }}
+              onChange={(event) => updateCriteria({ query: event.target.value })}
               placeholder={tx("Rechercher une entreprise ou un poste…", "Search a company or role…")}
             />
           </label>
@@ -770,10 +800,7 @@ export function ApplicationsBoard({
               aria-label={tx("Trier par", "Sort by")}
               className="cand-sort-select"
               value={sortBy}
-              onChange={(e) => {
-                setSortBy(e.target.value as ApplicationSortBy);
-                setPage(0);
-              }}
+              onChange={(e) => updateCriteria({ sortBy: e.target.value as ApplicationSortBy })}
             >
               <option value="date_desc">{tx("Plus récentes", "Newest first")}</option>
               <option value="date_asc">{tx("Plus anciennes", "Oldest first")}</option>
@@ -811,10 +838,7 @@ export function ApplicationsBoard({
               <span>{t("Status")}</span>
               <select
                 value={statusFilter}
-                onChange={(event) => {
-                  setStatusFilter(event.target.value);
-                  setPage(0);
-                }}
+                onChange={(event) => updateCriteria({ statusFilter: event.target.value })}
               >
                 <option value="all">{t("All statuses")}</option>
                 {APPLICATION_STATUSES.map((value) => (
@@ -831,10 +855,10 @@ export function ApplicationsBoard({
                   aria-pressed={required.includes(chip.kind)}
                   key={chip.kind}
                   onClick={() => {
-                    setRequired((current) =>
-                      current.includes(chip.kind) ? current.filter((kind) => kind !== chip.kind) : [...current, chip.kind],
-                    );
-                    setPage(0);
+                    const nextRequired = required.includes(chip.kind)
+                      ? required.filter((kind) => kind !== chip.kind)
+                      : [...required, chip.kind];
+                    updateCriteria({ required: nextRequired });
                   }}
                   type="button"
                 >
@@ -847,10 +871,7 @@ export function ApplicationsBoard({
               <input
                 type="checkbox"
                 checked={showArchived}
-                onChange={(e) => {
-                  setShowArchived(e.target.checked);
-                  setPage(0);
-                }}
+                onChange={(e) => updateCriteria({ showArchived: e.target.checked })}
               />
               <span>
                 {serverArchiveSupported
@@ -877,13 +898,9 @@ export function ApplicationsBoard({
               <button
                 type="button"
                 className="button button-quiet small-button"
-                onClick={() => {
-                  setStatusFilter("all");
-                  setRequired([]);
-                  setShowArchived(false);
-                  setQuery("");
-                  setPage(0);
-                }}
+                onClick={() =>
+                  updateCriteria({ statusFilter: "all", required: [], showArchived: false, query: "" })
+                }
               >
                 {t("Clear filters")}
               </button>
@@ -948,12 +965,7 @@ export function ApplicationsBoard({
             primary={!allLines.length}
             onAction={
               allLines.length
-                ? () => {
-                    setRequired([]);
-                    setQuery("");
-                    setStatusFilter("all");
-                    setShowArchived(false);
-                  }
+                ? () => updateCriteria({ required: [], query: "", statusFilter: "all", showArchived: false })
                 : onCreate
             }
           />
