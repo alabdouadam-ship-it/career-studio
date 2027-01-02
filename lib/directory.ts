@@ -5,6 +5,10 @@ export const compensationSchema=z.discriminatedUnion("mode",[
  z.object({mode:z.literal("range"),amount:z.number().positive().max(1e9),maximum:z.number().positive().max(1e9),currency:z.enum(["EUR","USD","GBP","CHF","CAD"]),period:z.enum(["year","month","day","hour"]),basis:z.enum(["gross","net"])}).strict()
 ]).refine(v=>v.mode!=="range"||v.maximum>=v.amount,{message:"Maximum must be at least the minimum"});
 export function compensationText(v:z.infer<typeof compensationSchema>|null|undefined,fr=true){if(!v)return "";const period=fr?{year:"an",month:"mois",day:"jour",hour:"heure"}:{year:"year",month:"month",day:"day",hour:"hour"};return `${v.amount}${v.mode==="range"?" – "+v.maximum:""} ${v.currency} / ${period[v.period]} · ${v.basis==="gross"?(fr?"brut":"gross"):"net"}`;}
+export const showcaseAppearanceSchema=z.object({
+ template:z.enum(["classic","modern","minimal"]),
+ accent:z.enum(["forest","cobalt","slate","burgundy","amber"]),
+}).strict();
 export const directoryBody=z.object({
  drivingLicense:z.string().trim().max(80).optional(),
  title:z.string().trim().min(2).max(200),displayName:z.string().trim().min(1).max(200),
@@ -16,6 +20,8 @@ export const directoryBody=z.object({
  contactPhone:z.string().trim().max(40).refine(v=>v===""||(/^[+0-9(). \-]+$/.test(v)&&v.replace(/\D/g,"").length>=5)).optional(),
  linkedin:z.union([z.literal(""),z.string().url().max(500).refine(v=>/^https:\/\/([a-z0-9-]+\.)*linkedin\.com([/?#]|$)/i.test(v))]).optional(),
  website:z.union([z.literal(""),z.string().url().max(500).refine(v=>/^https?:\/\//i.test(v))]),
+ appearance:showcaseAppearanceSchema.optional(),
+ neutralSocialPreview:z.boolean().optional(),
 }).strict();
 export type DirectoryBody=z.infer<typeof directoryBody>;
 export type DirectoryEntry={id:string;kind:"profile"|"job";job_id:string|null;body:DirectoryBody;active:boolean;external_enabled?:boolean;share_token?:string;revision:number;updated_at:string};

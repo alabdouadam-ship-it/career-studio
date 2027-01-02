@@ -1,8 +1,8 @@
 import { qrPath } from "@/lib/qr";
 
 /** QR code as crisp SVG, black on white so it scans on screen and in print. */
-export function QrCode({ value, size = 76, label }: { value: string; size?: number; label: string }) {
-  const code = qrPath(value);
+export function QrCode({ value, size = 76, margin = 2, label }: { value: string; size?: number; margin?: number; label: string }) {
+  const code = qrPath(value, { margin });
   if (!code) return null;
   return (
     <svg

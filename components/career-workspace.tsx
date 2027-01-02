@@ -3226,16 +3226,30 @@ export default function CareerWorkspace({
               </nav>
             )}
             {["sharing", "publication"].includes(view) && (
-              <nav className="hub-tabs" aria-label={locale === "fr" ? "Partage et vitrine" : "Share & showcase"}>
-                <div className="hub-tabs-list">
-                  <button type="button" className={"hub-tab" + (view === "sharing" ? " active" : "")} aria-current={view === "sharing" ? "page" : undefined} onClick={() => setView("sharing")}>
-                    <span>{t("My sharing links")}</span>
-                  </button>
-                  <button type="button" className={"hub-tab" + (view === "publication" ? " active" : "")} aria-current={view === "publication" ? "page" : undefined} onClick={() => setView("publication")}>
-                    <span>{locale === "fr" ? "Ma vitrine publique" : "Public showcase"}</span>
-                  </button>
+              <div className="partage-vitrine-shell-header">
+                <div className="partage-vitrine-title-row">
+                  <h1>{locale === "fr" ? "Partage & Vitrine" : "Share & Showcase"}</h1>
                 </div>
-              </nav>
+                <nav className="hub-tabs" aria-label={locale === "fr" ? "Partage et vitrine" : "Share & showcase"}>
+                  <div className="hub-tabs-list">
+                    <button type="button" className={"hub-tab" + (view === "sharing" ? " active" : "")} aria-current={view === "sharing" ? "page" : undefined} onClick={() => setView("sharing")}>
+                      <span>{locale === "fr" ? "Mes documents partagés" : "Shared documents"}</span>
+                    </button>
+                    <button type="button" className={"hub-tab" + (view === "publication" ? " active" : "")} aria-current={view === "publication" ? "page" : undefined} onClick={() => setView("publication")}>
+                      <span>{locale === "fr" ? "Ma vitrine professionnelle" : "Professional showcase"}</span>
+                    </button>
+                  </div>
+                </nav>
+                <p className="partage-vitrine-subtitle">
+                  {view === "sharing"
+                    ? (locale === "fr"
+                        ? "Une version figée par lien, indépendante de votre dossier de travail."
+                        : "One frozen version per link, independent of your working dossier.")
+                    : (locale === "fr"
+                        ? "Une page professionnelle unique dont vous choisissez chaque détail publié."
+                        : "One professional page where you control every published detail.")}
+                </p>
+              </div>
             )}
             <PointsAvailabilityNotice />
             {workspaceNotice && (
@@ -4036,7 +4050,7 @@ export default function CareerWorkspace({
 
             {(view === "overview" || view === "history") && !applicationList.some(app => hasJobTarget(app) && trackers[app.id]?.reminder && !trackers[app.id].reminder?.done) && <ApplicationReminders trackers={trackers} applications={applicationList.filter(hasJobTarget)} onOpen={(id) => void openTracker(id)} busy={trackingBusy} />}
             <div hidden={view !== "cleanup"}><ProfileCleanup data={workspace} initial={initialCleanup} onReview={openPrompt} onSkills={() => setView("skills")} /></div>
-            <div hidden={view !== "sharing"}>{view === "sharing" && <ProfileSharePanel compact onPrepare={() => setView("publication")} />}<CvSharing sourceApplication={currentApplication} applications={applicationList} presentation="page" initialMode="list" letter={letterDraft} letterOutdated={isLetterOutdated} data={workspace} tailored={tailoredCv} theme={theme} structure={structure} linkedinQr={showLinkedinQr} language={documentLanguage} applicationId={applicationId} outdated={isCvOutdated} onClose={() => setView("overview")} /></div>
+            <div hidden={view !== "sharing"}><CvSharing sourceApplication={currentApplication} applications={applicationList} presentation="page" initialMode="list" letter={letterDraft} letterOutdated={isLetterOutdated} data={workspace} tailored={tailoredCv} theme={theme} structure={structure} linkedinQr={showLinkedinQr} language={documentLanguage} applicationId={applicationId} outdated={isCvOutdated} onClose={() => setView("overview")} /></div>
             {view === "settings" && (
               <SettingsView
                 isAdmin={isAdmin}

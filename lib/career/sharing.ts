@@ -154,4 +154,11 @@ export type CvShare = {
   published_at?: string;
   settings?: ShareSettings | null;
   fingerprint?: string;
+  /** Optional server-enforced expiration timestamp (ISO string or null). */
+  expires_at?: string | null;
+  /** True when a hashed access passcode is configured on this share (hash is never exposed). */
+  has_passcode?: boolean;
+  /** Monotonic version incremented whenever the passcode is set, changed, or cleared. */
+  passcode_version?: number;
+  analytics_started_at?: string | null;
 };
