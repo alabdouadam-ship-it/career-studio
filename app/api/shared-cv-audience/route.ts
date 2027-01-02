@@ -37,8 +37,8 @@ export async function GET(request: Request) {
       if (!flags.showcaseAnalyticsEnabled) {
         return Response.json({ enabled: false, counts: {} }, { headers });
       }
-      const admin = pointsDb();
-      const { data: shares, error: shareErr } = await admin
+      // Query shared_cvs via the authenticated RLS client (service_role has no table grant on shared_cvs).
+      const { data: shares, error: shareErr } = await db
         .from("shared_cvs")
         .select("id")
         .eq("user_id", user.id);
@@ -46,6 +46,7 @@ export async function GET(request: Request) {
       const ids = (shares ?? []).map((s) => String(s.id));
       if (!ids.length) return Response.json({ enabled: true, counts: {} }, { headers });
 
+      const admin = pointsDb();
       const cutoff = parisDateKey(new Date(Date.now() - (periodDays - 1) * 86_400_000));
       const { data: rows, error: rowsErr } = await admin
         .from("shared_cv_audience_daily")
@@ -77,9 +78,8 @@ export async function GET(request: Request) {
       return Response.json(payload, { headers });
     }
 
-    const admin = pointsDb();
-    // Strict owner verification on server before reading share metrics.
-    const { data: share, error: shareErr } = await admin
+    // Strict owner verification via authenticated RLS client before reading share metrics.
+    const { data: share, error: shareErr } = await db
       .from("shared_cvs")
       .select("id,published_at,analytics_started_at")
       .eq("id", shareId)
@@ -88,6 +88,8 @@ export async function GET(request: Request) {
 
     if (shareErr) throw new PointsError("unavailable", 503);
     if (!share) throw new PointsError("not_found", 404);
+
+    const admin = pointsDb();
 
     const { data: rows, error: rowsErr } = await admin
       .from("shared_cv_audience_daily")
@@ -138,26 +140,27 @@ export async function POST(request: Request) {
     const verified = verifyAudienceTicket(parsed.data.ticket, "shared_cv");
     if (!verified) return new Response(null, { status: 204, headers });
 
-    const admin = pointsDb();
-    const { data: share } = await admin
-      .from("shared_cvs")
-      .select("user_id")
-      .eq("id", verified.targetId)
-      .maybeSingle();
-    if (!share) return new Response(null, { status: 204, headers });
-
+    // Exclude logged-in owner self-views using the RLS-authenticated session client.
     try {
       const sessionClient = await createClient();
       const {
         data: { user },
       } = await sessionClient.auth.getUser();
-      if (user && user.id === share.user_id) {
-        return new Response(null, { status: 204, headers });
+      if (user) {
+        const { data: ownedShare } = await sessionClient
+          .from("shared_cvs")
+          .select("id")
+          .eq("id", verified.targetId)
+          .maybeSingle();
+        if (ownedShare) {
+          return new Response(null, { status: 204, headers });
+        }
       }
     } catch {
       // Anonymous visitor.
     }
 
+    const admin = pointsDb();
     await admin.rpc("record_shared_cv_audience", {
       p_share_id: verified.targetId,
       p_receipt: verified.receipt,

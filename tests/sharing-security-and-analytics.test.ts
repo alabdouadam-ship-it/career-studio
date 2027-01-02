@@ -98,3 +98,11 @@ test("CS-04 OG metadata scrubs email/phone and supports neutral preview without 
   assert.ok(JSON.stringify(neutral.openGraph?.images).includes("https://careerstudio.botsify.app/p/abcdef/opengraph-image"));
   assert.equal((neutral.twitter as { card?: string })?.card, "summary_large_image");
 });
+
+test("shared-cv-audience queries shared_cvs exclusively via RLS-authenticated session client", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync("app/api/shared-cv-audience/route.ts", "utf8");
+  assert.doesNotMatch(src, /admin\s*\.from\(\s*["']shared_cvs["']\s*\)/);
+  assert.match(src, /db\s*\.from\(\s*["']shared_cvs["']\s*\)/);
+  assert.match(src, /sessionClient\s*\.from\(\s*["']shared_cvs["']\s*\)/);
+});
