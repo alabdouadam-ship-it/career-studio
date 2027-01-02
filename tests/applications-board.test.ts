@@ -1,12 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import {
+  applicationDisplayTitle,
   buildOfferLines,
   computeApplicationKpis,
   DEFAULT_APPLICATIONS_PAGE_SIZE,
   filterAndSortApplications,
   KANBAN_COLUMNS,
+  normalizeSearchText,
   paginateApplications,
+  paginateApplicationsPage,
   resolveApplicationPrimaryCta,
   type ApplicationBoardLine,
 } from "../lib/career/applications-board.ts";
@@ -116,4 +121,91 @@ test("CAND-01 paginateApplications limits initial page to 15 items and reports r
   const built = buildOfferLines([], [{ id: "a1", name: "My App", jobTitle: "Dev", company: "Co", updatedAt: "2027-01-01" }]);
   assert.equal(built.length, 1);
   assert.equal(built[0].name, "My App");
+});
+
+test("B1-02 diacritic-insensitive search, deterministic tie-breaks, 0% score vs unanalyzed, untitled fallback, and true pagination", () => {
+  assert.equal(normalizeSearchText("Développeur Société"), "developpeur societe");
+
+  const lines: ApplicationBoardLine[] = [
+    makeLine(1, {
+      name: "",
+      jobTitle: "Développeur Backend",
+      company: "Société Alpha",
+      lastActivity: "2027-01-10T10:00:00.000Z",
+      byKind: {
+        match_report: [
+          {
+            id: "r1",
+            applicationId: "00000000-0000-4000-8000-000000000001",
+            kind: "match_report",
+            method: "ai",
+            jobTitle: "Développeur Backend",
+            company: "Société Alpha",
+            score: 0,
+            verdict: "not_recommended",
+            createdAt: "2027-01-10T10:00:00.000Z",
+          },
+        ],
+        tailored_cv: [],
+        letter: [],
+      },
+    }),
+    makeLine(2, {
+      name: "",
+      jobTitle: "",
+      company: "",
+      lastActivity: "2027-01-10T10:00:00.000Z",
+    }),
+  ];
+
+  // Diacritic-insensitive match
+  const matched = filterAndSortApplications(lines, {}, { search: "developpeur alpha" });
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].applicationId, lines[0].applicationId);
+
+  // Score 0% sorts ahead of unanalyzed (null) in both score_desc and score_asc
+  const scoreAsc = filterAndSortApplications(lines, {}, { sortBy: "score_asc" });
+  const scoreDesc = filterAndSortApplications(lines, {}, { sortBy: "score_desc" });
+  assert.equal(scoreAsc[0].applicationId, lines[0].applicationId);
+  assert.equal(scoreDesc[0].applicationId, lines[0].applicationId);
+
+  // Untitled fallback uses date/time rather than generic "Untitled"
+  assert.equal(applicationDisplayTitle(lines[0], "fr"), "Développeur Backend — Société Alpha");
+  assert.match(applicationDisplayTitle(lines[1], "fr"), /^Brouillon du /);
+  assert.match(applicationDisplayTitle(lines[1], "en"), /^Draft from /);
+  assert.equal(applicationDisplayTitle({ name: "", jobTitle: "", company: "", lastActivity: "" }, "fr"), "Brouillon");
+
+  // True pagination splits 37 items into 3 pages (15, 15, 7) and clamps out-of-range page index
+  const items = Array.from({ length: 37 }, (_, i) => i + 1);
+  const p0 = paginateApplicationsPage(items, 0, 15);
+  assert.equal(p0.items.length, 15);
+  assert.equal(p0.pageCount, 3);
+  assert.equal(p0.start, 1);
+  assert.equal(p0.end, 15);
+  assert.equal(p0.hasPrev, false);
+  assert.equal(p0.hasNext, true);
+
+  const p2 = paginateApplicationsPage(items, 99, 15);
+  assert.equal(p2.page, 2);
+  assert.equal(p2.items.length, 7);
+  assert.equal(p2.start, 31);
+  assert.equal(p2.end, 37);
+  assert.equal(p2.hasPrev, true);
+  assert.equal(p2.hasNext, false);
+});
+
+test("B1-01, B2-02, and B4-02 explicit document downloads, single contextual help, and profile denominator copy", () => {
+  const docLib = fs.readFileSync(path.join(process.cwd(), "components", "document-library.tsx"), "utf8");
+  assert.match(docLib, /Télécharger le CV \(PDF\)/);
+  assert.match(docLib, /Télécharger le CV \(Word\)/);
+  assert.match(docLib, /Télécharger la lettre \(PDF\)/);
+  assert.match(docLib, /Télécharger la lettre \(Word\)/);
+  assert.doesNotMatch(docLib, /<ContextualHelp/);
+
+  const profCard = fs.readFileSync(path.join(process.cwd(), "components", "profile-readiness-card.tsx"), "utf8");
+  assert.match(profCard, /sections essentielles sur/);
+
+  const completion = fs.readFileSync(path.join(process.cwd(), "lib", "career", "completion.ts"), "utf8");
+  assert.match(completion, /Vérification facultative/);
+  assert.match(completion, /Optional check:/);
 });

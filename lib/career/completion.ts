@@ -237,8 +237,8 @@ export function computeProfileCompletion(data: CareerData): ProfileCompletionSum
           section: "experience",
           recordId: a.id,
           field: "startDate",
-          fr: `Périodes qui se chevauchent entre « ${a.label} » et « ${b.label} ».`,
-          en: `Overlapping dates between “${a.label}” and “${b.label}”.`,
+          fr: `Vérification facultative : périodes simultanées entre « ${a.label} » et « ${b.label} ».`,
+          en: `Optional check: overlapping dates between “${a.label}” and “${b.label}”.`,
         });
         break;
       }

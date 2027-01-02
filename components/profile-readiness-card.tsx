@@ -36,8 +36,8 @@ export function ProfileReadinessCard({
           </h2>
           <p className="field-help" style={{ margin: "2px 0 0" }}>
             {tx(
-              "Basé uniquement sur les 5 rubriques essentielles d’un CV (les rubriques facultatives ne vous pénalisent pas).",
-              "Based strictly on the 5 essential CV pillars (optional sections never reduce your score).",
+              `${summary.doneCount} sections essentielles sur ${summary.totalCount} complétées (les rubriques facultatives ne vous pénalisent pas).`,
+              `${summary.doneCount} of ${summary.totalCount} essential sections completed (optional sections never reduce your score).`,
             )}
           </p>
         </div>

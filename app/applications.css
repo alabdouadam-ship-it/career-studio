@@ -299,6 +299,15 @@
   color: #334155;
 }
 
+.cand-prereq-pill {
+  font-size: 0.75rem;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #fef3c7;
+  color: #92400e;
+}
+
 .cand-row-line3 {
   display: flex;
   align-items: center;
@@ -350,6 +359,19 @@
 .cand-pagination-meta {
   font-size: 0.875rem;
   color: var(--muted-foreground);
+}
+
+.cand-pagination-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cand-pagination-page {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--foreground);
+  white-space: nowrap;
 }
 
 /* Floating Bulk Action Bar */
@@ -577,18 +599,35 @@
 }
 
 @media (max-width: 1023px) {
-  .cand-kanban-toggle {
+  .cand-kanban-toggle,
+  .cand-toolbar-controls .cand-view-switch {
     display: none;
   }
 }
 
 @media (max-width: 720px) {
+  .cand-page {
+    gap: 10px;
+  }
+
+  .cand-header h1 {
+    font-size: 1.25rem;
+  }
+
   .cand-kpi-strip {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .cand-kpi-pill {
+    min-height: 38px;
+    padding: 6px 8px;
+    font-size: 0.8125rem;
   }
 
   .cand-board-panel {
-    padding: 12px;
+    padding: 10px;
+    gap: 10px;
   }
 
   .doc-lib-compact-list {

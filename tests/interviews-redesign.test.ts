@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import {
   buildThankYouDraft,
   classifyInterviewTiming,
@@ -408,4 +410,19 @@ test("R06 French masculine interview status and FR/EN singular-plural count form
   assert.equal(formatInvitationsCountSummary(0, 5, "en"), "0 active invitations of 5");
   assert.equal(formatInvitationsCountSummary(1, 5, "en"), "1 active invitation of 5");
   assert.equal(formatInvitationsCountSummary(2, 5, "en"), "2 active invitations of 5");
+});
+
+test("B0-01 mobile interview modal resets Tailwind v4 CSS translate property so dialog stays in viewport", () => {
+  const interviewsCss = fs.readFileSync(path.join(process.cwd(), "app", "interviews.css"), "utf8");
+  const mobileBlockStart = interviewsCss.indexOf("@media (max-width: 640px)");
+  assert.ok(mobileBlockStart !== -1, "Expected @media (max-width: 640px) block in app/interviews.css");
+  const mobileBlock = interviewsCss.slice(mobileBlockStart);
+  assert.match(mobileBlock, /\[data-slot="dialog-content"\]\.interview-modal-dialog[\s\S]*translate:\s*none;/);
+  assert.match(mobileBlock, /--tw-translate-x:\s*0px;/);
+  assert.match(mobileBlock, /--tw-translate-y:\s*0px;/);
+  assert.match(mobileBlock, /right:\s*0;/);
+  assert.match(mobileBlock, /bottom:\s*0;/);
+
+  const globalsCss = fs.readFileSync(path.join(process.cwd(), "app", "globals.css"), "utf8");
+  assert.match(globalsCss, /\.job-preview-dialog\{[^}]*translate:none!important;/);
 });

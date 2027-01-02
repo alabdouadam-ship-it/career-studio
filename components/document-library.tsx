@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { usePreferences } from "@/components/preferences";
 import { EmptyState } from "@/components/ui/empty-state";
-import { ContextualHelp } from "@/components/ui/contextual-help";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { hasJobTarget, type ApplicationSummary } from "@/lib/career/applications";
 import { DEFAULT_APPLICATIONS_PAGE_SIZE, paginateApplications } from "@/lib/career/applications-board";
@@ -122,7 +121,13 @@ const DocumentCompactCard = memo(function DocumentCompactCard({
                 disabled={busy}
                 onClick={() => onOpen(doc.id, doc.hasDocuments ? primaryDoc : undefined)}
               >
-                {doc.hasDocuments ? tx("Ouvrir", "Open") : tx("Continuer", "Continue")}
+                {!doc.hasDocuments
+                  ? tx("Continuer", "Continue")
+                  : doc.hasCv && !doc.hasLetter
+                    ? tx("Ouvrir le CV", "Open CV")
+                    : !doc.hasCv && doc.hasLetter
+                      ? tx("Ouvrir la lettre", "Open letter")
+                      : tx("Ouvrir", "Open")}
               </button>
 
               <DropdownMenu>
@@ -130,7 +135,7 @@ const DocumentCompactCard = memo(function DocumentCompactCard({
                   <button
                     type="button"
                     className="button button-outline small-button history-more-btn"
-                    aria-label={tx("Plus d’actions", "More actions")}
+                    aria-label={tx(`Actions pour ${title}`, `Actions for ${title}`)}
                     disabled={busy}
                   >
                     <MoreHorizontal size={16} aria-hidden="true" />
@@ -150,12 +155,26 @@ const DocumentCompactCard = memo(function DocumentCompactCard({
                   {onQuickExport && doc.hasDocuments && (
                     <>
                       <DropdownMenuSeparator />
-                      <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "pdf", primaryDoc)}>
-                        <Printer size={14} aria-hidden="true" /> {tx("Télécharger PDF", "Download PDF")}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "word", primaryDoc)}>
-                        <FileDown size={14} aria-hidden="true" /> {tx("Télécharger Word (.docx)", "Download Word (.docx)")}
-                      </DropdownMenuItem>
+                      {doc.hasCv && (
+                        <>
+                          <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "pdf", "cv")}>
+                            <Printer size={14} aria-hidden="true" /> {tx("Télécharger le CV (PDF)", "Download CV (PDF)")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "word", "cv")}>
+                            <FileDown size={14} aria-hidden="true" /> {tx("Télécharger le CV (Word)", "Download CV (Word)")}
+                          </DropdownMenuItem>
+                        </>
+                      )}
+                      {doc.hasLetter && (
+                        <>
+                          <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "pdf", "letter")}>
+                            <Printer size={14} aria-hidden="true" /> {tx("Télécharger la lettre (PDF)", "Download cover letter (PDF)")}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "word", "letter")}>
+                            <FileDown size={14} aria-hidden="true" /> {tx("Télécharger la lettre (Word)", "Download cover letter (Word)")}
+                          </DropdownMenuItem>
+                        </>
+                      )}
                     </>
                   )}
                   <DropdownMenuSeparator />
@@ -278,15 +297,10 @@ export function DocumentLibrary({
 
   return (
     <section className="panel cand-board-panel document-library">
-      {/* Compact Header with unified (?) contextual help button (DOC-01 + SYS-04) */}
+      {/* Compact Header — contextual (?) help is unified in topbar */}
       <div className="doc-lib-header">
         <div className="doc-lib-title-row">
           <h1>{t("My documents")}</h1>
-          <ContextualHelp
-            title={tx("Mes documents", "My documents")}
-            body={t("Documents grouped by application. Open a dossier to find its CV and cover letter.")}
-            align="start"
-          />
         </div>
         <button type="button" className="button button-primary small-button" disabled={busy} onClick={onCreate}>
           <Plus size={15} aria-hidden="true" />

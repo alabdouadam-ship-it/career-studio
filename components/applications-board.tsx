@@ -32,6 +32,7 @@ import {
   type ApplicationSummary,
 } from "@/lib/career/applications";
 import {
+  applicationDisplayTitle,
   buildOfferLines,
   computeApplicationKpis,
   DEFAULT_APPLICATIONS_PAGE_SIZE,
@@ -39,7 +40,7 @@ import {
   formatCompactApplicationDate,
   KANBAN_COLUMNS,
   latestScoreOfLine,
-  paginateApplications,
+  paginateApplicationsPage,
   resolveApplicationPrimaryCta,
   statusOfApplication,
   type ApplicationBoardLine,
@@ -87,6 +88,7 @@ type RowProps = {
   hasDocuments: boolean;
   archived: boolean;
   selected: boolean;
+  expanded: boolean;
   density: "compact" | "detailed";
   locale: "fr" | "en";
   trackingBusy: boolean;
@@ -98,6 +100,7 @@ type RowProps = {
   renameError: string;
   t: (key: string) => string;
   onToggleSelect: (id: string) => void;
+  onToggleExpand: (id: string) => void;
   onOpenApplication: (id: string) => void;
   onInterview: (id: string) => void;
   onTrack: (id: string) => void;
@@ -118,6 +121,7 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
   hasDocuments,
   archived,
   selected,
+  expanded,
   density,
   locale,
   trackingBusy,
@@ -129,6 +133,7 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
   renameError,
   t,
   onToggleSelect,
+  onToggleExpand,
   onOpenApplication,
   onInterview,
   onTrack,
@@ -144,17 +149,22 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
   const fr = locale === "fr";
   const tx = (a: string, b: string) => (fr ? a : b);
   const score = latestScoreOfLine(item);
-  const title = applicationLabel(item) || t("Untitled application");
+  const title = applicationDisplayTitle(item, locale);
   const companyPart = item.name.trim()
     ? [item.company, item.city, item.jobTitle].filter(Boolean).join(" · ")
-    : [item.company.trim(), item.city?.trim()].filter(Boolean).join(" · ") ||
-      tx("Entreprise non précisée", "Company not specified");
+    : [item.company.trim(), item.city?.trim()].filter(Boolean).join(" · ");
   const subtitle = companyPart;
   const primaryCta = resolveApplicationPrimaryCta(status);
   const report = item.byKind.match_report[0];
   const cvEntry = item.byKind.tailored_cv[0];
   const letterEntry = item.byKind.letter[0];
-  const nextStep = density === "detailed" ? nextApplicationAction(tracker, hasDocuments, report?.verdict ?? undefined) : null;
+  const showDetail = density === "detailed" || expanded;
+  const nextStep = showDetail ? nextApplicationAction(tracker, hasDocuments, report?.verdict ?? undefined) : null;
+  const appliedDate = tracker?.events?.find((ev) => ev.status === "applied" && ev.date)?.date;
+  const dateLabel = appliedDate
+    ? tx(`Envoyée le ${formatCompactApplicationDate(appliedDate, locale)}`, `Applied ${formatCompactApplicationDate(appliedDate, locale)}`)
+    : formatCompactApplicationDate(item.lastActivity, locale);
+  const checkPrereqs = report?.verdict === "not_recommended";
 
   const runPrimary = () => {
     if (primaryCta.kind === "prepare") {
@@ -222,10 +232,17 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
 
             {/* Line 2: Company + Status badge */}
             <div className="cand-row-line2">
-              <span className="cand-row-company" dir="auto">
-                {subtitle}
-              </span>
+              {subtitle ? (
+                <span className="cand-row-company" dir="auto">
+                  {subtitle}
+                </span>
+              ) : (
+                <span />
+              )}
               <span className="cand-row-badges">
+                {checkPrereqs && (
+                  <span className="cand-prereq-pill">{tx("Prérequis à vérifier", "Check requirements")}</span>
+                )}
                 {archived && <span className="cand-archived-pill">{tx("Archivée", "Archived")}</span>}
                 <span className={"history-status-pill status-" + status}>
                   {t(STATUS_LABELS[status])}
@@ -235,7 +252,7 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
 
             {/* Line 3: Date + Single contextual Primary CTA + [⋯] menu */}
             <div className="cand-row-line3">
-              <span className="cand-row-date">{formatCompactApplicationDate(item.lastActivity, locale)}</span>
+              <span className="cand-row-date">{dateLabel}</span>
               <div className="cand-row-actions">
                 <button
                   type="button"
@@ -250,13 +267,17 @@ const ApplicationCompactRow = memo(function ApplicationCompactRow({
                     <button
                       type="button"
                       className="button button-outline small-button history-more-btn"
-                      aria-label={tx("Plus d’actions", "More actions")}
+                      aria-label={tx(`Actions pour ${title}`, `Actions for ${title}`)}
                       disabled={trackingBusy}
                     >
                       <MoreHorizontal size={16} aria-hidden="true" />
                     </button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => onToggleExpand(item.applicationId)}>
+                      {expanded ? tx("Masquer les détails", "Hide details") : tx("Voir les détails", "View details")}
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
                     {primaryCta.kind === "prepare" && (
                       <DropdownMenuItem onSelect={() => onOpenApplication(item.applicationId)}>
                         <ArrowRight size={14} aria-hidden="true" /> {tx("Ouvrir le dossier", "Open dossier")}
@@ -364,8 +385,8 @@ export function ApplicationsBoard({
   trackers: Record<string, Tracker>;
   onInterview: (id: string) => void;
   onTrack: (id: string) => void;
-  onChangeStatus: (id: string, status: ApplicationStatus) => Promise<void>;
-  onBulkStatusChange: (ids: string[], status: ApplicationStatus) => Promise<void>;
+  onChangeStatus: (id: string, status: ApplicationStatus) => Promise<{ succeeded: string[]; failed: string[] } | void>;
+  onBulkStatusChange: (ids: string[], status: ApplicationStatus) => Promise<{ succeeded: string[]; failed: string[] } | void>;
   onBulkDelete: (ids: string[]) => Promise<void>;
   onSetArchived?: (ids: string[], archived: boolean) => Promise<void>;
   trackingBusy: boolean;
@@ -385,13 +406,17 @@ export function ApplicationsBoard({
   const tx = (a: string, b: string) => (fr ? a : b);
 
   const archiveStorageKey = `career-studio:archived-apps:${accountKey}`;
-  const [archivedIds, setArchivedIds] = useState<Set<string>>(() => {
-    const initial = readArchivedIds(archiveStorageKey);
-    for (const app of applications) {
-      if (app.archived) initial.add(app.id);
+  const serverArchiveSupported = useMemo(
+    () => applications.some((app) => typeof app.archived === "boolean"),
+    [applications],
+  );
+  const [localArchivedIds, setLocalArchivedIds] = useState<Set<string>>(() => readArchivedIds(archiveStorageKey));
+  const archivedIds = useMemo(() => {
+    if (serverArchiveSupported) {
+      return new Set(applications.filter((app) => app.archived === true).map((app) => app.id));
     }
-    return initial;
-  });
+    return localArchivedIds;
+  }, [serverArchiveSupported, applications, localArchivedIds]);
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [required, setRequired] = useState<HistoryKind[]>(initialAnalyzedOnly ? ["match_report"] : []);
@@ -400,9 +425,15 @@ export function ApplicationsBoard({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [viewMode, setViewMode] = useState<"list" | "kanban">("list");
   const [density, setDensity] = useState<"compact" | "detailed">("compact");
-  const [visibleLimit, setVisibleLimit] = useState(DEFAULT_APPLICATIONS_PAGE_SIZE);
+  const [page, setPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkStatusFeedback, setBulkStatusFeedback] = useState<{
+    failedIds: string[];
+    status: ApplicationStatus;
+    succeededCount: number;
+  } | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
 
   // Inline rename state
@@ -441,12 +472,23 @@ export function ApplicationsBoard({
     [allLines, trackers, query, statusFilter, required, showArchived, archivedIds, sortBy],
   );
 
-  const paginated = useMemo(() => paginateApplications(filtered, visibleLimit), [filtered, visibleLimit]);
+  const paged = useMemo(
+    () => paginateApplicationsPage(filtered, page, DEFAULT_APPLICATIONS_PAGE_SIZE),
+    [filtered, page],
+  );
+  const filteredIdSet = useMemo(() => new Set(filtered.map((item) => item.applicationId)), [filtered]);
+  const effectiveSelectedIds = useMemo(() => {
+    const next = new Set<string>();
+    for (const id of selectedIds) {
+      if (filteredIdSet.has(id)) next.add(id);
+    }
+    return next;
+  }, [selectedIds, filteredIdSet]);
   const activeFilterCount = (statusFilter !== "all" ? 1 : 0) + required.length + (showArchived ? 1 : 0);
 
   const persistArchive = useCallback(
     (updater: (prev: Set<string>) => Set<string>) => {
-      setArchivedIds((prev) => {
+      setLocalArchivedIds((prev) => {
         const next = updater(new Set(prev));
         writeArchivedIds(archiveStorageKey, next);
         return next;
@@ -458,11 +500,13 @@ export function ApplicationsBoard({
   const toggleArchiveOne = useCallback(
     (id: string) => {
       const nextArchived = !archivedIds.has(id);
-      persistArchive((next) => {
-        if (nextArchived) next.add(id);
-        else next.delete(id);
-        return next;
-      });
+      if (!serverArchiveSupported) {
+        persistArchive((next) => {
+          if (nextArchived) next.add(id);
+          else next.delete(id);
+          return next;
+        });
+      }
       if (onSetArchived) void onSetArchived([id], nextArchived);
       setSelectedIds((prev) => {
         if (!prev.has(id)) return prev;
@@ -471,11 +515,20 @@ export function ApplicationsBoard({
         return next;
       });
     },
-    [archivedIds, onSetArchived, persistArchive],
+    [archivedIds, serverArchiveSupported, onSetArchived, persistArchive],
   );
 
   const toggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleExpand = useCallback((id: string) => {
+    setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
@@ -530,34 +583,46 @@ export function ApplicationsBoard({
     }
   }
 
-  async function handleBulkStatus(nextStatus: ApplicationStatus) {
-    const ids = [...selectedIds];
+  async function handleBulkStatus(nextStatus: ApplicationStatus, overrideIds?: string[]) {
+    const ids = overrideIds ?? [...effectiveSelectedIds];
     if (!ids.length || bulkBusy) return;
     setBulkBusy(true);
+    setBulkStatusFeedback(null);
     try {
-      await onBulkStatusChange(ids, nextStatus);
-      setSelectedIds(new Set());
+      const res = await onBulkStatusChange(ids, nextStatus);
+      if (res && res.failed.length > 0) {
+        setBulkStatusFeedback({
+          failedIds: res.failed,
+          status: nextStatus,
+          succeededCount: res.succeeded.length,
+        });
+        setSelectedIds(new Set(res.failed));
+      } else {
+        setSelectedIds(new Set());
+      }
     } finally {
       setBulkBusy(false);
     }
   }
 
   function handleBulkArchive(archive: boolean) {
-    const ids = [...selectedIds];
+    const ids = [...effectiveSelectedIds];
     if (!ids.length) return;
-    persistArchive((next) => {
-      for (const id of ids) {
-        if (archive) next.add(id);
-        else next.delete(id);
-      }
-      return next;
-    });
+    if (!serverArchiveSupported) {
+      persistArchive((next) => {
+        for (const id of ids) {
+          if (archive) next.add(id);
+          else next.delete(id);
+        }
+        return next;
+      });
+    }
     if (onSetArchived) void onSetArchived(ids, archive);
     setSelectedIds(new Set());
   }
 
   async function handleBulkDelete() {
-    const ids = [...selectedIds];
+    const ids = [...effectiveSelectedIds];
     if (!ids.length || bulkBusy) return;
     const confirmed = window.confirm(
       fr
@@ -580,7 +645,8 @@ export function ApplicationsBoard({
     { kind: "letter", label: "With a letter" },
   ];
 
-  const allSelectedAreArchived = selectedIds.size > 0 && [...selectedIds].every((id) => archivedIds.has(id));
+  const allSelectedAreArchived =
+    effectiveSelectedIds.size > 0 && [...effectiveSelectedIds].every((id) => archivedIds.has(id));
 
   return (
     <div className="view-stack cand-page">
@@ -602,7 +668,7 @@ export function ApplicationsBoard({
           onClick={() => {
             setStatusFilter("all");
             setShowArchived(false);
-            setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+            setPage(0);
           }}
         >
           <strong>{kpis.total}</strong>
@@ -614,7 +680,7 @@ export function ApplicationsBoard({
           aria-pressed={statusFilter === "applied"}
           onClick={() => {
             setStatusFilter((prev) => (prev === "applied" ? "all" : "applied"));
-            setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+            setPage(0);
           }}
         >
           <strong>{kpis.applied}</strong>
@@ -626,7 +692,7 @@ export function ApplicationsBoard({
           aria-pressed={statusFilter === "interview"}
           onClick={() => {
             setStatusFilter((prev) => (prev === "interview" ? "all" : "interview"));
-            setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+            setPage(0);
           }}
         >
           <strong>{kpis.interview}</strong>
@@ -638,7 +704,7 @@ export function ApplicationsBoard({
           aria-pressed={statusFilter === "offer"}
           onClick={() => {
             setStatusFilter((prev) => (prev === "offer" ? "all" : "offer"));
-            setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+            setPage(0);
           }}
         >
           <strong>{kpis.offer}</strong>
@@ -659,7 +725,7 @@ export function ApplicationsBoard({
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
-                setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+                setPage(0);
               }}
               placeholder={tx("Rechercher une entreprise ou un poste…", "Search a company or role…")}
             />
@@ -681,7 +747,10 @@ export function ApplicationsBoard({
               aria-label={tx("Trier par", "Sort by")}
               className="cand-sort-select"
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as ApplicationSortBy)}
+              onChange={(e) => {
+                setSortBy(e.target.value as ApplicationSortBy);
+                setPage(0);
+              }}
             >
               <option value="date_desc">{tx("Plus récentes", "Newest first")}</option>
               <option value="date_asc">{tx("Plus anciennes", "Oldest first")}</option>
@@ -721,7 +790,7 @@ export function ApplicationsBoard({
                 value={statusFilter}
                 onChange={(event) => {
                   setStatusFilter(event.target.value);
-                  setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+                  setPage(0);
                 }}
               >
                 <option value="all">{t("All statuses")}</option>
@@ -742,7 +811,7 @@ export function ApplicationsBoard({
                     setRequired((current) =>
                       current.includes(chip.kind) ? current.filter((kind) => kind !== chip.kind) : [...current, chip.kind],
                     );
-                    setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+                    setPage(0);
                   }}
                   type="button"
                 >
@@ -757,7 +826,7 @@ export function ApplicationsBoard({
                 checked={showArchived}
                 onChange={(e) => {
                   setShowArchived(e.target.checked);
-                  setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+                  setPage(0);
                 }}
               />
               <span>
@@ -785,7 +854,7 @@ export function ApplicationsBoard({
                   setRequired([]);
                   setShowArchived(false);
                   setQuery("");
-                  setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+                  setPage(0);
                 }}
               >
                 {t("Clear filters")}
@@ -802,6 +871,32 @@ export function ApplicationsBoard({
                 {loadError.actionLabel}
               </button>
             )}
+          </div>
+        )}
+
+        {bulkStatusFeedback && (
+          <div className="inline-error" role="alert" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+            <span>
+              {tx(
+                `${bulkStatusFeedback.succeededCount} mise(s) à jour réussie(s), ${bulkStatusFeedback.failedIds.length} en échec.`,
+                `${bulkStatusFeedback.succeededCount} updated, ${bulkStatusFeedback.failedIds.length} failed.`,
+              )}
+            </span>
+            <button
+              type="button"
+              className="button button-outline small-button"
+              disabled={bulkBusy || trackingBusy}
+              onClick={() => void handleBulkStatus(bulkStatusFeedback.status, bulkStatusFeedback.failedIds)}
+            >
+              {tx("Réessayer les échecs", "Retry failed")}
+            </button>
+            <button
+              type="button"
+              className="button button-quiet small-button"
+              onClick={() => setBulkStatusFeedback(null)}
+            >
+              {tx("Fermer", "Dismiss")}
+            </button>
           </div>
         )}
 
@@ -837,7 +932,7 @@ export function ApplicationsBoard({
         ) : viewMode === "list" ? (
           <>
             <ul className="cand-list">
-              {paginated.items.map((item) => {
+              {paged.items.map((item) => {
                 const status = statusOfApplication(item.applicationId, trackers);
                 return (
                   <ApplicationCompactRow
@@ -847,7 +942,8 @@ export function ApplicationsBoard({
                     tracker={trackers[item.applicationId]}
                     hasDocuments={Boolean(hasDocsById.get(item.applicationId))}
                     archived={archivedIds.has(item.applicationId)}
-                    selected={selectedIds.has(item.applicationId)}
+                    selected={effectiveSelectedIds.has(item.applicationId)}
+                    expanded={expandedIds.has(item.applicationId)}
                     density={density}
                     locale={locale}
                     trackingBusy={trackingBusy || bulkBusy}
@@ -859,6 +955,7 @@ export function ApplicationsBoard({
                     renameError={editing?.id === item.applicationId ? renameError : ""}
                     t={t}
                     onToggleSelect={toggleSelect}
+                    onToggleExpand={toggleExpand}
                     onOpenApplication={onOpenApplication}
                     onInterview={onInterview}
                     onTrack={onTrack}
@@ -881,18 +978,32 @@ export function ApplicationsBoard({
             <div className="cand-pagination">
               <span className="cand-pagination-meta" role="status">
                 {tx(
-                  `Affichage de ${paginated.items.length} sur ${filtered.length} candidature${filtered.length > 1 ? "s" : ""}`,
-                  `Showing ${paginated.items.length} of ${filtered.length} application${filtered.length === 1 ? "" : "s"}`,
+                  `Affichage ${paged.start}–${paged.end} sur ${filtered.length} candidature${filtered.length > 1 ? "s" : ""}`,
+                  `Showing ${paged.start}–${paged.end} of ${filtered.length} application${filtered.length === 1 ? "" : "s"}`,
                 )}
               </span>
-              {paginated.hasMore && (
-                <button
-                  type="button"
-                  className="button button-outline small-button"
-                  onClick={() => setVisibleLimit((v) => v + DEFAULT_APPLICATIONS_PAGE_SIZE)}
-                >
-                  {tx(`Charger plus (${paginated.remaining} restantes)`, `Load more (${paginated.remaining} left)`)}
-                </button>
+              {paged.pageCount > 1 && (
+                <div className="cand-pagination-controls" role="navigation" aria-label={tx("Pagination des candidatures", "Applications pagination")}>
+                  <button
+                    type="button"
+                    className="button button-outline small-button"
+                    disabled={!paged.hasPrev}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  >
+                    {tx("Précédent", "Previous")}
+                  </button>
+                  <span className="cand-pagination-page">
+                    {tx(`Page ${paged.page + 1} / ${paged.pageCount}`, `Page ${paged.page + 1} / ${paged.pageCount}`)}
+                  </span>
+                  <button
+                    type="button"
+                    className="button button-outline small-button"
+                    disabled={!paged.hasNext}
+                    onClick={() => setPage((p) => Math.min(paged.pageCount - 1, p + 1))}
+                  >
+                    {tx("Suivant", "Next")}
+                  </button>
+                </div>
               )}
             </div>
           </>
@@ -941,15 +1052,17 @@ export function ApplicationsBoard({
                       >
                         <div className="cand-row-line1">
                           <strong className="cand-row-title" dir="auto">
-                            {applicationLabel(item) || t("Untitled application")}
+                            {applicationDisplayTitle(item, locale)}
                           </strong>
                           {score !== null && (
                             <span className={"cand-score-pill " + scoreBandClass(score)}>{score} %</span>
                           )}
                         </div>
-                        <span className="cand-row-company" dir="auto">
-                          {item.company || tx("Entreprise non précisée", "Company not specified")}
-                        </span>
+                        {item.company.trim() && (
+                          <span className="cand-row-company" dir="auto">
+                            {item.company}
+                          </span>
+                        )}
                         <div className="cand-row-line3">
                           <span className="cand-row-date">{formatCompactApplicationDate(item.lastActivity, locale)}</span>
                           <div className="cand-row-actions">
@@ -1004,22 +1117,22 @@ export function ApplicationsBoard({
       </section>
 
       {/* Floating Bulk Action Bar */}
-      {selectedIds.size > 0 && (
+      {effectiveSelectedIds.size > 0 && (
         <div className="cand-bulk-bar" role="region" aria-label={tx("Actions groupées", "Bulk actions")}>
           <div className="cand-bulk-info">
             <span>
               {tx(
-                `${selectedIds.size} sélectionnée${selectedIds.size > 1 ? "s" : ""}`,
-                `${selectedIds.size} selected`,
+                `${effectiveSelectedIds.size} sélectionnée${effectiveSelectedIds.size > 1 ? "s" : ""}`,
+                `${effectiveSelectedIds.size} selected`,
               )}
             </span>
             <button
               type="button"
               className="button button-quiet small-button"
               style={{ color: "#ffffff" }}
-              onClick={() => setSelectedIds(new Set(paginated.items.map((i) => i.applicationId)))}
+              onClick={() => setSelectedIds(new Set(paged.items.map((i) => i.applicationId)))}
             >
-              {tx("Tout sélectionner", "Select page")}
+              {tx(`Tout sélectionner (page · ${paged.items.length})`, `Select page (${paged.items.length})`)}
             </button>
             <button
               type="button"

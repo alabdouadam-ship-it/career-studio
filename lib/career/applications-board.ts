@@ -108,6 +108,37 @@ export function resolveApplicationPrimaryCta(status: ApplicationStatus): Applica
   }
 }
 
+export function normalizeSearchText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase()
+    .trim();
+}
+
+export function applicationDisplayTitle(
+  item: Pick<ApplicationBoardLine, "name" | "jobTitle" | "company" | "lastActivity">,
+  locale: "fr" | "en",
+): string {
+  const custom = item.name.trim();
+  if (custom) return custom;
+  const fromJob = [item.jobTitle.trim(), item.company.trim()].filter(Boolean).join(" — ");
+  if (fromJob) return fromJob;
+  if (item.lastActivity) {
+    const ms = Date.parse(item.lastActivity);
+    if (Number.isFinite(ms)) {
+      const formatted = new Date(ms).toLocaleString(locale === "fr" ? "fr-FR" : "en-GB", {
+        day: "numeric",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+      return locale === "fr" ? `Brouillon du ${formatted}` : `Draft from ${formatted}`;
+    }
+  }
+  return locale === "fr" ? "Brouillon" : "Draft";
+}
+
 export function filterAndSortApplications<T extends ApplicationBoardLine>(
   lines: ReadonlyArray<T>,
   trackers: Record<string, Pick<Tracker, "status">>,
@@ -120,7 +151,8 @@ export function filterAndSortApplications<T extends ApplicationBoardLine>(
     sortBy?: ApplicationSortBy;
   } = {},
 ): T[] {
-  const q = (options.search ?? "").trim().toLocaleLowerCase();
+  const q = normalizeSearchText(options.search ?? "");
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
   const statusFilter = options.statusFilter ?? "all";
   const requiredKinds = options.requiredKinds ?? [];
   const showArchived = Boolean(options.showArchived);
@@ -137,9 +169,9 @@ export function filterAndSortApplications<T extends ApplicationBoardLine>(
     if (requiredKinds.length > 0 && !requiredKinds.every((kind) => item.byKind[kind].length > 0)) {
       return false;
     }
-    if (q) {
-      const haystack = `${item.name} ${item.jobTitle} ${item.company}`.toLocaleLowerCase();
-      if (!haystack.includes(q)) return false;
+    if (tokens.length > 0) {
+      const haystack = normalizeSearchText(`${item.name} ${item.jobTitle} ${item.company} ${item.city ?? ""}`);
+      if (!tokens.every((tok) => haystack.includes(tok))) return false;
     }
     return true;
   });
@@ -148,14 +180,19 @@ export function filterAndSortApplications<T extends ApplicationBoardLine>(
     if (sortBy === "score_desc" || sortBy === "score_asc") {
       const sa = latestScoreOfLine(a);
       const sb = latestScoreOfLine(b);
-      if (sa === null && sb === null) return (b.lastActivity || "").localeCompare(a.lastActivity || "");
+      if (sa === null && sb === null) {
+        const d = (b.lastActivity || "").localeCompare(a.lastActivity || "");
+        return d !== 0 ? d : a.applicationId.localeCompare(b.applicationId);
+      }
       if (sa === null) return 1;
       if (sb === null) return -1;
       if (sa !== sb) return sortBy === "score_desc" ? sb - sa : sa - sb;
-      return (b.lastActivity || "").localeCompare(a.lastActivity || "");
+      const d = (b.lastActivity || "").localeCompare(a.lastActivity || "");
+      return d !== 0 ? d : a.applicationId.localeCompare(b.applicationId);
     }
     const cmp = (a.lastActivity || "").localeCompare(b.lastActivity || "");
-    return sortBy === "date_asc" ? cmp : -cmp;
+    if (cmp !== 0) return sortBy === "date_asc" ? cmp : -cmp;
+    return a.applicationId.localeCompare(b.applicationId);
   });
 }
 
@@ -167,6 +204,35 @@ export function paginateApplications<T>(
   const slice = items.slice(0, safeLimit);
   const remaining = Math.max(0, items.length - slice.length);
   return { items: slice, hasMore: remaining > 0, remaining };
+}
+
+export function paginateApplicationsPage<T>(
+  items: ReadonlyArray<T>,
+  pageIndex: number,
+  pageSize: number = DEFAULT_APPLICATIONS_PAGE_SIZE,
+): {
+  items: T[];
+  page: number;
+  pageCount: number;
+  start: number;
+  end: number;
+  hasPrev: boolean;
+  hasNext: boolean;
+} {
+  const safeSize = Math.max(1, pageSize);
+  const pageCount = Math.max(1, Math.ceil(items.length / safeSize));
+  const page = Math.min(Math.max(0, Math.floor(pageIndex)), pageCount - 1);
+  const startIdx = page * safeSize;
+  const slice = items.slice(startIdx, startIdx + safeSize);
+  return {
+    items: slice,
+    page,
+    pageCount,
+    start: items.length === 0 ? 0 : startIdx + 1,
+    end: startIdx + slice.length,
+    hasPrev: page > 0,
+    hasNext: page < pageCount - 1,
+  };
 }
 
 export function buildOfferLines(
