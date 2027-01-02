@@ -31,26 +31,274 @@ export function EntryForm({ item, initialStart, busy, save, saveSeries, groups=[
   </fieldset></form></div>{!item&&saveSeries&&<div hidden={!recurring}><CalendarRecurringForm initialStart={start} setStart={value=>{setEnd(shiftCalendarEnd(start,end,value,duration));setStart(value);}} duration={duration} setDuration={setDuration} group={group} setGroup={setGroup} notes={notes} setNotes={setNotes} groups={groups} busy={busy||!recurring} save={saveSeries} back={()=>setRecurring(false)}/></div>}</>;
 }
 
-export function InvitationForm({ item, ownerName, entries, busy, save }: { ownerName: string; item?: CalendarInvitation; entries: CalendarEntry[]; busy: boolean; save:(p:unknown)=>void }) {
-  const {t,organizer,locale}=usePreferences();const now=useCalendarClock(); const [all,setAll]=useState(item?.slot_ids==null); const [ids,setIds]=useState(item?.slot_ids??[]); const [error,setError]=useState("");
-  return <form onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);try{if(!all&&!ids.length){setError(locale==="fr"?"Sélectionnez au moins une disponibilité, ou autorisez toutes les disponibilités.":"Select at least one availability, or allow all availability.");return;}save({...(item?{id:item.id,revision:item.revision}:{}),label:f.get("label"),company:f.get("company"),host_name:f.get("host_name"),host_email:f.get("host_email"),active:f.has("active"),approval:f.has("approval"),expires_at:f.get("expires")?fromLocalInput(String(f.get("expires"))):null,total_limit:Number(f.get("total")),active_limit:Number(f.get("simultaneous")),cutoff_hours:Number(f.get("cutoff")),slot_ids:all?null:ids});}catch{setError("Check the expiration date.");}}}><fieldset disabled={busy} className="calendar-form">
-    {!entries.some(e=>e.category==="availability"&&Date.parse(e.ends_at)>now)&&<p role="status" className="field-help">{locale==="fr"?"Aucune disponibilité future n’est encore créée. Ajoutez-en dans le calendrier pour que le destinataire puisse réserver.":"No future availability has been created yet. Add times to the calendar so the recipient can book."}</p>}
-    <label>{t("Recruiter / invitation name")}<input name="label" required maxLength={200} defaultValue={item?.label??""}/></label>
-    <label>{t("Company")}<input name="company" maxLength={200} defaultValue={item?.company??organizer.company}/></label>
-    <fieldset className="invitation-host-fields"><legend>{t("Your identity on the recruiter page")}</legend><p className="field-help">{t("Only the name and optional contact email entered here are shared with the invitation holder.")}</p><label>{t("Candidate name (visible to the recruiter)")}<input name="host_name" required maxLength={200} defaultValue={item?.host_name || ownerName}/></label><label>{t("Contact email (optional, visible to the recruiter)")}<input name="host_email" type="email" maxLength={320} defaultValue={item?.host_email ?? organizer.email}/></label></fieldset>
-    <label className="calendar-check"><input type="checkbox" name="active" defaultChecked={item?.active??true}/>{t("Invitation active")}</label>
-    <label>{t("Expires on (optional)")}<input type="datetime-local" name="expires" defaultValue={item?.expires_at?toLocalInput(item.expires_at):""}/></label>
-    <label>{t("Total interviews allowed")}<input type="number" name="total" required min={1} max={100} defaultValue={item?.total_limit??1}/></label>
-    <label>{t("Maximum simultaneous active reservations")}<input type="number" name="simultaneous" required min={1} max={100} defaultValue={item?.active_limit??1}/></label>
-    <label className="calendar-check"><input type="checkbox" name="approval" defaultChecked={item?.approval??false}/>{t("Require my approval before confirmation")}</label>
-    <label>{t("Notice for booking, moving or cancelling (hours)")}<input type="number" name="cutoff" required min={0} max={720} defaultValue={item?.cutoff_hours??4}/></label>
-    <label className="calendar-check"><input type="checkbox" checked={all} onChange={e=>setAll(e.target.checked)}/>{t("All interview availability, including future additions")}</label>
-    {!all&&<div className="calendar-slot-checks">{entries.filter(e=>e.category==="availability"&&(Date.parse(e.ends_at)>now||ids.includes(e.id))).map(e=><label className="calendar-check" key={e.id}><input type="checkbox" checked={ids.includes(e.id)} onChange={v=>setIds(v.target.checked?[...ids,e.id]:ids.filter(id=>id!==e.id))}/>{e.title} · {new Date(e.starts_at).toLocaleString()}</label>)}</div>}
-    <p className="field-help">{t("Cancelled or declined reservations release quota. Moving an appointment does not consume another interview. Changes keep the same link and do not cancel existing appointments.")}</p>
-    <p className="field-help">{t("Past unapproved requests do not consume invitation quotas.")}</p>
-    <p className="field-help">{t("Anyone with this link can see and manage its appointments. Email addresses are not verified. Share one invitation per recruiter.")}</p>
-    {error&&<p role="alert">{t(error)}</p>}<button className="button button-primary">{t(busy?"Saving…":"Save")}</button>
-  </fieldset></form>;
+export type InvitationDraft = {
+  label: string;
+  company: string;
+  host_name: string;
+  host_email: string;
+  active: boolean;
+  expires: string;
+  total: number;
+  simultaneous: number;
+  approval: boolean;
+  cutoff: number;
+  all: boolean;
+  ids: string[];
+};
+
+export function InvitationForm({
+  item,
+  draft,
+  ownerName,
+  entries,
+  busy,
+  save,
+  onAddAvailability,
+}: {
+  ownerName: string;
+  item?: CalendarInvitation;
+  draft?: InvitationDraft | null;
+  entries: CalendarEntry[];
+  busy: boolean;
+  save: (p: unknown) => void;
+  onAddAvailability?: (currentDraft: InvitationDraft) => void;
+}) {
+  const { t, organizer, locale } = usePreferences();
+  const fr = locale === "fr";
+  const tx = (a: string, b: string) => (fr ? a : b);
+  const now = useCalendarClock();
+
+  const [label, setLabel] = useState(draft?.label ?? item?.label ?? "");
+  const [company, setCompany] = useState(draft?.company ?? item?.company ?? organizer.company);
+  const [hostName, setHostName] = useState(draft?.host_name ?? (item?.host_name || ownerName));
+  const [hostEmail, setHostEmail] = useState(draft?.host_email ?? (item?.host_email ?? organizer.email));
+  const [active, setActive] = useState(draft?.active ?? (item?.active ?? true));
+  const [expires, setExpires] = useState(draft?.expires ?? (item?.expires_at ? toLocalInput(item.expires_at) : ""));
+  const [total, setTotal] = useState(draft?.total ?? (item?.total_limit ?? 1));
+  const [simultaneous, setSimultaneous] = useState(draft?.simultaneous ?? (item?.active_limit ?? 1));
+  const [approval, setApproval] = useState(draft?.approval ?? (item?.approval ?? false));
+  const [cutoff, setCutoff] = useState(draft?.cutoff ?? (item?.cutoff_hours ?? 4));
+  const [all, setAll] = useState(draft?.all ?? (item ? item.slot_ids == null : true));
+  const [ids, setIds] = useState<string[]>(draft?.ids ?? (item?.slot_ids ?? []));
+  const [error, setError] = useState("");
+
+  const futureSlots = entries.filter((e) => e.category === "availability" && Date.parse(e.ends_at) > now);
+  const selectableSlots = entries.filter((e) => e.category === "availability" && (Date.parse(e.ends_at) > now || ids.includes(e.id)));
+  const hasFutureAvailability = futureSlots.length > 0;
+
+  function buildDraftSnapshot(): InvitationDraft {
+    return {
+      label,
+      company,
+      host_name: hostName,
+      host_email: hostEmail,
+      active,
+      expires,
+      total,
+      simultaneous,
+      approval,
+      cutoff,
+      all,
+      ids,
+    };
+  }
+
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        setError("");
+        try {
+          if (!all && !ids.length) {
+            setError(
+              tx(
+                "Sélectionnez au moins une disponibilité, ou autorisez toutes les disponibilités.",
+                "Select at least one availability, or allow all availability.",
+              ),
+            );
+            return;
+          }
+          save({
+            ...(item ? { id: item.id, revision: item.revision } : {}),
+            label: label.trim(),
+            company: company.trim(),
+            host_name: hostName.trim(),
+            host_email: hostEmail.trim(),
+            active,
+            approval,
+            expires_at: expires ? fromLocalInput(expires) : null,
+            total_limit: Number(total),
+            active_limit: Number(simultaneous),
+            cutoff_hours: Number(cutoff),
+            slot_ids: all ? null : ids,
+          });
+        } catch {
+          setError("Check the expiration date.");
+        }
+      }}
+    >
+      <fieldset disabled={busy} className="calendar-form">
+        {/* 1. Recipient & visible candidate identity */}
+        <label>
+          {t("Recruiter / invitation name")}
+          <input name="label" required maxLength={200} value={label} onChange={(e) => setLabel(e.target.value)} />
+        </label>
+        <label>
+          {t("Company")}
+          <input name="company" maxLength={200} value={company} onChange={(e) => setCompany(e.target.value)} />
+        </label>
+        <fieldset className="invitation-host-fields">
+          <legend>{t("Your identity on the recruiter page")}</legend>
+          <p className="field-help">{t("Only the name and optional contact email entered here are shared with the invitation holder.")}</p>
+          <label>
+            {t("Candidate name (visible to the recruiter)")}
+            <input name="host_name" required maxLength={200} value={hostName} onChange={(e) => setHostName(e.target.value)} />
+          </label>
+          <label>
+            {t("Contact email (optional, visible to the recruiter)")}
+            <input name="host_email" type="email" maxLength={320} value={hostEmail} onChange={(e) => setHostEmail(e.target.value)} />
+          </label>
+        </fieldset>
+
+        {/* 2. Availability slots */}
+        {!hasFutureAvailability && (
+          <div className="invitation-no-slots-box" role="status">
+            <strong>{tx("Vous n’avez pas encore défini de disponibilités.", "You have not set any availability yet.")}</strong>
+            <p className="field-help" style={{ margin: 0 }}>
+              {tx(
+                "Ajoutez un créneau maintenant (vos champs ci-dessus seront conservés), ou créez le lien à l’avance : il permettra de réserver dès qu’un créneau sera ajouté.",
+                "Add a time slot now (your fields above will be preserved), or create the link in advance: recipients will be able to book as soon as you add slots.",
+              )}
+            </p>
+            {onAddAvailability && (
+              <button
+                type="button"
+                className="button button-outline small-button"
+                onClick={() => onAddAvailability(buildDraftSnapshot())}
+              >
+                {tx("Ajouter un créneau", "Add a time slot")}
+              </button>
+            )}
+          </div>
+        )}
+
+        <label className="calendar-check">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
+          {t("All interview availability, including future additions")}
+        </label>
+        {!all && (
+          <div className="calendar-slot-checks">
+            {selectableSlots.length === 0 ? (
+              <p className="field-help">
+                {tx("Aucun créneau disponible à sélectionner.", "No available slots to select.")}
+              </p>
+            ) : (
+              selectableSlots.map((e) => (
+                <label className="calendar-check" key={e.id}>
+                  <input
+                    type="checkbox"
+                    checked={ids.includes(e.id)}
+                    onChange={(v) => setIds(v.target.checked ? [...ids, e.id] : ids.filter((id) => id !== e.id))}
+                  />
+                  {e.title} · {new Date(e.starts_at).toLocaleString()}
+                </label>
+              ))
+            )}
+          </div>
+        )}
+
+        {/* 3. Advanced options collapsed by default (values preserved in state) */}
+        <details className="interview-optional-contact">
+          <summary>{tx("Options avancées (quotas, préavis, validation, expiration)", "Advanced options (quotas, notice, approval, expiry)")}</summary>
+          <div style={{ display: "grid", gap: 10, marginTop: 10 }}>
+            <label className="calendar-check">
+              <input type="checkbox" name="active" checked={active} onChange={(e) => setActive(e.target.checked)} />
+              {t("Invitation active")}
+            </label>
+            <label className="calendar-check">
+              <input type="checkbox" name="approval" checked={approval} onChange={(e) => setApproval(e.target.checked)} />
+              {t("Require my approval before confirmation")}
+            </label>
+            <label>
+              {t("Expires on (optional)")}
+              <input type="datetime-local" name="expires" value={expires} onChange={(e) => setExpires(e.target.value)} />
+            </label>
+            <label>
+              {t("Total interviews allowed")}
+              <input type="number" name="total" required min={1} max={100} value={total} onChange={(e) => setTotal(Number(e.target.value))} />
+            </label>
+            <label>
+              {t("Maximum simultaneous active reservations")}
+              <input
+                type="number"
+                name="simultaneous"
+                required
+                min={1}
+                max={100}
+                value={simultaneous}
+                onChange={(e) => setSimultaneous(Number(e.target.value))}
+              />
+            </label>
+            <label>
+              {t("Notice for booking, moving or cancelling (hours)")}
+              <input type="number" name="cutoff" required min={0} max={720} value={cutoff} onChange={(e) => setCutoff(Number(e.target.value))} />
+            </label>
+            <p className="field-help">{t("Cancelled or declined reservations release quota. Moving an appointment does not consume another interview. Changes keep the same link and do not cancel existing appointments.")}</p>
+            <p className="field-help">{t("Past unapproved requests do not consume invitation quotas.")}</p>
+          </div>
+        </details>
+
+        {/* Pre-submit review summary (always visible even when advanced options are collapsed) */}
+        <div className="invitation-review-summary">
+          <strong>{tx("Résumé avant création", "Summary before saving")}</strong>
+          <ul>
+            <li>
+              {tx("Identité affichée :", "Displayed identity:")}{" "}
+              <strong>{hostName.trim() || ownerName || tx("Non renseignée", "Not set")}</strong>
+              {hostEmail.trim() ? ` (${hostEmail.trim()})` : ""}
+            </li>
+            <li>
+              {tx("Créneaux inclus :", "Included slots:")}{" "}
+              {all
+                ? hasFutureAvailability
+                  ? tx(
+                      `Tous vos créneaux actuels (${futureSlots.length}) et futurs ajouts`,
+                      `All current slots (${futureSlots.length}) and future additions`,
+                    )
+                  : tx(
+                      "Aucun créneau futur pour l’instant (le lien fonctionnera dès qu’un créneau sera ajouté)",
+                      "No future slots yet (the link will work once a slot is added)",
+                    )
+                : tx(`${ids.length} créneau(x) sélectionné(s)`, `${ids.length} selected slot(s)`)}
+            </li>
+            <li>
+              {tx("Confirmation :", "Confirmation:")}{" "}
+              {approval
+                ? tx("Validation manuelle requise", "Manual approval required")
+                : tx("Confirmation automatique", "Automatic confirmation")}
+              {" · "}
+              {tx(`préavis ${cutoff} h · max ${total} entretien(s)`, `${cutoff}h notice · max ${total} interview(s)`)}
+            </li>
+          </ul>
+          <p className="field-help" style={{ margin: 0 }}>
+            {tx(
+              "Aucun e-mail n’est envoyé automatiquement : créez le lien puis transmettez-le vous-même à votre contact.",
+              "No email is sent automatically: create the link, then share it yourself with your contact.",
+            )}
+          </p>
+        </div>
+
+        {error && <p role="alert" className="inline-error">{t(error)}</p>}
+        <button className="button button-primary">
+          {busy
+            ? tx(item ? "Enregistrement…" : "Création…", item ? "Saving…" : "Creating…")
+            : item
+              ? tx("Enregistrer les modifications", "Save changes")
+              : tx("Créer le lien", "Create link")}
+        </button>
+      </fieldset>
+    </form>
+  );
 }
 
 export function ManualBookingForm({ booking, slot, invitations, busy, save }: { booking?:CalendarBooking; slot?:CalendarEntry; invitations:CalendarInvitation[]; busy:boolean; save:(p:unknown)=>void }) {

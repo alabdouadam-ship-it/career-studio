@@ -1,18 +1,195 @@
 "use client";
-import { useState } from "react";
-import { LayoutGrid, List, Pencil, Trash2 } from "lucide-react";
+import { memo, useMemo, useState } from "react";
+import {
+  FileDown,
+  FileText,
+  Filter,
+  LayoutGrid,
+  List,
+  Mail,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Printer,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { usePreferences } from "@/components/preferences";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ContextualHelp } from "@/components/ui/contextual-help";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { hasJobTarget, type ApplicationSummary } from "@/lib/career/applications";
+import { DEFAULT_APPLICATIONS_PAGE_SIZE, paginateApplications } from "@/lib/career/applications-board";
 import type { HistorySummary } from "@/lib/career/history";
 import { documentLabel, documentMatches, evaluatedOffers } from "@/lib/career/library";
 
 export type LibraryQuery = { search: string; filter: string; sort: string };
+
+const DocumentCompactCard = memo(function DocumentCompactCard({
+  doc,
+  title,
+  locale,
+  busy,
+  isEditing,
+  editName,
+  saving,
+  renameError,
+  t,
+  onOpen,
+  onQuickExport,
+  onTrack,
+  onStartRename,
+  onEditNameChange,
+  onSaveRename,
+  onCancelRename,
+  onDelete,
+}: {
+  doc: ApplicationSummary;
+  title: string;
+  locale: "fr" | "en";
+  busy: boolean;
+  isEditing: boolean;
+  editName: string;
+  saving: boolean;
+  renameError: string;
+  t: (key: string) => string;
+  onOpen: (id: string, document?: "cv" | "letter") => void;
+  onQuickExport?: (id: string, format: "pdf" | "word", document: "cv" | "letter") => void;
+  onTrack: (id: string) => void;
+  onStartRename: (id: string, currentName: string) => void;
+  onEditNameChange: (name: string) => void;
+  onSaveRename: () => void;
+  onCancelRename: () => void;
+  onDelete: (id: string) => void;
+}) {
+  const fr = locale === "fr";
+  const tx = (a: string, b: string) => (fr ? a : b);
+  const primaryDoc: "cv" | "letter" = doc.hasCv ? "cv" : "letter";
+
+  return (
+    <li className="doc-compact-card">
+      {isEditing ? (
+        <form
+          className="library-rename"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSaveRename();
+          }}
+        >
+          <input
+            disabled={saving}
+            aria-label={t("Document name")}
+            value={editName}
+            maxLength={120}
+            onChange={(e) => onEditNameChange(e.target.value)}
+            autoFocus
+          />
+          <button className="button button-primary small-button" disabled={saving || busy || !editName.trim()}>
+            {t("Save")}
+          </button>
+          <button type="button" className="button button-quiet small-button" disabled={saving} onClick={onCancelRename}>
+            {t("Cancel")}
+          </button>
+          {renameError && (
+            <p role="alert" className="inline-error">
+              {renameError}
+            </p>
+          )}
+        </form>
+      ) : (
+        <>
+          <div className="doc-compact-top">
+            <span className="doc-compact-title" dir="auto">
+              {title}
+            </span>
+            <span className="document-types">
+              {doc.hasCv && <span className="doc-badge">CV</span>}
+              {doc.hasLetter && <span className="doc-badge">{t("Letter")}</span>}
+              {!doc.hasDocuments && <span className="doc-badge is-draft">{t("Draft")}</span>}
+            </span>
+          </div>
+
+          <div className="doc-compact-bottom">
+            <span className="doc-compact-meta">
+              {t(hasJobTarget(doc) ? "Documents for an offer" : "Without an offer")}
+              {doc.updatedAt && ` · ${new Date(doc.updatedAt).toLocaleDateString(fr ? "fr-FR" : "en-GB", { day: "numeric", month: "short" })}`}
+            </span>
+
+            <div className="cand-row-actions">
+              <button
+                type="button"
+                className="button button-primary small-button"
+                disabled={busy}
+                onClick={() => onOpen(doc.id, doc.hasDocuments ? primaryDoc : undefined)}
+              >
+                {doc.hasDocuments ? tx("Ouvrir", "Open") : tx("Continuer", "Continue")}
+              </button>
+
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    className="button button-outline small-button history-more-btn"
+                    aria-label={tx("Plus d’actions", "More actions")}
+                    disabled={busy}
+                  >
+                    <MoreHorizontal size={16} aria-hidden="true" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {doc.hasCv && (
+                    <DropdownMenuItem onSelect={() => onOpen(doc.id, "cv")}>
+                      <FileText size={14} aria-hidden="true" /> {t("Open CV")}
+                    </DropdownMenuItem>
+                  )}
+                  {doc.hasLetter && (
+                    <DropdownMenuItem onSelect={() => onOpen(doc.id, "letter")}>
+                      <Mail size={14} aria-hidden="true" /> {t("Open cover letter")}
+                    </DropdownMenuItem>
+                  )}
+                  {onQuickExport && doc.hasDocuments && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "pdf", primaryDoc)}>
+                        <Printer size={14} aria-hidden="true" /> {tx("Télécharger PDF", "Download PDF")}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onQuickExport(doc.id, "word", primaryDoc)}>
+                        <FileDown size={14} aria-hidden="true" /> {tx("Télécharger Word (.docx)", "Download Word (.docx)")}
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                  <DropdownMenuSeparator />
+                  {hasJobTarget(doc) && (
+                    <DropdownMenuItem onSelect={() => onTrack(doc.id)}>
+                      {t("Application tracker")}
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem disabled={saving} onSelect={() => onStartRename(doc.id, doc.name || title)}>
+                    <Pencil size={14} aria-hidden="true" /> {t("Rename")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    className="menu-item-danger"
+                    disabled={saving}
+                    onSelect={() => onDelete(doc.id)}
+                  >
+                    <Trash2 size={14} aria-hidden="true" /> {t(hasJobTarget(doc) ? "Delete this application" : "Delete document")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+          </div>
+        </>
+      )}
+    </li>
+  );
+});
 
 export function DocumentLibrary({
   query,
   onQueryChange,
   applications,
   onOpen,
+  onQuickExport,
   onTrack,
   onCreate,
   onRename,
@@ -24,6 +201,7 @@ export function DocumentLibrary({
   applications: ApplicationSummary[];
   onDelete: (id: string) => Promise<void>;
   onOpen: (id: string, document?: "cv" | "letter") => void;
+  onQuickExport?: (id: string, format: "pdf" | "word", document: "cv" | "letter") => void;
   onTrack: (id: string) => void;
   onCreate: () => void;
   onRename: (id: string, name: string) => Promise<{ ok: boolean; error?: string }>;
@@ -31,11 +209,21 @@ export function DocumentLibrary({
 }) {
   const { t, locale } = usePreferences();
   const fr = locale === "fr";
+  const tx = (a: string, b: string) => (fr ? a : b);
   const { search, filter, sort } = query;
-  const setSearch = (search: string) => onQueryChange({ ...query, search });
-  const setFilter = (filter: string) => onQueryChange({ ...query, filter });
-  const setSort = (sort: string) => onQueryChange({ ...query, sort });
-  const [layout, setLayout] = useState<"grid" | "list">("grid");
+  const setSearch = (next: string) => {
+    onQueryChange({ ...query, search: next });
+    setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+  };
+  const setFilter = (next: string) => {
+    onQueryChange({ ...query, filter: next });
+    setVisibleLimit(DEFAULT_APPLICATIONS_PAGE_SIZE);
+  };
+  const setSort = (next: string) => onQueryChange({ ...query, sort: next });
+
+  const [layout, setLayout] = useState<"grid" | "list">("list");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [visibleLimit, setVisibleLimit] = useState(DEFAULT_APPLICATIONS_PAGE_SIZE);
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
   const [saving, setSaving] = useState(false);
   const [renameError, setRenameError] = useState("");
@@ -51,52 +239,89 @@ export function DocumentLibrary({
     return t("Documents without an offer");
   }
 
-  const library = applications.filter((a) => !hasJobTarget(a) || a.hasDocuments);
-  const docs = library
-    .filter(
-      (a) =>
-        documentMatches(a, search, docTitle(a)) &&
-        (filter === "all" ||
-          (filter === "cv" && a.hasCv) ||
-          (filter === "letter" && a.hasLetter) ||
-          (filter === "draft" && !a.hasDocuments)),
-    )
-    .sort((a, b) =>
-      sort === "name"
-        ? docTitle(a).localeCompare(docTitle(b), locale)
-        : (b.updatedAt || "").localeCompare(a.updatedAt || ""),
-    );
+  const library = useMemo(() => applications.filter((a) => !hasJobTarget(a) || a.hasDocuments), [applications]);
+  const docs = useMemo(() => {
+    return library
+      .filter(
+        (a) =>
+          documentMatches(a, search, docTitle(a)) &&
+          (filter === "all" ||
+            (filter === "cv" && a.hasCv) ||
+            (filter === "letter" && a.hasLetter) ||
+            (filter === "draft" && !a.hasDocuments)),
+      )
+      .sort((a, b) =>
+        sort === "name"
+          ? docTitle(a).localeCompare(docTitle(b), locale)
+          : (b.updatedAt || "").localeCompare(a.updatedAt || ""),
+      );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [library, search, filter, sort, locale]);
 
-  const countText = fr
-    ? docs.length <= 1
-      ? `${docs.length} dossier trouvé`
-      : `${docs.length} dossiers trouvés`
-    : docs.length === 1
-      ? "1 dossier found"
-      : `${docs.length} dossiers found`;
+  const paginated = useMemo(() => paginateApplications(docs, visibleLimit), [docs, visibleLimit]);
+  const activeFilters = (filter !== "all" ? 1 : 0) + (sort !== "recent" ? 1 : 0);
+
+  async function saveRename() {
+    if (!editing || saving || busy) return;
+    setSaving(true);
+    setRenameError("");
+    try {
+      const result = await onRename(editing.id, editing.name);
+      if (result.ok) setEditing(null);
+      else setRenameError(result.error ?? tx("Enregistrement impossible. Réessayez.", "Could not save. Please retry."));
+    } catch {
+      setRenameError(tx("Enregistrement impossible. Votre saisie est conservée.", "Could not save. Your input is kept."));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
-    <section className="panel document-library">
-      <div className="calendar-heading">
-        <h1>{t("My documents")}</h1>
-        <button className="button button-primary" disabled={busy} onClick={onCreate}>
+    <section className="panel cand-board-panel document-library">
+      {/* Compact Header with unified (?) contextual help button (DOC-01 + SYS-04) */}
+      <div className="doc-lib-header">
+        <div className="doc-lib-title-row">
+          <h1>{t("My documents")}</h1>
+          <ContextualHelp
+            title={tx("Mes documents", "My documents")}
+            body={t("Documents grouped by application. Open a dossier to find its CV and cover letter.")}
+            align="start"
+          />
+        </div>
+        <button type="button" className="button button-primary small-button" disabled={busy} onClick={onCreate}>
+          <Plus size={15} aria-hidden="true" />
           {t("Create documents")}
         </button>
       </div>
-      <p>{t("Documents grouped by application. Open a dossier to find its CV and cover letter.")}</p>
-      <label className="form-field">
-        <span>{t("Search")}</span>
-        <input dir="auto" type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
-      </label>
-      <details className="filters-collapsible">
-        <summary>
-          <span>{fr ? "Filtres et tri" : "Filters & sort"}</span>
-          {(filter !== "all" || sort !== "recent") && (
-            <small className="filters-active-pill">{fr ? "Actifs" : "Active"}</small>
-          )}
-        </summary>
-        <div className="library-filters">
-          <label className="form-field">
+
+      {/* Single-Row Compact Toolbar */}
+      <div className="doc-lib-toolbar">
+        <label className="cand-search-wrap">
+          <span className="visually-hidden">{t("Search")}</span>
+          <Search size={15} className="cand-search-icon" aria-hidden="true" />
+          <input
+            dir="auto"
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={tx("Rechercher un document…", "Search documents…")}
+          />
+        </label>
+        <button
+          type="button"
+          className={"button small-button " + (activeFilters > 0 ? "button-primary" : "button-outline")}
+          aria-expanded={filtersOpen}
+          onClick={() => setFiltersOpen((v) => !v)}
+        >
+          <Filter size={14} aria-hidden="true" />
+          {tx("Filtres", "Filters")}
+          {activeFilters > 0 && ` (${activeFilters})`}
+        </button>
+      </div>
+
+      {filtersOpen && (
+        <div className="cand-filters-panel filters-collapsible">
+          <label className="cand-filter-field">
             <span>{t("Document type")}</span>
             <select value={filter} onChange={(e) => setFilter(e.target.value)}>
               <option value="all">{t("All documents")}</option>
@@ -105,217 +330,97 @@ export function DocumentLibrary({
               <option value="draft">{t("Drafts")}</option>
             </select>
           </label>
-          <label className="form-field">
+          <label className="cand-filter-field">
             <span>{t("Sort by")}</span>
             <select value={sort} onChange={(e) => setSort(e.target.value)}>
               <option value="recent">{t("Recently updated")}</option>
               <option value="name">{t("Alphabetical order")}</option>
             </select>
           </label>
-          <div className="library-layout-toggle" role="group" aria-label={fr ? "Affichage" : "View"}>
+          <div className="cand-view-switch" role="group" aria-label={tx("Affichage", "View")}>
             <button
               type="button"
-              className={"button button-outline small-button" + (layout === "grid" ? " is-active" : "")}
-              aria-pressed={layout === "grid"}
-              onClick={() => setLayout("grid")}
-            >
-              <LayoutGrid size={14} aria-hidden="true" />
-              <span>{fr ? "Grille" : "Grid"}</span>
-            </button>
-            <button
-              type="button"
-              className={"button button-outline small-button" + (layout === "list" ? " is-active" : "")}
+              className={"button small-button " + (layout === "list" ? "button-primary" : "button-outline")}
               aria-pressed={layout === "list"}
               onClick={() => setLayout("list")}
             >
               <List size={14} aria-hidden="true" />
-              <span>{fr ? "Liste" : "List"}</span>
+              <span>{tx("Liste", "List")}</span>
+            </button>
+            <button
+              type="button"
+              className={"button small-button " + (layout === "grid" ? "button-primary" : "button-outline")}
+              aria-pressed={layout === "grid"}
+              onClick={() => setLayout("grid")}
+            >
+              <LayoutGrid size={14} aria-hidden="true" />
+              <span>{tx("Grille", "Grid")}</span>
             </button>
           </div>
         </div>
-      </details>
-      <p role="status" className="library-count">
-        {countText}
-      </p>
-      <ul className={"document-library-list" + (layout === "list" ? " is-list" : "")}>
-        {docs.map((a) => {
-          const title = docTitle(a);
-          return (
-            <li className="doc-card" key={a.id}>
+      )}
+
+      {paginated.items.length > 0 ? (
+        <>
+          <ul className={"doc-lib-compact-list" + (layout === "list" ? " is-list" : "")}>
+            {paginated.items.map((doc) => (
+              <DocumentCompactCard
+                key={doc.id}
+                doc={doc}
+                title={docTitle(doc)}
+                locale={locale}
+                busy={busy}
+                isEditing={editing?.id === doc.id}
+                editName={editing?.id === doc.id ? editing.name : ""}
+                saving={saving}
+                renameError={editing?.id === doc.id ? renameError : ""}
+                t={t}
+                onOpen={onOpen}
+                onQuickExport={onQuickExport}
+                onTrack={onTrack}
+                onStartRename={(id, currentName) => {
+                  setRenameError("");
+                  setEditing({ id, name: currentName });
+                }}
+                onEditNameChange={(name) => setEditing((cur) => (cur ? { ...cur, name } : cur))}
+                onSaveRename={() => void saveRename()}
+                onCancelRename={() => setEditing(null)}
+                onDelete={(id) => void onDelete(id)}
+              />
+            ))}
+          </ul>
+
+          <div className="cand-pagination">
+            <span className="cand-pagination-meta" role="status">
+              {tx(
+                `${paginated.items.length} sur ${docs.length} dossier${docs.length > 1 ? "s" : ""}`,
+                `${paginated.items.length} of ${docs.length} dossier${docs.length === 1 ? "" : "s"}`,
+              )}
+            </span>
+            {paginated.hasMore && (
               <button
                 type="button"
-                className="doc-card-open"
-                disabled={busy}
-                onClick={() => onOpen(a.id)}
+                className="button button-outline small-button"
+                onClick={() => setVisibleLimit((v) => v + DEFAULT_APPLICATIONS_PAGE_SIZE)}
               >
-                <div className="doc-card-top">
-                  <strong>{title}</strong>
-                  <span className="document-types">
-                    {a.hasCv && <span className="doc-badge">CV</span>}
-                    {a.hasLetter && <span className="doc-badge">{t("Letter")}</span>}
-                    {!a.hasDocuments && <span className="doc-badge is-draft">{t("Draft")}</span>}
-                  </span>
-                </div>
-                <div className="doc-card-meta">
-                  <span>{t(hasJobTarget(a) ? "Documents for an offer" : "Without an offer")}</span>
-                  {a.updatedAt && (
-                    <small>
-                      {t("Updated: ")}
-                      {new Date(a.updatedAt).toLocaleDateString(locale)}
-                    </small>
-                  )}
-                </div>
+                {tx(`Charger plus (${paginated.remaining} restants)`, `Load more (${paginated.remaining} left)`)}
               </button>
-
-              {editing?.id === a.id ? (
-                <form
-                  className="library-rename"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    if (saving || busy) return;
-                    setSaving(true);
-                    setRenameError("");
-                    try {
-                      const result = await onRename(a.id, editing.name);
-                      if (result.ok) setEditing(null);
-                      else
-                        setRenameError(
-                          result.error ??
-                            (fr ? "Enregistrement impossible. Réessayez." : "Could not save. Please retry."),
-                        );
-                    } catch {
-                      setRenameError(
-                        fr
-                          ? "Enregistrement impossible. Votre saisie est conservée."
-                          : "Could not save. Your input is kept.",
-                      );
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
-                >
-                  <input
-                    disabled={saving}
-                    aria-label={t("Document name")}
-                    value={editing.name}
-                    maxLength={120}
-                    onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                    autoFocus
-                  />
-                  <button
-                    className="button button-primary small-button"
-                    disabled={saving || busy || !editing.name.trim()}
-                  >
-                    {t("Save")}
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-quiet small-button"
-                    disabled={saving}
-                    onClick={() => setEditing(null)}
-                  >
-                    {t("Cancel")}
-                  </button>
-                  {renameError && (
-                    <p role="alert" className="inline-error">
-                      {renameError}
-                    </p>
-                  )}
-                </form>
-              ) : (
-                <div className="doc-card-footer">
-                  <div className="library-document-actions" aria-label={title}>
-                    {a.hasCv && (
-                      <button
-                        type="button"
-                        className="button button-outline small-button"
-                        disabled={busy}
-                        onClick={() => onOpen(a.id, "cv")}
-                      >
-                        {t("Open CV")}
-                      </button>
-                    )}
-                    {a.hasLetter && (
-                      <button
-                        type="button"
-                        className="button button-outline small-button"
-                        disabled={busy}
-                        onClick={() => onOpen(a.id, "letter")}
-                      >
-                        {t("Open cover letter")}
-                      </button>
-                    )}
-                    {!a.hasDocuments && (
-                      <button
-                        type="button"
-                        className="button button-outline small-button"
-                        disabled={busy}
-                        onClick={() => onOpen(a.id)}
-                      >
-                        {t("Continue draft")}
-                      </button>
-                    )}
-                    {hasJobTarget(a) && (
-                      <button
-                        type="button"
-                        className="button button-quiet small-button"
-                        disabled={busy}
-                        onClick={() => onTrack(a.id)}
-                      >
-                        {t("Application tracker")}
-                      </button>
-                    )}
-                  </div>
-                  <div className="doc-card-secondary">
-                    <button
-                      type="button"
-                      className="button button-quiet small-button"
-                      disabled={busy || saving}
-                      aria-label={t("Rename")}
-                      title={t("Rename")}
-                      onClick={() => {
-                        setRenameError("");
-                        setEditing({ id: a.id, name: a.name || title });
-                      }}
-                    >
-                      <Pencil size={13} aria-hidden="true" />
-                      <span>{t("Rename")}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="button button-danger-outline small-button"
-                      disabled={busy || saving}
-                      aria-label={t(hasJobTarget(a) ? "Delete this application" : "Delete document")}
-                      title={t(hasJobTarget(a) ? "Delete this application" : "Delete document")}
-                      onClick={() => void onDelete(a.id)}
-                    >
-                      <Trash2 size={13} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-              )}
-            </li>
-          );
-        })}
-      </ul>
-      {!docs.length && (
-        <p role="status">
-          {t(
+            )}
+          </div>
+        </>
+      ) : (
+        <EmptyState
+          icon={<FileText size={21} />}
+          title={library.length ? tx("Aucun document trouvé", "No matching documents") : tx("Aucun document pour l’instant", "No documents yet")}
+          detail={
             library.length
-              ? "No documents match your search."
-              : "No documents yet. Create a CV or cover letter from your profile, without a job offer.",
-          )}
-          {library.length > 0 && (
-            <button
-              className="text-button"
-              onClick={() => {
-                onQueryChange({ ...query, search: "", filter: "all" });
-              }}
-            >
-              {t("Clear search")}
-            </button>
-          )}
-        </p>
+              ? tx("Essayez un autre mot-clé ou réinitialisez vos filtres.", "Try another keyword or clear your filters.")
+              : tx("Créez votre premier CV général ou adapté à une offre.", "Create your first general or tailored CV.")
+          }
+          action={library.length ? t("Clear search") : t("Create documents")}
+          primary={!library.length}
+          onAction={library.length ? () => onQueryChange({ ...query, search: "", filter: "all" }) : onCreate}
+        />
       )}
     </section>
   );

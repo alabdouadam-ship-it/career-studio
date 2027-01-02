@@ -487,11 +487,12 @@ export function PointsWallet({workspaceHref:_workspaceHref="/"}:{workspaceHref?:
             <h2>{data.balance} points</h2>
             <button
               type="button"
-              className="button button-outline small-button points-expiry-button"
+              className="points-icon-button"
+              aria-label={fr ? "Validité de mes points" : "Points validity"}
+              title={fr ? "Validité de mes points" : "Points validity"}
               onClick={() => setExpiryOpen(true)}
             >
-              <CalendarClock size={15} aria-hidden="true" />
-              {fr ? "Validité" : "Expiry"}
+              <CalendarClock size={17} aria-hidden="true" />
             </button>
           </div>
           <p>{fr ? "Disponibles" : "Available"}{data.reserved>0 && ` · ${data.reserved} ${fr ? "réservés pour des opérations en cours" : "reserved for ongoing operations"}`}</p>

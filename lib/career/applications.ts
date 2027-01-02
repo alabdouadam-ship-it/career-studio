@@ -46,15 +46,62 @@ export type Application = {
   matchKey: string;
 };
 
-export type ApplicationSummary = { id: string; name: string; jobTitle: string; company: string; updatedAt: string; hasTarget?: boolean; hasDocuments?: boolean; hasCv?: boolean; hasLetter?: boolean };
+export type ApplicationSummary = {
+  id: string;
+  name: string;
+  jobTitle: string;
+  company: string;
+  city?: string;
+  archived?: boolean;
+  updatedAt: string;
+  hasTarget?: boolean;
+  hasDocuments?: boolean;
+  hasCv?: boolean;
+  hasLetter?: boolean;
+};
+
+/**
+ * Conservatively extracts a city/location label from an offer excerpt or company line
+ * (e.g. "Lieu : Lyon", "Location: Paris", "in Paris", "à Tours", "Télétravail").
+ */
+export function extractOfferCity(jobOffer: string, company = ""): string {
+  const head = (jobOffer || "").slice(0, 600);
+  const explicit = head.match(
+    /(?:^|[\n\r|•·])\s*(?:lieu|localisation|ville|location|based in|basé(?:e)?\s+à)\s*[:\-–]\s*([^\n\r|,;()]{2,36})/i,
+  );
+  if (explicit?.[1]) {
+    const cleaned = explicit[1].trim().replace(/[.]+$/, "");
+    if (cleaned.length >= 2 && cleaned.length <= 36) return cleaned;
+  }
+  const inline = head.match(
+    /\b(?:in|à)\s+(Paris|Lyon|Marseille|Toulouse|Nice|Nantes|Strasbourg|Montpellier|Bordeaux|Lille|Rennes|Tours|Grenoble|London|Brussels|Bruxelles|Geneva|Genève|Zurich|Berlin|Madrid|Amsterdam|Montreal|Montréal)\b/i,
+  );
+  if (inline?.[1]) return inline[1];
+  if (/\b(?:full\s*remote|100\s*%\s*télétravail|télétravail\s+complet)\b/i.test(head)) return "Télétravail";
+  const fromCompany = company.match(/[·\-–(]\s*([A-ZÀ-Ý][a-zà-ÿ'-]{2,24})\s*\)?$/);
+  if (fromCompany?.[1]) return fromCompany[1];
+  return "";
+}
 
 export function hasJobTarget(app: { jobTitle: string; company: string; jobOffer?: string; hasTarget?: boolean }) {
   return app.hasTarget ?? Boolean(app.jobTitle.trim() || app.company.trim() || app.jobOffer?.trim());
 }
 
-export function summaryOf(app: Application, updatedAt = ""): ApplicationSummary {
-  return { id: app.id, name: app.name, jobTitle: app.jobTitle, company: app.company, updatedAt,
-    hasTarget: hasJobTarget(app), hasCv: Boolean(app.tailoredCv), hasLetter: app.letterGenerated, hasDocuments: Boolean(app.tailoredCv || app.letterGenerated) };
+export function summaryOf(app: Application, updatedAt = "", archived?: boolean): ApplicationSummary {
+  const city = extractOfferCity(app.jobOffer, app.company);
+  return {
+    id: app.id,
+    name: app.name,
+    jobTitle: app.jobTitle,
+    company: app.company,
+    ...(city ? { city } : {}),
+    ...(archived !== undefined ? { archived } : {}),
+    updatedAt,
+    hasTarget: hasJobTarget(app),
+    hasCv: Boolean(app.tailoredCv),
+    hasLetter: app.letterGenerated,
+    hasDocuments: Boolean(app.tailoredCv || app.letterGenerated),
+  };
 }
 
 /** Create an independent draft: only the offer and its assessment come from the target. */
@@ -149,7 +196,7 @@ export const APPLICATION_COLUMNS =
  * removed, so the workspace still loads when those migrations are not applied yet.
  */
 export function legacyApplicationColumns(columns: string) {
-  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "").replace(/, document_language\b/, "").replace(/, cv_layout\b/, "").replace(/, letter_confirmations\b/, "");
+  return columns.replace(/\bname, /, "").replace(/, show_linkedin_qr\b/, "").replace(/, document_language\b/, "").replace(/, cv_layout\b/, "").replace(/, letter_confirmations\b/, "").replace(/, archived\b/, "");
 }
 
 /** Removes one column from a select list, for a migration that is not applied yet. */
@@ -196,13 +243,27 @@ export function canonicalApplicationJson(app: Application): string {
 }
 
 export function summaryFromRow(row: unknown): ApplicationSummary | null {
-  const parsed = z.object({ id: z.string(), name: str, job_title: str, company: str, job_offer: str, tailored_cv_key: str, cv_title: z.unknown().optional(), letter_generated: z.unknown(), updated_at: str }).safeParse(row);
-  return parsed.success
-    ? { id: parsed.data.id, name: parsed.data.name, jobTitle: parsed.data.job_title, company: parsed.data.company, updatedAt: parsed.data.updated_at, hasTarget: Boolean(parsed.data.job_title.trim() || parsed.data.company.trim() || parsed.data.job_offer.trim()), hasCv: (parsed.data.cv_title === undefined ? Boolean(parsed.data.tailored_cv_key) : typeof parsed.data.cv_title === "string"), hasLetter: parsed.data.letter_generated === true, hasDocuments: Boolean((parsed.data.cv_title === undefined ? parsed.data.tailored_cv_key : typeof parsed.data.cv_title === "string") || parsed.data.letter_generated === true) }
-    : null;
+  const parsed = z.object({ id: z.string(), name: str, job_title: str, company: str, job_offer: str, tailored_cv_key: str, cv_title: z.unknown().optional(), letter_generated: z.unknown(), updated_at: str, archived: z.unknown().optional() }).safeParse(row);
+  if (!parsed.success) return null;
+  const city = extractOfferCity(parsed.data.job_offer, parsed.data.company);
+  const hasCv = parsed.data.cv_title === undefined ? Boolean(parsed.data.tailored_cv_key) : typeof parsed.data.cv_title === "string";
+  const hasLetter = parsed.data.letter_generated === true;
+  return {
+    id: parsed.data.id,
+    name: parsed.data.name,
+    jobTitle: parsed.data.job_title,
+    company: parsed.data.company,
+    ...(city ? { city } : {}),
+    ...(typeof parsed.data.archived === "boolean" ? { archived: parsed.data.archived } : {}),
+    updatedAt: parsed.data.updated_at,
+    hasTarget: Boolean(parsed.data.job_title.trim() || parsed.data.company.trim() || parsed.data.job_offer.trim()),
+    hasCv,
+    hasLetter,
+    hasDocuments: Boolean(hasCv || hasLetter),
+  };
 }
 
-export const APPLICATION_SUMMARY_COLUMNS = "id, name, job_title, company, job_offer, tailored_cv_key, cv_title:tailored_cv->>title, letter_generated, updated_at";
+export const APPLICATION_SUMMARY_COLUMNS = "id, name, job_title, company, job_offer, tailored_cv_key, cv_title:tailored_cv->>title, letter_generated, updated_at, archived";
 
 // Input accepted by the save action; limits mirror the database constraints.
 const key = z.string().max(64);

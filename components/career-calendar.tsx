@@ -7,6 +7,7 @@ import {
   Bell,
   Calendar as CalendarIcon,
   Check,
+  ChevronRight,
   Clock,
   Copy,
   ExternalLink,
@@ -38,9 +39,9 @@ import { useCalendarClock, useCalendarReady } from "@/components/use-calendar-cl
 import { useCalendarPreferences as usePreferences } from "./calendar-audience";
 import { useConfirmAction } from "./confirm-action";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { EntryForm, InvitationForm, ManualBookingForm } from "@/components/calendar-forms";
+import { EmptyState } from "@/components/ui/empty-state";
+import { EntryForm, InvitationForm, ManualBookingForm, type InvitationDraft } from "@/components/calendar-forms";
 import {
-  bookingStatuses,
   calendarCategories,
   invitationState,
   quotaUsage,
@@ -49,13 +50,16 @@ import {
   type CalendarInvitation,
 } from "@/lib/calendar/types";
 import {
-  classifyInterviewTiming,
   computeInterviewConversionStats,
   describeAvailabilityExposure,
+  formatCompletedInterviewsCount,
+  formatInterviewStatusLabel,
   formatInterviewTitle,
+  formatInvitationsCountSummary,
   INTERVIEW_FORMAT_LABELS,
   INTERVIEW_OUTCOME_LABELS,
   INTERVIEW_TYPE_LABELS,
+  resolveInterviewPrimaryAction,
   safeHttpsMeetingUrl,
   selectNextInterview,
 } from "@/lib/calendar/interviews-model";
@@ -69,9 +73,11 @@ function formSnapshot(root: HTMLElement | null) {
 }
 
 type Editor =
-  | { kind: "entry"; item?: CalendarEntry; initialStart?: string }
-  | { kind: "invitation"; item?: CalendarInvitation }
+  | { kind: "entry"; item?: CalendarEntry; initialStart?: string; returnToInvitation?: boolean }
+  | { kind: "invitation"; item?: CalendarInvitation; draft?: InvitationDraft }
   | { kind: "move"; item: CalendarBooking };
+
+type BookingModalFocus = "details" | "outcome" | "followup" | "summary";
 
 type TopTab = "interviews" | "availability" | "invitations";
 type InterviewBucket = "upcoming" | "past" | "cancelled";
@@ -137,19 +143,33 @@ export function CareerCalendar({
   const [invitationId, setInvitationId] = useState<string | null>(null);
   const [justCreatedInvitationId, setJustCreatedInvitationId] = useState<string | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [pendingInvitation, setPendingInvitation] = useState<{ item?: CalendarInvitation; draft: InvitationDraft } | null>(null);
   const [interviewForm, setInterviewForm] = useState<{
     editing?: CalendarBooking | null;
+    prefill?: CalendarBooking | null;
     preselectedAppId?: string | null;
   } | null>(() => (initialAddApplicationId ? { editing: null, preselectedAppId: initialAddApplicationId } : null));
-  const [selectedBooking, setSelectedBooking] = useState<string | null>(() => {
+  const [selectedBookingModal, setSelectedBookingModal] = useState<{ id: string; focus: BookingModalFocus } | null>(() => {
     if (typeof window === "undefined") return null;
     const id = new URL(window.location.href).searchParams.get("booking");
-    return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : null;
+    return id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? { id, focus: "details" } : null;
   });
+  const selectedBooking = selectedBookingModal?.id ?? null;
+  const bookingTriggerRef = useRef<HTMLElement | null>(null);
+  const [summaryReadyByBooking, setSummaryReadyByBooking] = useState<Record<string, boolean>>({});
   const [heroMenuOpen, setHeroMenuOpen] = useState(false);
   const [copiedAddrId, setCopiedAddrId] = useState<string | null>(null);
   const [notifRows, setNotifRows] = useState<BookingNotificationRow[]>([]);
   const [showConversion, setShowConversion] = useState(false);
+
+  function openBookingModal(id: string, focus: BookingModalFocus = "details", trigger?: HTMLElement | null) {
+    if (trigger) bookingTriggerRef.current = trigger;
+    setSelectedBookingModal({ id, focus });
+  }
+
+  function closeBookingModal() {
+    setSelectedBookingModal(null);
+  }
 
   const pendingSectionRef = useRef<HTMLElement>(null);
   const reload = feed.reload;
@@ -191,6 +211,11 @@ export function CareerCalendar({
     setBusy(true);
     setError("");
     setNotice("");
+    const shouldReturnToInvitation =
+      (action === "save_entry" || action === "save_series") &&
+      editor?.kind === "entry" &&
+      Boolean(editor.returnToInvitation) &&
+      pendingInvitation !== null;
     try {
       const r = await changeCalendar(action, p);
       if (!r.ok) {
@@ -198,15 +223,27 @@ export function CareerCalendar({
         await reload();
         return;
       }
+      if (shouldReturnToInvitation && pendingInvitation) {
+        await reload();
+        setEditor({ kind: "invitation", item: pendingInvitation.item, draft: pendingInvitation.draft });
+        setPendingInvitation(null);
+        setNotice(tx("Créneau ajouté. Poursuivez votre invitation.", "Time slot added. Continue your invitation."));
+        return;
+      }
       setEditor(null);
       if (action === "save_invitation") {
+        setPendingInvitation(null);
         setTab("invitations");
         const id = (p as { id?: string }).id;
         if (id) {
           setInvitationId(id);
           setJustCreatedInvitationId(id);
         }
-        setNotice(tx("Lien créé. Envoyez-le à votre contact.", "Link created. Send it to your contact."));
+        setNotice(
+          id
+            ? tx("Modifications enregistrées. Le lien reste identique.", "Changes saved. The link stays the same.")
+            : tx("Lien créé. Envoyez-le à votre contact.", "Link created. Send it to your contact."),
+        );
       } else {
         setNotice(
           r.data
@@ -398,61 +435,247 @@ export function CareerCalendar({
 
   const selectedInvitation = data.invitations.find((i) => i.id === invitationId);
 
-  function renderJoinAction(b: CalendarBooking) {
-    const fmt = b.private?.interview_format ?? "tbd";
-    const safeUrl = safeHttpsMeetingUrl(b.private?.meeting_url);
-    if (fmt === "video" && safeUrl) {
-      return (
-        <a className="button button-primary small-button" href={safeUrl} target="_blank" rel="noopener noreferrer">
-          <Video size={15} aria-hidden="true" />
-          {tx("Rejoindre l’entretien", "Join interview")}
-        </a>
-      );
+  function renderPrimaryActionForBooking(
+    b: CalendarBooking,
+    surface: "hero" | "list" | "detail",
+  ) {
+    const hasSavedPrep = Boolean(b.application_id && trackers[b.application_id]?.notes?.trim());
+    const hasSavedSummary = Boolean(summaryReadyByBooking[b.id]);
+    const action = resolveInterviewPrimaryAction(b, {
+      now,
+      hasSavedPrep,
+      hasSavedSummary,
+      canRunPaidSummary: !recruiter,
+    });
+    const sizeCls = surface === "hero" ? "" : " small-button";
+
+    switch (action.kind) {
+      case "none":
+        return null;
+      case "reschedule":
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            disabled={busy}
+            onClick={() => {
+              closeBookingModal();
+              setInterviewForm({ editing: null, prefill: b, preselectedAppId: b.application_id ?? null });
+            }}
+          >
+            <CalendarIcon size={14} aria-hidden="true" />
+            {tx("Reprogrammer", "Reschedule")}
+          </button>
+        );
+      case "confirm_decline":
+        return (
+          <>
+            <button
+              type="button"
+              disabled={busy || action.expired}
+              className={"button button-primary" + sizeCls}
+              onClick={() => void mutate("approve", { id: b.id, revision: b.revision })}
+            >
+              <Check size={14} aria-hidden="true" />
+              {tx("Confirmer", "Confirm")}
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              className={"button button-outline" + sizeCls}
+              onClick={async () => {
+                if (
+                  await confirm({
+                    title: tx("Refuser cette demande ?", "Decline this request?"),
+                    subject: formatInterviewTitle(b),
+                    description: formatDateTime(b.starts_at),
+                    action: tx("Refuser", "Decline"),
+                    destructive: true,
+                  })
+                ) {
+                  void mutate("decline", { id: b.id, revision: b.revision });
+                }
+              }}
+            >
+              {tx("Refuser", "Decline")}
+            </button>
+          </>
+        );
+      case "confirm_attendance":
+      case "record_outcome":
+        if (recruiter) return null;
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={(ev) => openBookingModal(b.id, "outcome", ev.currentTarget)}
+          >
+            {tx("Noter le résultat", "Record outcome")}
+          </button>
+        );
+      case "followup":
+        if (recruiter) return null;
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={(ev) => openBookingModal(b.id, "followup", ev.currentTarget)}
+          >
+            <Bell size={14} aria-hidden="true" />
+            {action.followupDate
+              ? tx(`Relance prévue · ${formatDateShort(action.followupDate)}`, `Follow-up · ${formatDateShort(action.followupDate)}`)
+              : tx("Planifier une relance", "Schedule follow-up")}
+          </button>
+        );
+      case "view_summary":
+        if (recruiter) return null;
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={(ev) => openBookingModal(b.id, "summary", ev.currentTarget)}
+          >
+            <Sparkles size={14} aria-hidden="true" />
+            {tx("Voir le résumé", "View summary")}
+          </button>
+        );
+      case "summarize_interview":
+        if (recruiter) return null;
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={(ev) => openBookingModal(b.id, "summary", ev.currentTarget)}
+          >
+            <Sparkles size={14} aria-hidden="true" />
+            {tx("Résumer l’entretien", "Summarize interview")}
+            <PointCost action="interview_report" />
+          </button>
+        );
+      case "add_next_round":
+        if (recruiter) return null;
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={() => {
+              closeBookingModal();
+              setInterviewForm({ editing: null, preselectedAppId: b.application_id ?? null });
+            }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            {tx("Ajouter une autre étape", "Add another round")}
+          </button>
+        );
+      case "edit_outcome":
+        if (recruiter) return null;
+        if (surface === "detail") return null;
+        return (
+          <button
+            type="button"
+            className={"button button-outline" + sizeCls}
+            onClick={(ev) => openBookingModal(b.id, "outcome", ev.currentTarget)}
+          >
+            {tx("Modifier le résultat", "Edit outcome")}
+          </button>
+        );
+      case "join_video":
+        return (
+          <a className={"button button-primary" + sizeCls} href={action.url} target="_blank" rel="noopener noreferrer">
+            <Video size={15} aria-hidden="true" />
+            {tx("Rejoindre l’entretien", "Join interview")}
+          </a>
+        );
+      case "call_phone":
+        return (
+          <a className={"button button-primary" + sizeCls} href={`tel:${action.phone.replace(/[^+0-9]/g, "")}`}>
+            <Phone size={15} aria-hidden="true" />
+            {action.phone}
+          </a>
+        );
+      case "copy_address": {
+        const copied = copiedAddrId === b.id;
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(action.address);
+                setCopiedAddrId(b.id);
+                window.setTimeout(() => setCopiedAddrId(null), 2500);
+              } catch {}
+            }}
+          >
+            {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            {copied ? tx("Adresse copiée", "Address copied") : tx("Copier l’adresse", "Copy address")}
+          </button>
+        );
+      }
+      case "open_details":
+        if (surface === "detail") {
+          return (
+            <button
+              type="button"
+              className="button button-outline small-button"
+              onClick={() => {
+                closeBookingModal();
+                setInterviewForm({ editing: b });
+              }}
+            >
+              {tx("Ajouter les informations de connexion", "Add connection details")}
+            </button>
+          );
+        }
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={(ev) => openBookingModal(b.id, "details", ev.currentTarget)}
+          >
+            {tx("Détails", "Details")}
+          </button>
+        );
+      case "prepare_ai":
+        if (recruiter || !onPrepareInterview) return null;
+        return (
+          <button
+            type="button"
+            className={"button button-primary" + sizeCls}
+            onClick={() => {
+              closeBookingModal();
+              onPrepareInterview(b);
+            }}
+          >
+            <Sparkles size={15} aria-hidden="true" />
+            {action.hasSavedPrep ? tx("Ouvrir la préparation", "Open preparation") : tx("Préparer avec l’IA", "Prepare with AI")}
+            {!action.hasSavedPrep && <PointCost action="prepare_interview" />}
+          </button>
+        );
     }
-    if (fmt === "phone" && b.private?.meeting_phone?.trim()) {
-      return (
-        <a className="button button-primary small-button" href={`tel:${b.private.meeting_phone.replace(/[^+0-9]/g, "")}`}>
-          <Phone size={15} aria-hidden="true" />
-          {b.private.meeting_phone}
-        </a>
-      );
-    }
-    if (fmt === "onsite" && b.private?.meeting_address?.trim()) {
-      const copied = copiedAddrId === b.id;
-      return (
-        <button
-          type="button"
-          className="button button-outline small-button"
-          onClick={async () => {
-            try {
-              await navigator.clipboard.writeText(b.private!.meeting_address);
-              setCopiedAddrId(b.id);
-              window.setTimeout(() => setCopiedAddrId(null), 2500);
-            } catch {}
-          }}
-        >
-          {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-          {copied ? tx("Adresse copiée", "Address copied") : tx("Copier l’adresse", "Copy address")}
-        </button>
-      );
-    }
-    return (
-      <button
-        type="button"
-        className="button button-outline small-button"
-        onClick={() => setInterviewForm({ editing: b })}
-      >
-        {tx("Ajouter les informations de connexion", "Add connection details")}
-      </button>
-    );
   }
 
   function renderBookingDetailModal(b: CalendarBooking) {
     const fmt = b.private?.interview_format ?? "tbd";
     const typ = b.private?.interview_type ?? "other";
+    const isEndedOrCompleted = b.status === "completed" || Date.parse(b.ends_at) <= now;
     const hasSavedPrep = Boolean(b.application_id && trackers[b.application_id]?.notes?.trim());
     const safeLocation =
       fmt === "onsite" ? b.private?.meeting_address : fmt === "video" ? safeHttpsMeetingUrl(b.private?.meeting_url) ?? undefined : undefined;
+    const primaryAction = resolveInterviewPrimaryAction(b, {
+      now,
+      hasSavedPrep,
+      hasSavedSummary: Boolean(summaryReadyByBooking[b.id]),
+      canRunPaidSummary: !recruiter,
+    });
+    const showSecondaryConnectionPrompt =
+      b.status === "confirmed" &&
+      !isEndedOrCompleted &&
+      primaryAction.kind === "prepare_ai" &&
+      ((fmt === "video" && !safeHttpsMeetingUrl(b.private?.meeting_url)) ||
+        (fmt === "phone" && !b.private?.meeting_phone?.trim()) ||
+        (fmt === "onsite" && !b.private?.meeting_address?.trim()) ||
+        fmt === "tbd");
 
     return (
       <article className="interview-detail-body" key={b.id}>
@@ -465,7 +688,7 @@ export function CareerCalendar({
             </p>
           </div>
           <span className={`sharing-status-pill is-${b.status === "confirmed" || b.status === "completed" ? "active" : b.status === "pending" ? "changed" : "disabled"}`}>
-            {t(bookingStatuses[b.status])}
+            {formatInterviewStatusLabel(b.status, locale)}
           </span>
         </div>
 
@@ -481,58 +704,33 @@ export function CareerCalendar({
           )}
         </div>
 
-        {/* Contextual primary actions */}
+        {/* Contextual primary actions (R04 — unified with Hero and List) */}
         <div className="interviews-row-actions">
-          {b.status === "pending" && (
-            <>
-              <button
-                type="button"
-                disabled={busy || Date.parse(b.starts_at) <= now}
-                className="button button-primary small-button"
-                onClick={() => void mutate("approve", { id: b.id, revision: b.revision })}
-              >
-                <Check size={14} aria-hidden="true" />
-                {tx("Confirmer", "Confirm")}
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                className="button button-outline small-button"
-                onClick={async () => {
-                  if (
-                    await confirm({
-                      title: tx("Refuser cette demande ?", "Decline this request?"),
-                      subject: formatInterviewTitle(b),
-                      description: formatDateTime(b.starts_at),
-                      action: tx("Refuser", "Decline"),
-                      destructive: true,
-                    })
-                  ) {
-                    void mutate("decline", { id: b.id, revision: b.revision });
-                  }
-                }}
-              >
-                {tx("Refuser", "Decline")}
-              </button>
-            </>
-          )}
-
-          {b.status === "confirmed" && !recruiter && onPrepareInterview && (
+          {renderPrimaryActionForBooking(b, "detail")}
+          {showSecondaryConnectionPrompt && (
             <button
               type="button"
-              className="button button-primary small-button"
+              className="button button-outline small-button"
               onClick={() => {
-                setSelectedBooking(null);
+                closeBookingModal();
+                setInterviewForm({ editing: b });
+              }}
+            >
+              {tx("Ajouter les informations de connexion", "Add connection details")}
+            </button>
+          )}
+          {isEndedOrCompleted && hasSavedPrep && !recruiter && onPrepareInterview && (
+            <button
+              type="button"
+              className="button button-quiet small-button"
+              onClick={() => {
+                closeBookingModal();
                 onPrepareInterview(b);
               }}
             >
-              <Sparkles size={14} aria-hidden="true" />
-              {hasSavedPrep ? tx("Ouvrir la préparation", "Open preparation") : tx("Préparer avec l’IA", "Prepare with AI")}
-              {!hasSavedPrep && <PointCost action="prepare_interview" />}
+              {tx("Voir la préparation enregistrée", "View saved preparation")}
             </button>
           )}
-
-          {b.status === "confirmed" && renderJoinAction(b)}
         </div>
 
         {/* Separated Edit / Reschedule / Cancel */}
@@ -543,7 +741,7 @@ export function CareerCalendar({
               className="button button-outline small-button"
               disabled={busy}
               onClick={() => {
-                setSelectedBooking(null);
+                closeBookingModal();
                 setInterviewForm({ editing: b });
               }}
             >
@@ -557,7 +755,7 @@ export function CareerCalendar({
                 className="button button-outline small-button"
                 disabled={busy}
                 onClick={() => {
-                  setSelectedBooking(null);
+                  closeBookingModal();
                   setEditor({ kind: "move", item: b });
                 }}
               >
@@ -623,11 +821,11 @@ export function CareerCalendar({
             disabled={busy}
             onChanged={reload}
             onOpen={(id) => {
-              setSelectedBooking(null);
+              closeBookingModal();
               onOpenApplication(id);
             }}
             onOpenTracker={(id) => {
-              setSelectedBooking(null);
+              closeBookingModal();
               onOpenTracker(id);
             }}
             onTrackerSaved={onTrackerSaved}
@@ -639,9 +837,13 @@ export function CareerCalendar({
           <InterviewOutcomePanel
             booking={b}
             busy={busy}
+            focusIntent={selectedBookingModal?.focus ?? "details"}
+            onSummaryStateChange={(hasSummary) => {
+              setSummaryReadyByBooking((prev) => (prev[b.id] === hasSummary ? prev : { ...prev, [b.id]: hasSummary }));
+            }}
             onMarkCompleted={() => mutate("complete", { id: b.id, revision: b.revision })}
             onReschedule={() => {
-              setSelectedBooking(null);
+              closeBookingModal();
               setEditor({ kind: "move", item: b });
             }}
             onCancel={async () => {
@@ -658,7 +860,7 @@ export function CareerCalendar({
               }
             }}
             onAddNextRound={() => {
-              setSelectedBooking(null);
+              closeBookingModal();
               setInterviewForm({ editing: null, preselectedAppId: b.application_id ?? null });
             }}
             onSaved={reload}
@@ -713,10 +915,8 @@ export function CareerCalendar({
 
   const heroBooking = nextInterview?.booking ?? null;
   const heroInProgress = nextInterview?.inProgress ?? false;
-  const heroTiming = heroBooking ? classifyInterviewTiming(heroBooking, now) : null;
   const heroFmt = heroBooking?.private?.interview_format ?? "tbd";
   const heroTyp = heroBooking?.private?.interview_type ?? "other";
-  const heroHasSavedPrep = Boolean(heroBooking?.application_id && trackers[heroBooking.application_id]?.notes?.trim());
 
   async function cancelBookingWithConfirm(target: CalendarBooking) {
     if (
@@ -777,35 +977,44 @@ export function CareerCalendar({
         </div>
       </header>
 
-      {/* 3 Clean Persistent Tabs */}
+      {/* 3 Clean Persistent Tabs (R02 — compact visible labels with full aria-label) */}
       <nav className="hub-tabs interviews-tabs" aria-label={tx("Sections des entretiens", "Interview sections")}>
         <div className="hub-tabs-list">
           <button
             type="button"
             className={"hub-tab" + (tab === "interviews" ? " active" : "")}
             aria-current={tab === "interviews" ? "page" : undefined}
+            aria-label={tx("Mes entretiens", "My interviews")}
             onClick={() => setTab("interviews")}
           >
-            <span>{tx("Mes entretiens", "My interviews")}</span>
+            <span>{tx("Entretiens", "Interviews")}</span>
           </button>
           <button
             type="button"
             className={"hub-tab" + (tab === "availability" ? " active" : "")}
             aria-current={tab === "availability" ? "page" : undefined}
+            aria-label={tx("Mes disponibilités", "My availability")}
             onClick={() => setTab("availability")}
           >
-            <span>{tx("Mes disponibilités", "My availability")}</span>
+            <span>{tx("Créneaux", "Slots")}</span>
           </button>
           <button
             type="button"
             className={"hub-tab" + (tab === "invitations" ? " active" : "")}
             aria-current={tab === "invitations" ? "page" : undefined}
+            aria-label={
+              activeInvitationsCount > 0
+                ? formatInvitationsCountSummary(activeInvitationsCount, data.invitations.length, locale)
+                : tx("Mes invitations", "My invitations")
+            }
             onClick={() => setTab("invitations")}
           >
-            <span>
-              {tx("Invitations", "Invitations")}
-              {activeInvitationsCount > 0 && ` · ${activeInvitationsCount} ${tx(activeInvitationsCount > 1 ? "actives" : "active", "active")}`}
-            </span>
+            <span>{tx("Invitations", "Invitations")}</span>
+            {activeInvitationsCount > 0 && (
+              <span className="interviews-tab-count" aria-hidden="true">
+                {activeInvitationsCount}
+              </span>
+            )}
           </button>
         </div>
       </nav>
@@ -900,7 +1109,7 @@ export function CareerCalendar({
                     >
                       {tx("Refuser", "Decline")}
                     </button>
-                    <button type="button" className="button button-quiet small-button" onClick={() => setSelectedBooking(b.id)}>
+                    <button type="button" className="button button-quiet small-button" onClick={(ev) => openBookingModal(b.id, "details", ev.currentTarget)}>
                       {tx("Détails", "Details")}
                     </button>
                   </div>
@@ -970,13 +1179,13 @@ export function CareerCalendar({
             </section>
           ) : (
             <>
-              {/* Compact non-zero summary line */}
-              {(upcomingConfirmedCount > 0 || pendingBookings.length > 0 || completedCount > 0) && (
+              {/* Compact non-zero summary line only when upcoming or pending exist (R07 — never float "1 terminé" alone above the card) */}
+              {(upcomingConfirmedCount > 0 || pendingBookings.length > 0) && (
                 <p className="interviews-compact-counts">
                   {[
                     upcomingConfirmedCount > 0 ? `${upcomingConfirmedCount} ${tx("à venir", "upcoming")}` : "",
                     pendingBookings.length > 0 ? `${pendingBookings.length} ${tx("à traiter", "to review")}` : "",
-                    completedCount > 0 ? `${completedCount} ${tx(completedCount > 1 ? "terminés" : "terminé", "completed")}` : "",
+                    completedCount > 0 ? formatCompletedInterviewsCount(completedCount, locale) : "",
                   ]
                     .filter(Boolean)
                     .join(" · ")}
@@ -990,7 +1199,7 @@ export function CareerCalendar({
                     <strong>{heroInProgress ? tx("En cours :", "In progress:") : tx("Prochain entretien :", "Next interview:")}</strong>{" "}
                     {formatDateShort(heroBooking.starts_at)} · {formatTime(heroBooking.starts_at)} — {formatInterviewTitle(heroBooking)}
                   </span>
-                  <button type="button" className="button button-outline small-button" onClick={() => setSelectedBooking(heroBooking.id)}>
+                  <button type="button" className="button button-outline small-button" onClick={(ev) => openBookingModal(heroBooking.id, "details", ev.currentTarget)}>
                     {tx("Ouvrir", "Open")}
                   </button>
                 </div>
@@ -1025,23 +1234,13 @@ export function CareerCalendar({
                   </p>
 
                   <div className="interview-hero-actions">
-                    {heroTiming === "soon" || heroTiming === "in_progress" ? (
-                      renderJoinAction(heroBooking)
-                    ) : !recruiter && onPrepareInterview ? (
-                      <button
-                        type="button"
-                        className="button button-primary"
-                        onClick={() => onPrepareInterview(heroBooking)}
-                      >
-                        <Sparkles size={15} aria-hidden="true" />
-                        {heroHasSavedPrep ? tx("Ouvrir la préparation", "Open preparation") : tx("Préparer avec l’IA", "Prepare with AI")}
-                        {!heroHasSavedPrep && <PointCost action="prepare_interview" />}
-                      </button>
-                    ) : null}
+                    {renderPrimaryActionForBooking(heroBooking, "hero")}
 
-                    <button type="button" className="button button-outline" onClick={() => setSelectedBooking(heroBooking.id)}>
-                      {tx("Détails", "Details")}
-                    </button>
+                    {resolveInterviewPrimaryAction(heroBooking, { now }).kind !== "open_details" && (
+                      <button type="button" className="button button-outline" onClick={(ev) => openBookingModal(heroBooking.id, "details", ev.currentTarget)}>
+                        {tx("Détails", "Details")}
+                      </button>
+                    )}
 
                     <div className="sharing-more-wrap">
                       <button
@@ -1115,6 +1314,11 @@ export function CareerCalendar({
                             : tx("Annulés", "Cancelled")}
                       </button>
                     ))}
+                    {completedCount > 0 && upcomingConfirmedCount === 0 && pendingBookings.length === 0 && (
+                      <span className="interviews-bucket-meta">
+                        {formatCompletedInterviewsCount(completedCount, locale)}
+                      </span>
+                    )}
                   </div>
 
                   <div className="interviews-view-controls">
@@ -1219,7 +1423,7 @@ export function CareerCalendar({
                       <ul className="interviews-rows">
                         {filteredInterviews.map((b) => {
                           const typ = b.private?.interview_type ?? "other";
-                          const timing = classifyInterviewTiming(b, now);
+                          const listPrimary = renderPrimaryActionForBooking(b, "list");
                           return (
                             <li key={b.id} className="interviews-row">
                               <div className="interviews-row-main">
@@ -1231,23 +1435,15 @@ export function CareerCalendar({
                                   {fr ? INTERVIEW_TYPE_LABELS[typ].fr : INTERVIEW_TYPE_LABELS[typ].en}
                                 </span>
                                 <span className={`sharing-status-pill is-${b.status === "confirmed" || b.status === "completed" ? "active" : "disabled"}`}>
-                                  {t(bookingStatuses[b.status])}
+                                  {formatInterviewStatusLabel(b.status, locale)}
                                 </span>
                               </div>
                               <div className="interviews-row-actions">
-                                {timing === "finished" && b.status === "confirmed" && (
-                                  <button
-                                    type="button"
-                                    className="button button-primary small-button"
-                                    onClick={() => setSelectedBooking(b.id)}
-                                  >
-                                    {tx("Noter le résultat", "Record outcome")}
-                                  </button>
-                                )}
+                                {listPrimary}
                                 <button
                                   type="button"
                                   className="button button-outline small-button"
-                                  onClick={() => setSelectedBooking(b.id)}
+                                  onClick={(ev) => openBookingModal(b.id, "details", ev.currentTarget)}
                                 >
                                   {tx("Ouvrir", "Open")}
                                 </button>
@@ -1285,48 +1481,43 @@ export function CareerCalendar({
                     )}
 
                     {filteredInterviews.length === 0 && otherActivities.length === 0 && !(bucket === "upcoming" && nextInterview) && (
-                      <div className="sharing-empty-state">
-                        {activeFilterCount > 0 ? (
-                          <>
-                            <p><strong>{tx("Aucun résultat pour ces filtres", "No results for these filters")}</strong></p>
-                            <button
-                              type="button"
-                              className="button button-outline small-button"
-                              onClick={() => {
-                                setTypeFilter("all");
-                                setIncludeActivities(false);
-                              }}
-                            >
-                              {tx("Réinitialiser les filtres", "Reset filters")}
-                            </button>
-                          </>
-                        ) : bucket === "upcoming" ? (
-                          <>
-                            <p><strong>{tx("Aucun entretien à venir", "No upcoming interviews")}</strong></p>
-                            <div className="interviews-row-actions">
-                              <button
-                                type="button"
-                                className="button button-primary small-button"
-                                onClick={() => setInterviewForm({ editing: null, preselectedAppId: null })}
-                              >
-                                <Plus size={14} aria-hidden="true" />
-                                {tx("Ajouter un entretien", "Add an interview")}
-                              </button>
-                              {data.bookings.some((b) => b.status === "completed" || Date.parse(b.ends_at) <= now) && (
-                                <button
-                                  type="button"
-                                  className="button button-outline small-button"
-                                  onClick={() => setBucket("past")}
-                                >
-                                  {tx("Voir les entretiens passés", "View past interviews")}
-                                </button>
-                              )}
-                            </div>
-                          </>
-                        ) : (
-                          <p><strong>{tx("Aucun entretien dans cette catégorie.", "No interviews in this category.")}</strong></p>
-                        )}
-                      </div>
+                      activeFilterCount > 0 ? (
+                        <EmptyState
+                          icon={<Filter size={20} />}
+                          title={tx("Aucun résultat pour ces filtres", "No results for these filters")}
+                          detail={tx("Réinitialisez les filtres pour afficher tous vos entretiens.", "Reset filters to show all your interviews.")}
+                          action={tx("Réinitialiser les filtres", "Reset filters")}
+                          onAction={() => {
+                            setTypeFilter("all");
+                            setIncludeActivities(false);
+                          }}
+                        />
+                      ) : bucket === "upcoming" ? (
+                        <EmptyState
+                          icon={<CalendarIcon size={20} />}
+                          title={tx("Aucun entretien à venir", "No upcoming interviews")}
+                          detail={tx("Enregistrez un entretien convenu ou consultez vos entretiens passés.", "Record an agreed interview or review past interviews.")}
+                          action={tx("Ajouter un entretien", "Add an interview")}
+                          primary
+                          onAction={() => setInterviewForm({ editing: null, preselectedAppId: null })}
+                          secondaryAction={
+                            data.bookings.some((b) => b.status === "completed" || Date.parse(b.ends_at) <= now)
+                              ? tx("Voir les entretiens passés", "View past interviews")
+                              : undefined
+                          }
+                          onSecondaryAction={
+                            data.bookings.some((b) => b.status === "completed" || Date.parse(b.ends_at) <= now)
+                              ? () => setBucket("past")
+                              : undefined
+                          }
+                        />
+                      ) : (
+                        <EmptyState
+                          icon={<CalendarIcon size={20} />}
+                          title={tx("Aucun entretien dans cette catégorie.", "No interviews in this category.")}
+                          detail={tx("Les entretiens correspondants apparaîtront automatiquement ici.", "Matching interviews will appear here automatically.")}
+                        />
+                      )
                     )}
                   </>
                 )}
@@ -1343,7 +1534,7 @@ export function CareerCalendar({
                     onOpen={(id) => {
                       const item = gridItems.find((i) => i.id === id);
                       if (item?.entry) setEditor({ kind: "entry", item: item.entry });
-                      else setSelectedBooking(id);
+                      else openBookingModal(id, "details");
                     }}
                   />
                 )}
@@ -1386,7 +1577,7 @@ export function CareerCalendar({
                                 type="button"
                                 key={i.id}
                                 className={"calendar-item category-" + i.category}
-                                onClick={() => (i.entry ? setEditor({ kind: "entry", item: i.entry }) : setSelectedBooking(i.id))}
+                                onClick={(ev) => (i.entry ? setEditor({ kind: "entry", item: i.entry }) : openBookingModal(i.id, "details", ev.currentTarget))}
                               >
                                 <span>
                                   {formatTime(i.start)} {i.title}
@@ -1400,20 +1591,23 @@ export function CareerCalendar({
                 )}
               </section>
 
-              {/* P2 Conversion stats (collapsible, only shown when user has applications or bookings) */}
+              {/* P2 Conversion stats (collapsible, single-row aligned icon + action — R07) */}
               {!recruiter && (applications.length > 0 || data.bookings.length > 0) && (
                 <section className="panel interviews-conversion-card">
                   <button
                     type="button"
-                    className="showcase-analytics-toggle"
+                    className="interviews-conversion-toggle"
                     aria-expanded={showConversion}
                     onClick={() => setShowConversion((v) => !v)}
                   >
-                    <span>
-                      <BarChart3 size={16} aria-hidden="true" />{" "}
-                      {tx("Suivi des résultats (90 derniers jours)", "Outcome overview (last 90 days)")}
+                    <span className="interviews-toggle-label">
+                      <BarChart3 size={16} aria-hidden="true" />
+                      <span>{tx("Suivi des résultats (90 derniers jours)", "Outcome overview (last 90 days)")}</span>
                     </span>
-                    <span>{showConversion ? tx("Masquer", "Hide") : tx("Afficher →", "Show →")}</span>
+                    <span className="interviews-toggle-action">
+                      <span>{showConversion ? tx("Masquer", "Hide") : tx("Afficher", "Show")}</span>
+                      <ChevronRight size={15} aria-hidden="true" className="interviews-toggle-chevron" />
+                    </span>
                   </button>
                   {showConversion && (
                     <div className="interviews-conversion-body">
@@ -1448,10 +1642,12 @@ export function CareerCalendar({
             </>
           )}
 
-          {/* Collapsible help & accurate channel status */}
-          <details className="share-help">
+          {/* Collapsible help & accurate channel status (R07 — single aligned row, no duplicate triangle) */}
+          <details className="share-help interviews-help-disclosure">
             <summary>
-              <HelpCircle size={15} aria-hidden="true" /> {tx("Comment ça marche ?", "How does it work?")}
+              <ChevronRight size={15} aria-hidden="true" className="interviews-help-chevron" />
+              <HelpCircle size={15} aria-hidden="true" />
+              <span>{tx("Comment ça marche ?", "How does it work?")}</span>
             </summary>
             <p className="field-help">
               {tx(
@@ -1527,13 +1723,14 @@ export function CareerCalendar({
           </div>
 
           {upcomingAvailability.length === 0 ? (
-            <div className="sharing-empty-state">
-              <p><strong>{tx("Aucun créneau disponible à venir", "No upcoming available slots")}</strong></p>
-              <button type="button" className="button button-primary small-button" onClick={() => setEditor({ kind: "entry" })}>
-                <Plus size={14} aria-hidden="true" />
-                {tx("Ajouter un créneau", "Add a time slot")}
-              </button>
-            </div>
+            <EmptyState
+              icon={<Clock size={20} />}
+              title={tx("Aucun créneau disponible à venir", "No upcoming available slots")}
+              detail={tx("Ajoutez un créneau pour permettre à un recruteur de réserver un entretien.", "Add a time slot so a recruiter can book an interview.")}
+              action={tx("Ajouter un créneau", "Add a time slot")}
+              primary
+              onAction={() => setEditor({ kind: "entry" })}
+            />
           ) : (
             <ul className="interviews-rows">
               {upcomingAvailability.map((slot) => {
@@ -1580,10 +1777,7 @@ export function CareerCalendar({
             <div>
               <h2>{tx("Mes invitations", "My invitations")}</h2>
               <p className="field-help">
-                {tx(
-                  `${activeInvitationsCount} active${activeInvitationsCount > 1 ? "s" : ""} sur ${data.invitations.length} invitation${data.invitations.length > 1 ? "s" : ""}`,
-                  `${activeInvitationsCount} active out of ${data.invitations.length} invitation${data.invitations.length === 1 ? "" : "s"}`,
-                )}
+                {formatInvitationsCountSummary(activeInvitationsCount, data.invitations.length, locale)}
               </p>
             </div>
             <button
@@ -1630,21 +1824,22 @@ export function CareerCalendar({
           )}
 
           {filteredInvitations.length === 0 ? (
-            <div className="sharing-empty-state">
-              <p>
-                <strong>
-                  {data.invitations.length === 0
-                    ? tx("Aucune invitation créée", "No invitations yet")
-                    : tx("Aucune invitation dans ce filtre", "No invitations match this filter")}
-                </strong>
-              </p>
-              {data.invitations.length === 0 && (
-                <button type="button" className="button button-primary small-button" onClick={() => setEditor({ kind: "invitation" })}>
-                  <Plus size={14} aria-hidden="true" />
-                  {tx("Inviter un recruteur", "Invite a recruiter")}
-                </button>
-              )}
-            </div>
+            <EmptyState
+              icon={<Link2 size={20} />}
+              title={
+                data.invitations.length === 0
+                  ? tx("Aucune invitation créée", "No invitations yet")
+                  : tx("Aucune invitation dans ce filtre", "No invitations match this filter")
+              }
+              detail={
+                data.invitations.length === 0
+                  ? tx("Créez un lien d’invitation dédié pour proposer vos créneaux à un recruteur.", "Create a dedicated invitation link to offer your slots to a recruiter.")
+                  : tx("Affichez toutes les invitations pour retrouver vos liens.", "Show all invitations to view your links.")
+              }
+              action={data.invitations.length === 0 ? tx("Inviter un recruteur", "Invite a recruiter") : tx("Toutes", "All")}
+              primary={data.invitations.length === 0}
+              onAction={data.invitations.length === 0 ? () => setEditor({ kind: "invitation" }) : () => setInvFilter("all")}
+            />
           ) : (
             <div className="calendar-invitation-list">
               {filteredInvitations.map((inv) => {
@@ -1753,13 +1948,14 @@ export function CareerCalendar({
         <InterviewFormDialog
           open
           editingBooking={interviewForm.editing}
+          prefillBooking={interviewForm.prefill}
           preselectedApplicationId={interviewForm.preselectedAppId}
           applications={applications}
           existingBookings={data.bookings}
           onSaved={async (bid) => {
             await reload();
             setNotice(tx("Entretien enregistré.", "Interview saved."));
-            setSelectedBooking(bid);
+            openBookingModal(bid, "details");
           }}
           onClose={() => setInterviewForm(null)}
         />
@@ -1770,7 +1966,15 @@ export function CareerCalendar({
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open && !busy && canLeaveEditor()) setEditor(null);
+            if (!open && !busy && canLeaveEditor()) {
+              if (editor.kind === "entry" && editor.returnToInvitation && pendingInvitation) {
+                setEditor({ kind: "invitation", item: pendingInvitation.item, draft: pendingInvitation.draft });
+                setPendingInvitation(null);
+              } else {
+                setPendingInvitation(null);
+                setEditor(null);
+              }
+            }
           }}
         >
           <DialogContent
@@ -1785,7 +1989,9 @@ export function CareerCalendar({
                 {editor.kind === "entry"
                   ? tx("Ajouter ou modifier un créneau", "Add or edit a time slot")
                   : editor.kind === "invitation"
-                    ? tx("Inviter un recruteur", "Invite a recruiter")
+                    ? editor.item
+                      ? tx("Modifier l’invitation", "Edit invitation")
+                      : tx("Inviter un recruteur", "Invite a recruiter")
                     : tx("Déplacer l’entretien", "Reschedule interview")}
               </DialogTitle>
             </DialogHeader>
@@ -1835,9 +2041,14 @@ export function CareerCalendar({
               <InvitationForm
                 ownerName={ownerName}
                 item={editor.item}
+                draft={editor.draft}
                 entries={data.entries}
                 busy={busy}
                 save={(p) => void mutate("save_invitation", p)}
+                onAddAvailability={(draft) => {
+                  setPendingInvitation({ item: editor.item, draft });
+                  setEditor({ kind: "entry", returnToInvitation: true });
+                }}
               />
             )}
             {editor.kind === "move" && (
@@ -1849,8 +2060,23 @@ export function CareerCalendar({
 
       {/* Interview Detail Modal */}
       {selectedBooking && !editor && !interviewForm && (
-        <Dialog open onOpenChange={(open) => { if (!open && !busy) setSelectedBooking(null); }}>
-          <DialogContent scrollable className="calendar-dialog interview-detail-dialog" closeLabel={tx("Fermer", "Close")}>
+        <Dialog open onOpenChange={(open) => { if (!open && !busy) closeBookingModal(); }}>
+          <DialogContent
+            scrollable
+            className="calendar-dialog interview-detail-dialog"
+            closeLabel={tx("Fermer", "Close")}
+            onOpenAutoFocus={(event) => {
+              if (selectedBookingModal && selectedBookingModal.focus !== "details") {
+                event.preventDefault();
+              }
+            }}
+            onCloseAutoFocus={(event) => {
+              if (bookingTriggerRef.current?.isConnected) {
+                event.preventDefault();
+                bookingTriggerRef.current.focus();
+              }
+            }}
+          >
             <DialogHeader>
               <DialogTitle>{tx("Détails de l’entretien", "Interview details")}</DialogTitle>
             </DialogHeader>

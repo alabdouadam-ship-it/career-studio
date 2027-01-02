@@ -1,5 +1,5 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CalendarPlus, Check, Copy, Mail, Mic, Sparkles, Square } from "lucide-react";
 import { usePreferences } from "@/components/preferences";
 import { useCalendarClock } from "@/components/use-calendar-clock";
@@ -14,6 +14,8 @@ type OutcomeValue = BookingPrivate["outcome"];
 export function InterviewOutcomePanel({
   booking,
   busy,
+  focusIntent = "details",
+  onSummaryStateChange,
   onMarkCompleted,
   onReschedule,
   onCancel,
@@ -22,6 +24,8 @@ export function InterviewOutcomePanel({
 }: {
   booking: CalendarBooking;
   busy: boolean;
+  focusIntent?: "details" | "outcome" | "followup" | "summary";
+  onSummaryStateChange?: (hasSummary: boolean) => void;
   onMarkCompleted: () => Promise<void>;
   onReschedule: () => void;
   onCancel: () => void;
@@ -53,6 +57,12 @@ export function InterviewOutcomePanel({
   // AI Debrief summary state (P1)
   const [debriefBusy, setDebriefBusy] = useState(false);
   const [debriefResult, setDebriefResult] = useState("");
+  const attendanceHeadingRef = useRef<HTMLHeadingElement>(null);
+  const outcomeSelectRef = useRef<HTMLSelectElement>(null);
+  const followupInputRef = useRef<HTMLInputElement>(null);
+  const summaryButtonRef = useRef<HTMLButtonElement>(null);
+  const debriefBoxRef = useRef<HTMLDivElement>(null);
+  const lastFocusedIntentRef = useRef<string | null>(null);
 
   // Thank-you draft state (P1)
   const [thankYouOpen, setThankYouOpen] = useState(false);
@@ -70,6 +80,42 @@ export function InterviewOutcomePanel({
 
   const isEnded = Date.parse(booking.ends_at) <= now;
   const needsAttendanceConfirmation = booking.status === "confirmed" && isEnded;
+
+  useEffect(() => {
+    onSummaryStateChange?.(Boolean(debriefResult));
+  }, [debriefResult, onSummaryStateChange]);
+
+  useEffect(() => {
+    if (focusIntent === "details") {
+      lastFocusedIntentRef.current = null;
+      return;
+    }
+    const key = `${booking.id}:${focusIntent}:${needsAttendanceConfirmation ? "attend" : "form"}`;
+    if (lastFocusedIntentRef.current === key) return;
+    lastFocusedIntentRef.current = key;
+
+    const frame = window.requestAnimationFrame(() => {
+      if (needsAttendanceConfirmation) {
+        attendanceHeadingRef.current?.scrollIntoView({ block: "start", behavior: "instant" });
+        attendanceHeadingRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (focusIntent === "followup") {
+        followupInputRef.current?.scrollIntoView({ block: "center", behavior: "instant" });
+        followupInputRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (focusIntent === "summary") {
+        const target = debriefBoxRef.current ?? summaryButtonRef.current;
+        target?.scrollIntoView({ block: "center", behavior: "instant" });
+        target?.focus({ preventScroll: true });
+        return;
+      }
+      outcomeSelectRef.current?.scrollIntoView({ block: "start", behavior: "instant" });
+      outcomeSelectRef.current?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [booking.id, focusIntent, needsAttendanceConfirmation]);
 
   async function saveOutcome() {
     if (saving || busy) return;
@@ -191,13 +237,15 @@ export function InterviewOutcomePanel({
 
   return (
     <section className="interview-outcome-panel" aria-label={t("Résultat et suivi", "Outcome & follow-up")}>
-      {needsAttendanceConfirmation && (
+      {needsAttendanceConfirmation ? (
         <div className="interview-attendance-prompt" role="status">
-          <strong>{t("L’entretien a-t-il eu lieu ?", "Did the interview take place?")}</strong>
+          <h4 ref={attendanceHeadingRef} tabIndex={-1} style={{ margin: 0 }}>
+            {t("L’entretien a-t-il eu lieu ?", "Did the interview take place?")}
+          </h4>
           <p className="field-help">
             {t(
-              "Confirmez si l’échange s’est déroulé. Le passage de l’heure n’indique ni réussite ni refus.",
-              "Confirm whether the interview happened. Passing the scheduled time does not imply success or rejection.",
+              "Confirmez si l’échange s’est déroulé pour enregistrer le résultat et vos notes privées. Le passage de l’heure n’indique ni réussite ni refus.",
+              "Confirm whether the interview happened before recording your outcome and private notes. Passing the scheduled time does not imply success or rejection.",
             )}
           </p>
           <div className="interviews-row-actions">
@@ -213,158 +261,167 @@ export function InterviewOutcomePanel({
             </button>
           </div>
         </div>
-      )}
-
-      <h4>{t("Noter le résultat (privé)", "Record outcome (private)")}</h4>
-      <div className="interview-grid-2">
-        <label className="form-field">
-          <span>{t("Suite du recrutement", "Hiring outcome")}</span>
-          <select value={outcome} disabled={saving || busy} onChange={(e) => setOutcome(e.target.value as OutcomeValue)}>
-            {(["", "waiting", "next_step", "offer", "rejected", "withdrawn"] as const).map((k) => (
-              <option key={k} value={k}>
-                {fr ? INTERVIEW_OUTCOME_LABELS[k].fr : INTERVIEW_OUTCOME_LABELS[k].en}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="form-field">
-          <span>{t("Planifier une relance (facultatif)", "Schedule a follow-up (optional)")}</span>
-          <input
-            type="date"
-            value={followupDate}
-            disabled={saving || busy || ["next_step", "offer", "rejected", "withdrawn"].includes(outcome)}
-            onChange={(e) => setFollowupDate(e.target.value)}
-          />
-        </label>
-      </div>
-
-      <label className="form-field">
-        <span>{t("Notes post-entretien (privées)", "Post-interview notes (private)")}</span>
-        <textarea
-          rows={4}
-          maxLength={8000}
-          disabled={saving || busy}
-          value={outcomeNotes}
-          onChange={(e) => setOutcomeNotes(e.target.value)}
-          placeholder={t("Questions posées, ressenti, délais annoncés…", "Questions asked, impressions, expected timeline…")}
-        />
-      </label>
-
-      <div className="interviews-row-actions">
-        <button type="button" className="button button-primary small-button" disabled={saving || busy} onClick={() => void saveOutcome()}>
-          <Check size={14} aria-hidden="true" />
-          {saving ? t("Enregistrement…", "Saving…") : t("Enregistrer le résultat", "Save outcome")}
-        </button>
-        <button type="button" className="button button-outline small-button" disabled={busy} onClick={onAddNextRound}>
-          <CalendarPlus size={14} aria-hidden="true" />
-          {t("Ajouter une autre étape", "Add another round")}
-        </button>
-      </div>
-
-      {/* P1 Post-interview tools */}
-      <div className="interview-p1-tools">
-        <div className="interviews-row-actions">
-          {!recording ? (
-            <button
-              type="button"
-              className="button button-outline small-button"
-              disabled={transcribing || busy}
-              onClick={() => void startVoiceNote()}
-            >
-              <Mic size={14} aria-hidden="true" />
-              {t("Enregistrer une note vocale", "Record a voice note")}
-              <PointCost action="transcribe" />
-            </button>
-          ) : (
-            <button type="button" className="button button-danger small-button" onClick={stopVoiceNote}>
-              <Square size={14} aria-hidden="true" />
-              {t(`Arrêter (${voiceSeconds} s)`, `Stop (${voiceSeconds}s)`)}
-            </button>
-          )}
-
-          <button
-            type="button"
-            className="button button-outline small-button"
-            disabled={debriefBusy || !outcomeNotes.trim() || busy}
-            onClick={() => void summarizeDebrief()}
-          >
-            <Sparkles size={14} aria-hidden="true" />
-            {debriefBusy ? t("Résumé…", "Summarizing…") : t("Résumer l’entretien", "Summarize interview")}
-            <PointCost action="interview_report" />
-          </button>
-
-          <button
-            type="button"
-            className="button button-outline small-button"
-            onClick={() => setThankYouOpen((v) => !v)}
-          >
-            <Mail size={14} aria-hidden="true" />
-            {t("Préparer un e-mail de remerciement", "Draft thank-you email")}
-          </button>
-        </div>
-
-        {transcribing && <p role="status" className="field-help">{t("Transcription en cours…", "Transcribing…")}</p>}
-
-        {voicePreview && (
-          <div className="interview-voice-review">
+      ) : (
+        <>
+          <h4>{t("Noter le résultat (privé)", "Record outcome (private)")}</h4>
+          <div className="interview-grid-2">
             <label className="form-field">
-              <span>{t("Vérifier la transcription avant ajout :", "Review transcription before adding:")}</span>
-              <textarea rows={3} value={voicePreview} onChange={(e) => setVoicePreview(e.target.value)} />
-            </label>
-            <div className="interviews-row-actions">
-              <button
-                type="button"
-                className="button button-primary small-button"
-                onClick={() => {
-                  setOutcomeNotes((prev) => (prev ? `${prev}\n\n${voicePreview}` : voicePreview));
-                  setVoicePreview("");
-                }}
+              <span>{t("Suite du recrutement", "Hiring outcome")}</span>
+              <select
+                ref={outcomeSelectRef}
+                value={outcome}
+                disabled={saving || busy}
+                onChange={(e) => setOutcome(e.target.value as OutcomeValue)}
               >
-                {t("Ajouter aux notes", "Append to notes")}
-              </button>
-              <button type="button" className="button button-outline small-button" onClick={() => setVoicePreview("")}>
-                {t("Ignorer", "Discard")}
-              </button>
-            </div>
-          </div>
-        )}
+                {(["", "waiting", "next_step", "offer", "rejected", "withdrawn"] as const).map((k) => (
+                  <option key={k} value={k}>
+                    {fr ? INTERVIEW_OUTCOME_LABELS[k].fr : INTERVIEW_OUTCOME_LABELS[k].en}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-        {debriefResult && (
-          <div className="interview-debrief-box">
-            <strong>{t("Synthèse structurée (vos notes d’origine restent intactes)", "Structured summary (original notes kept intact)")}</strong>
-            <pre className="interview-debrief-text">{debriefResult}</pre>
+            <label className="form-field">
+              <span>{t("Planifier une relance (facultatif)", "Schedule a follow-up (optional)")}</span>
+              <input
+                ref={followupInputRef}
+                type="date"
+                value={followupDate}
+                disabled={saving || busy || ["next_step", "offer", "rejected", "withdrawn"].includes(outcome)}
+                onChange={(e) => setFollowupDate(e.target.value)}
+              />
+            </label>
           </div>
-        )}
 
-        {thankYouOpen && (
-          <div className="interview-thankyou-box">
-            <p className="field-help">
-              {t(
-                "Modèle personnalisable basé uniquement sur vos informations. Aucun envoi automatique.",
-                "Editable template based strictly on your details. No automatic sending.",
-              )}
-            </p>
-            <textarea rows={7} value={thankYouText} onChange={(e) => setThankYouText(e.target.value)} />
+          <label className="form-field">
+            <span>{t("Notes post-entretien (privées)", "Post-interview notes (private)")}</span>
+            <textarea
+              rows={4}
+              maxLength={8000}
+              disabled={saving || busy}
+              value={outcomeNotes}
+              onChange={(e) => setOutcomeNotes(e.target.value)}
+              placeholder={t("Questions posées, ressenti, délais annoncés…", "Questions asked, impressions, expected timeline…")}
+            />
+          </label>
+
+          <div className="interviews-row-actions">
+            <button type="button" className="button button-primary small-button" disabled={saving || busy} onClick={() => void saveOutcome()}>
+              <Check size={14} aria-hidden="true" />
+              {saving ? t("Enregistrement…", "Saving…") : t("Enregistrer le résultat", "Save outcome")}
+            </button>
+            <button type="button" className="button button-outline small-button" disabled={busy} onClick={onAddNextRound}>
+              <CalendarPlus size={14} aria-hidden="true" />
+              {t("Ajouter une autre étape", "Add another round")}
+            </button>
+          </div>
+
+          {/* P1 Post-interview tools */}
+          <div className="interview-p1-tools">
             <div className="interviews-row-actions">
+              {!recording ? (
+                <button
+                  type="button"
+                  className="button button-outline small-button"
+                  disabled={transcribing || busy}
+                  onClick={() => void startVoiceNote()}
+                >
+                  <Mic size={14} aria-hidden="true" />
+                  {t("Enregistrer une note vocale", "Record a voice note")}
+                  <PointCost action="transcribe" />
+                </button>
+              ) : (
+                <button type="button" className="button button-danger small-button" onClick={stopVoiceNote}>
+                  <Square size={14} aria-hidden="true" />
+                  {t(`Arrêter (${voiceSeconds} s)`, `Stop (${voiceSeconds}s)`)}
+                </button>
+              )}
+
+              <button
+                ref={summaryButtonRef}
+                type="button"
+                className="button button-outline small-button"
+                disabled={debriefBusy || !outcomeNotes.trim() || busy}
+                onClick={() => void summarizeDebrief()}
+              >
+                <Sparkles size={14} aria-hidden="true" />
+                {debriefBusy ? t("Résumé…", "Summarizing…") : t("Résumer l’entretien", "Summarize interview")}
+                <PointCost action="interview_report" />
+              </button>
+
               <button
                 type="button"
                 className="button button-outline small-button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(thankYouText);
-                    setCopiedThankYou(true);
-                    window.setTimeout(() => setCopiedThankYou(false), 2500);
-                  } catch {}
-                }}
+                onClick={() => setThankYouOpen((v) => !v)}
               >
-                {copiedThankYou ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                {copiedThankYou ? t("Copié", "Copied") : t("Copier l’e-mail", "Copy email")}
+                <Mail size={14} aria-hidden="true" />
+                {t("Préparer un e-mail de remerciement", "Draft thank-you email")}
               </button>
             </div>
+
+            {transcribing && <p role="status" className="field-help">{t("Transcription en cours…", "Transcribing…")}</p>}
+
+            {voicePreview && (
+              <div className="interview-voice-review">
+                <label className="form-field">
+                  <span>{t("Vérifier la transcription avant ajout :", "Review transcription before adding:")}</span>
+                  <textarea rows={3} value={voicePreview} onChange={(e) => setVoicePreview(e.target.value)} />
+                </label>
+                <div className="interviews-row-actions">
+                  <button
+                    type="button"
+                    className="button button-primary small-button"
+                    onClick={() => {
+                      setOutcomeNotes((prev) => (prev ? `${prev}\n\n${voicePreview}` : voicePreview));
+                      setVoicePreview("");
+                    }}
+                  >
+                    {t("Ajouter aux notes", "Append to notes")}
+                  </button>
+                  <button type="button" className="button button-outline small-button" onClick={() => setVoicePreview("")}>
+                    {t("Ignorer", "Discard")}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {debriefResult && (
+              <div ref={debriefBoxRef} tabIndex={-1} className="interview-debrief-box">
+                <strong>{t("Synthèse structurée (vos notes d’origine restent intactes)", "Structured summary (original notes kept intact)")}</strong>
+                <pre className="interview-debrief-text">{debriefResult}</pre>
+              </div>
+            )}
+
+            {thankYouOpen && (
+              <div className="interview-thankyou-box">
+                <p className="field-help">
+                  {t(
+                    "Modèle personnalisable basé uniquement sur vos informations. Aucun envoi automatique.",
+                    "Editable template based strictly on your details. No automatic sending.",
+                  )}
+                </p>
+                <textarea rows={7} value={thankYouText} onChange={(e) => setThankYouText(e.target.value)} />
+                <div className="interviews-row-actions">
+                  <button
+                    type="button"
+                    className="button button-outline small-button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(thankYouText);
+                        setCopiedThankYou(true);
+                        window.setTimeout(() => setCopiedThankYou(false), 2500);
+                      } catch {}
+                    }}
+                  >
+                    {copiedThankYou ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                    {copiedThankYou ? t("Copié", "Copied") : t("Copier l’e-mail", "Copy email")}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
 
       {error && <p role="alert" className="inline-error">{error}</p>}
       {notice && <p role="status" className="share-status is-current">{notice}</p>}

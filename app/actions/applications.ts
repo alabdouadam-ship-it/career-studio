@@ -15,6 +15,7 @@ import {
   applicationToRow,
   canonicalApplicationJson,
   cleanApplicationName,
+  isMissingColumn,
   type Application,
   type ApplicationSummary,
 } from "@/lib/career/applications";
@@ -94,6 +95,27 @@ export async function renameApplication(input: { id: string; name: string }): Pr
     return saveFailure(error, "Your application could not be saved. Please try again.");
   }
   return { ok: true };
+}
+
+/**
+ * Syncs archive flag across devices when the 20270102160000_applications_archived migration is applied.
+ * Falls back cleanly (synced: false) when the column does not yet exist in the database.
+ */
+export async function setApplicationsArchived(input: {
+  ids: string[];
+  archived: boolean;
+}): Promise<{ ok: true; synced: boolean } | { ok: false; error: string }> {
+  const ids = Array.isArray(input?.ids) ? input.ids.filter((id) => UUID.test(id)).slice(0, 100) : [];
+  if (!ids.length) return { ok: true, synced: false };
+  const auth = await saveSession();
+  if (!auth.ok) return { ok: false, error: auth.error };
+  const { error } = await auth.supabase.from("applications").update({ archived: Boolean(input.archived) }).in("id", ids);
+  if (error) {
+    if (isMissingColumn(error)) return { ok: true, synced: false };
+    console.error("setApplicationsArchived failed", error.code);
+    return { ok: false, error: "Could not update archive status." };
+  }
+  return { ok: true, synced: true };
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

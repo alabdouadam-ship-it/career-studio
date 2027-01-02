@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   KeyRound,
+  Link2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -21,6 +22,7 @@ import { DocumentChecklist } from "@/components/document-checklist";
 import { preExportWarnings, type ExportWarning } from "@/lib/career/pre-export";
 import { useConfirmAction } from "@/components/confirm-action";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+import { EmptyState } from "@/components/ui/empty-state";
 import { AiConfirmationNotice } from "@/components/ai-confirmation-notice";
 import { confirmationMarkers } from "@/lib/ai/confirmations";
 import { SharedDocuments } from "@/components/shared-documents";
@@ -762,43 +764,34 @@ export function CvSharing({
           )}
 
           {!loading && !loadError && shares.length === 0 && (
-            <div className="sharing-empty-state">
-              <p><strong>{tx("Aucun lien créé", "No links created yet")}</strong></p>
-              <p className="field-help">
-                {tx(
-                  "Créez votre premier lien pour envoyer une version précise de votre CV ou de votre lettre à une entreprise.",
-                  "Create your first link to send a specific version of your CV or cover letter to a company.",
-                )}
-              </p>
-              <button
-                type="button"
-                className="button button-primary"
-                onClick={() => {
-                  setTarget("");
-                  setLabel(applicationLabel(source) || "");
-                  setPanel("create");
-                }}
-              >
-                <Plus size={16} aria-hidden="true" />
-                {tx("Créer un lien", "Create a link")}
-              </button>
-            </div>
+            <EmptyState
+              icon={<Link2 size={20} />}
+              title={tx("Aucun lien créé", "No links created yet")}
+              detail={tx(
+                "Créez votre premier lien pour envoyer une version précise de votre CV ou de votre lettre à une entreprise.",
+                "Create your first link to send a specific version of your CV or cover letter to a company.",
+              )}
+              action={tx("Créer un lien", "Create a link")}
+              primary
+              onAction={() => {
+                setTarget("");
+                setLabel(applicationLabel(source) || "");
+                setPanel("create");
+              }}
+            />
           )}
 
           {!loading && !loadError && shares.length > 0 && enrichedShares.length === 0 && (
-            <div className="sharing-empty-state">
-              <p><strong>{tx("Aucun résultat", "No results")}</strong></p>
-              <button
-                type="button"
-                className="button button-outline small-button"
-                onClick={() => {
-                  setSearchQuery("");
-                  setStateFilter("all");
-                }}
-              >
-                {tx("Effacer les filtres", "Clear filters")}
-              </button>
-            </div>
+            <EmptyState
+              icon={<Search size={20} />}
+              title={tx("Aucun résultat", "No results")}
+              detail={tx("Aucun lien ne correspond à votre recherche ou filtre actuel.", "No shared link matches your current search or filter.")}
+              action={tx("Effacer les filtres", "Clear filters")}
+              onAction={() => {
+                setSearchQuery("");
+                setStateFilter("all");
+              }}
+            />
           )}
 
           {!loading && !loadError && enrichedShares.length > 0 && (

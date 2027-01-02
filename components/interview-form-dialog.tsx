@@ -36,6 +36,7 @@ function timePartOf(iso: string): string {
 export function InterviewFormDialog({
   open,
   editingBooking,
+  prefillBooking,
   preselectedApplicationId,
   applications,
   existingBookings,
@@ -44,6 +45,7 @@ export function InterviewFormDialog({
 }: {
   open: boolean;
   editingBooking?: CalendarBooking | null;
+  prefillBooking?: CalendarBooking | null;
   preselectedApplicationId?: string | null;
   applications: ApplicationSummary[];
   existingBookings: CalendarBooking[];
@@ -55,25 +57,26 @@ export function InterviewFormDialog({
   const t = (a: string, b: string) => (fr ? a : b);
 
   const isEdit = Boolean(editingBooking);
+  const seed = editingBooking ?? prefillBooking ?? null;
   const initialApp = useMemo(() => {
-    const targetId = editingBooking?.application_id ?? preselectedApplicationId ?? "";
+    const targetId = seed?.application_id ?? preselectedApplicationId ?? "";
     return applications.find((a) => a.id === targetId) ?? null;
-  }, [applications, editingBooking, preselectedApplicationId]);
+  }, [applications, seed, preselectedApplicationId]);
 
   const [requestId] = useState(() => editingBooking?.id ?? crypto.randomUUID());
   const [appQuery, setAppQuery] = useState("");
   const [applicationId, setApplicationId] = useState<string>(initialApp?.id ?? "");
-  const [company, setCompany] = useState(() => editingBooking?.company ?? initialApp?.company ?? "");
-  const [jobTitle, setJobTitle] = useState(() => editingBooking?.job_title ?? initialApp?.jobTitle ?? "");
+  const [company, setCompany] = useState(() => seed?.company ?? initialApp?.company ?? "");
+  const [jobTitle, setJobTitle] = useState(() => seed?.job_title ?? initialApp?.jobTitle ?? "");
   const [dateStr, setDateStr] = useState(() => (editingBooking ? datePartOf(editingBooking.starts_at) : defaultDatePart()));
   const [timeStr, setTimeStr] = useState(() => (editingBooking ? timePartOf(editingBooking.starts_at) : "10:00"));
   const [duration, setDuration] = useState<number>(() => {
-    if (!editingBooking) return 60;
-    const mins = Math.round((Date.parse(editingBooking.ends_at) - Date.parse(editingBooking.starts_at)) / 60_000);
+    if (!seed) return 60;
+    const mins = Math.round((Date.parse(seed.ends_at) - Date.parse(seed.starts_at)) / 60_000);
     return mins >= 15 && mins <= 240 ? mins : 60;
   });
 
-  const priv = editingBooking?.private;
+  const priv = seed?.private;
   const [interviewType, setInterviewType] = useState<"hr" | "technical" | "manager" | "other">(priv?.interview_type ?? "other");
   const [interviewFormat, setInterviewFormat] = useState<"video" | "phone" | "onsite" | "tbd">(priv?.interview_format ?? "tbd");
   const [meetingUrl, setMeetingUrl] = useState(priv?.meeting_url ?? "");
@@ -84,10 +87,10 @@ export function InterviewFormDialog({
   const [reminder1h, setReminder1h] = useState(priv?.reminder_1h ?? true);
 
   // Optional contact fields (shared with guest only when tied to an invitation)
-  const [person, setPerson] = useState(editingBooking?.person ?? "");
-  const [email, setEmail] = useState(editingBooking?.email ?? "");
-  const [offerUrl, setOfferUrl] = useState(editingBooking?.offer_url ?? "");
-  const [sharedDetails, setSharedDetails] = useState(editingBooking?.details ?? "");
+  const [person, setPerson] = useState(seed?.person ?? "");
+  const [email, setEmail] = useState(seed?.email ?? "");
+  const [offerUrl, setOfferUrl] = useState(seed?.offer_url ?? "");
+  const [sharedDetails, setSharedDetails] = useState(seed?.details ?? "");
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");

@@ -5,6 +5,7 @@ import "./points.css";
 import "./privacy.css";
 import "./sharing.css";
 import "./interviews.css";
+import "./applications.css";
 import { PrivacyLinks } from "@/components/privacy-links";
 import { PointsInsufficient } from "@/components/points-insufficient";
 import { SiteCommunications } from "@/components/site-communications";

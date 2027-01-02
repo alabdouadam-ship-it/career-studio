@@ -6,6 +6,11 @@ import {
   computeInterviewConversionStats,
   describeAvailabilityExposure,
   findConflictingBooking,
+  formatCompletedInterviewsCount,
+  formatInterviewStatusLabel,
+  formatInvitationsCountSummary,
+  INTERVIEW_SOON_WINDOW_MINUTES,
+  resolveInterviewPrimaryAction,
   safeHttpsMeetingUrl,
   selectNextInterview,
 } from "../lib/calendar/interviews-model.ts";
@@ -188,4 +193,219 @@ test("INT-03 describeAvailabilityExposure detects active catch-all invitations",
   assert.equal(exp.activeCount, 1);
   assert.equal(exp.catchAllActive.length, 1);
   assert.equal(exp.scopedActive.length, 0);
+});
+
+test("R04 resolveInterviewPrimaryAction follows strict state and fixed-clock priority order", () => {
+  assert.equal(INTERVIEW_SOON_WINDOW_MINUTES, 30);
+
+  const base = makeBooking({
+    starts_at: "2027-06-15T10:00:00.000Z",
+    ends_at: "2027-06-15T11:00:00.000Z",
+  });
+
+  // 1. Declined -> never auto-converts to a new interview
+  assert.deepEqual(
+    resolveInterviewPrimaryAction({ ...base, status: "declined" }, { now: Date.parse("2027-06-15T08:00:00.000Z") }),
+    { kind: "none" },
+  );
+
+  // 2. Cancelled -> reschedule
+  assert.deepEqual(
+    resolveInterviewPrimaryAction({ ...base, status: "cancelled" }, { now: Date.parse("2027-06-15T08:00:00.000Z") }),
+    { kind: "reschedule" },
+  );
+
+  // 3. Pending future vs expired
+  assert.deepEqual(
+    resolveInterviewPrimaryAction({ ...base, status: "pending" }, { now: Date.parse("2027-06-15T09:00:00.000Z") }),
+    { kind: "confirm_decline", expired: false },
+  );
+  assert.deepEqual(
+    resolveInterviewPrimaryAction({ ...base, status: "pending" }, { now: Date.parse("2027-06-15T10:00:00.000Z") }),
+    { kind: "confirm_decline", expired: true },
+  );
+
+  // 4. Confirmed upcoming (> 30 min before start) -> prepare_ai (with/without saved prep)
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(base, { now: Date.parse("2027-06-15T09:00:00.000Z"), hasSavedPrep: false }),
+    { kind: "prepare_ai", hasSavedPrep: false },
+  );
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(base, { now: Date.parse("2027-06-15T09:00:00.000Z"), hasSavedPrep: true }),
+    { kind: "prepare_ai", hasSavedPrep: true },
+  );
+
+  // 5. Soon (<= 30 min before start) & in progress -> join / phone / address / open_details
+  const soonNow = Date.parse("2027-06-15T09:40:00.000Z");
+  const duringNow = Date.parse("2027-06-15T10:30:00.000Z");
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(
+      {
+        ...base,
+        private: {
+          interview_type: "technical",
+          interview_format: "video",
+          meeting_url: "https://meet.google.com/abc",
+          meeting_phone: "",
+          meeting_address: "",
+          private_notes: "",
+          outcome: "",
+          outcome_notes: "",
+          followup_date: null,
+          reminder_24h: true,
+          reminder_1h: true,
+          thank_you_draft: "",
+        },
+      },
+      { now: soonNow },
+    ),
+    { kind: "join_video", url: "https://meet.google.com/abc" },
+  );
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(
+      {
+        ...base,
+        private: {
+          interview_type: "hr",
+          interview_format: "phone",
+          meeting_url: "",
+          meeting_phone: "+33 6 12 34 56 78",
+          meeting_address: "",
+          private_notes: "",
+          outcome: "",
+          outcome_notes: "",
+          followup_date: null,
+          reminder_24h: true,
+          reminder_1h: true,
+          thank_you_draft: "",
+        },
+      },
+      { now: duringNow },
+    ),
+    { kind: "call_phone", phone: "+33 6 12 34 56 78" },
+  );
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(
+      {
+        ...base,
+        private: {
+          interview_type: "manager",
+          interview_format: "onsite",
+          meeting_url: "",
+          meeting_phone: "",
+          meeting_address: "12 rue de la Paix, Paris",
+          private_notes: "",
+          outcome: "",
+          outcome_notes: "",
+          followup_date: null,
+          reminder_24h: true,
+          reminder_1h: true,
+          thank_you_draft: "",
+        },
+      },
+      { now: duringNow },
+    ),
+    { kind: "copy_address", address: "12 rue de la Paix, Paris" },
+  );
+  // Missing connection info while soon/in-progress -> open_details
+  assert.deepEqual(resolveInterviewPrimaryAction(base, { now: duringNow }), { kind: "open_details" });
+
+  // 6. Exact end time & after end time (unconfirmed) -> confirm_attendance (never paid AI prep)
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(base, { now: Date.parse("2027-06-15T11:00:00.000Z") }),
+    { kind: "confirm_attendance" },
+  );
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(base, { now: Date.parse("2027-06-15T12:00:00.000Z") }),
+    { kind: "confirm_attendance" },
+  );
+
+  // 7. Completed states
+  const completedBase = {
+    ...base,
+    status: "completed" as const,
+    private: {
+      interview_type: "technical" as const,
+      interview_format: "video" as const,
+      meeting_url: "",
+      meeting_phone: "",
+      meeting_address: "",
+      private_notes: "",
+      outcome: "" as const,
+      outcome_notes: "",
+      followup_date: null as string | null,
+      reminder_24h: true,
+      reminder_1h: true,
+      thank_you_draft: "",
+    },
+  };
+  const afterNow = Date.parse("2027-06-15T15:00:00.000Z");
+
+  // Completed without outcome -> record_outcome
+  assert.deepEqual(resolveInterviewPrimaryAction(completedBase, { now: afterNow }), { kind: "record_outcome" });
+
+  // Completed waiting without/with followup_date -> followup
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(
+      { ...completedBase, private: { ...completedBase.private, outcome: "waiting", followup_date: null } },
+      { now: afterNow },
+    ),
+    { kind: "followup", followupDate: null },
+  );
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(
+      { ...completedBase, private: { ...completedBase.private, outcome: "waiting", followup_date: "2027-06-22" } },
+      { now: afterNow },
+    ),
+    { kind: "followup", followupDate: "2027-06-22" },
+  );
+
+  // Completed with outcome + sufficient notes -> summarize_interview when enabled, view_summary when saved, never disabled paid CTA
+  const withNotes = {
+    ...completedBase,
+    private: {
+      ...completedBase.private,
+      outcome: "offer" as const,
+      outcome_notes: "Discussed SQL architecture and team roadmap in detail.",
+    },
+  };
+  assert.deepEqual(resolveInterviewPrimaryAction(withNotes, { now: afterNow, canRunPaidSummary: true }), {
+    kind: "summarize_interview",
+  });
+  assert.deepEqual(resolveInterviewPrimaryAction(withNotes, { now: afterNow, hasSavedSummary: true }), {
+    kind: "view_summary",
+  });
+  assert.deepEqual(resolveInterviewPrimaryAction(withNotes, { now: afterNow, canRunPaidSummary: false }), {
+    kind: "edit_outcome",
+  });
+
+  // Completed with next_step and short notes -> add_next_round
+  assert.deepEqual(
+    resolveInterviewPrimaryAction(
+      { ...completedBase, private: { ...completedBase.private, outcome: "next_step", outcome_notes: "OK" } },
+      { now: afterNow },
+    ),
+    { kind: "add_next_round" },
+  );
+});
+
+test("R06 French masculine interview status and FR/EN singular-plural count formatters", () => {
+  assert.equal(formatInterviewStatusLabel("completed", "fr"), "Terminé");
+  assert.equal(formatInterviewStatusLabel("completed", "en"), "Completed");
+  assert.equal(formatInterviewStatusLabel("confirmed", "fr"), "Confirmé");
+  assert.equal(formatInterviewStatusLabel("cancelled", "fr"), "Annulé");
+
+  assert.equal(formatCompletedInterviewsCount(0, "fr"), "0 entretien terminé");
+  assert.equal(formatCompletedInterviewsCount(1, "fr"), "1 entretien terminé");
+  assert.equal(formatCompletedInterviewsCount(2, "fr"), "2 entretiens terminés");
+  assert.equal(formatCompletedInterviewsCount(0, "en"), "0 completed interviews");
+  assert.equal(formatCompletedInterviewsCount(1, "en"), "1 completed interview");
+  assert.equal(formatCompletedInterviewsCount(2, "en"), "2 completed interviews");
+
+  assert.equal(formatInvitationsCountSummary(0, 5, "fr"), "0 invitation active sur 5");
+  assert.equal(formatInvitationsCountSummary(1, 5, "fr"), "1 invitation active sur 5");
+  assert.equal(formatInvitationsCountSummary(2, 5, "fr"), "2 invitations actives sur 5");
+  assert.equal(formatInvitationsCountSummary(0, 5, "en"), "0 active invitations of 5");
+  assert.equal(formatInvitationsCountSummary(1, 5, "en"), "1 active invitation of 5");
+  assert.equal(formatInvitationsCountSummary(2, 5, "en"), "2 active invitations of 5");
 });

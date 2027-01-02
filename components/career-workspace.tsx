@@ -109,8 +109,12 @@ import { ApplicationReminders } from "@/components/application-reminders";
 import { InterviewPreparationDialog } from "@/components/interview-preparation";
 import { ApplicationNextAction } from "@/components/application-next-action";
 import { ApplicationTracker } from "@/components/application-tracker";
-import { loadTrackers } from "@/app/actions/tracker";
-import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, type Tracker } from "@/lib/career/tracker";
+import { loadTrackers, saveTracker } from "@/app/actions/tracker";
+import { APPLICATION_STATUSES, STATUS_LABELS, emptyTracker, localToday, trackerFormInput, type ApplicationStatus, type Tracker } from "@/lib/career/tracker";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ApplicationsBoard } from "@/components/applications-board";
+import { ProfileReadinessCard } from "@/components/profile-readiness-card";
+import { resolveHomePriorityCard } from "@/lib/career/home-priority";
 import { requestAI, validateAIRequestsBatch } from "@/lib/ai/client";
 import { extractedProfileSchema, jobMatchSchema, parseGeneratedLetter, tailoredCvSchema, type JobMatch, type TailoredCv } from "@/lib/ai/schemas";
 import { postCheckGeneratedCv, postCheckGeneratedLetter, postCheckJobMatch } from "@/lib/ai/post-check";
@@ -186,6 +190,7 @@ import {
   nameSavedApplication,
   renameApplication,
   saveApplication,
+  setApplicationsArchived,
   suggestApplicationName,
   syncWorkspaceLists,
 } from "@/app/actions/applications";
@@ -338,7 +343,7 @@ const AI_IMPORT_LIMIT = 55000;
 
 const NAV_ITEMS = [
   { id: "publication", label: "My professional showcase", icon: UserRound },
-  { id: "calendar", label: "Calendar", icon: CalendarDays },
+  { id: "calendar", label: "My interviews", icon: CalendarDays },
   { id: "overview", label: "Overview", icon: House },
   { id: "profile", label: "Personal profile", icon: UserRound },
   { id: "experience", label: "Experience", icon: BriefcaseBusiness },
@@ -637,7 +642,7 @@ function humanDate(start: string, end: string, current?: boolean, locale: Locale
 function sectionLabel(view: ViewKey) {
   const labels: Record<ViewKey, string> = {
     publication: "My professional showcase",
-    calendar: "Calendar",
+    calendar: "My interviews",
     overview: "Overview",
     profile: "Personal profile",
     experience: "Experience",
@@ -1359,8 +1364,13 @@ export default function CareerWorkspace({
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const activeTab = document.querySelector<HTMLElement>(".hub-tabs .hub-tab.active");
-    activeTab?.scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" });
+    const frame = window.requestAnimationFrame(() => {
+      const activeTab = document.querySelector<HTMLElement>(".hub-tabs .hub-tab.active");
+      if (!activeTab) return;
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      activeTab.scrollIntoView({ inline: "center", block: "nearest", behavior: reduced ? "instant" : "smooth" });
+    });
+    return () => window.cancelAnimationFrame(frame);
   }, [view]);
 
   const applicationList: ApplicationSummary[] = hasApplicationContent(currentApplication)
@@ -1666,6 +1676,56 @@ export default function CareerWorkspace({
     setApplications((list) => list.filter((item) => item.id !== id));
     setHistory((list) => list.filter((item) => item.applicationId !== id));
     if (id === applicationId) showApplication(emptyApplication(newId(), locale));
+  }
+
+  const pendingQuickExportRef = useRef<{ id: string; format: "pdf" | "word"; doc: "cv" | "letter" } | null>(null);
+
+  async function quickExportFromLibrary(id: string, format: "pdf" | "word", doc: "cv" | "letter") {
+    pendingQuickExportRef.current = { id, format, doc };
+    await openHistoryApplication(id, doc);
+  }
+
+  async function quickUpdateApplicationStatus(ids: string[], nextStatus: ApplicationStatus) {
+    if (!ids.length) return;
+    setTrackingBusy(true);
+    try {
+      for (const id of ids) {
+        const current = trackers[id] ?? emptyTracker(id);
+        if (current.status === nextStatus) continue;
+        const payload = trackerFormInput(current, {
+          kind: "event",
+          event: { id: crypto.randomUUID(), status: nextStatus, date: localToday(), note: "" },
+          edit: false,
+        });
+        const res = await saveTracker(payload);
+        if (res.ok) {
+          setTrackers((prev) => ({ ...prev, [id]: res.tracker }));
+        }
+      }
+    } finally {
+      setTrackingBusy(false);
+    }
+  }
+
+  async function syncArchivedApplications(ids: string[], archived: boolean) {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    setApplications((list) => list.map((item) => (idSet.has(item.id) ? { ...item, archived } : item)));
+    void setApplicationsArchived({ ids, archived });
+  }
+
+  async function bulkRemoveApplicationsById(ids: string[]) {
+    if (!ids.length || generating.length || analyzingMatch || switchingApplication) return;
+    const safeIds = ids.filter((id) => !namingIds.includes(id));
+    if (!safeIds.length) return;
+    for (const id of safeIds) {
+      applicationSync.cancel("application:" + id);
+      applicationSync.save({ kind: "delete", id }, { key: "application:" + id, label: t("Delete this application") });
+    }
+    const idSet = new Set(safeIds);
+    setApplications((list) => list.filter((item) => !idSet.has(item.id)));
+    setHistory((list) => list.filter((item) => !idSet.has(item.applicationId)));
+    if (idSet.has(applicationId)) showApplication(emptyApplication(newId(), locale));
   }
 
   async function removeCurrentApplication() {
@@ -2702,6 +2762,22 @@ export default function CareerWorkspace({
     } finally { exportBusy.current = false; }
   }
 
+  useEffect(() => {
+    const req = pendingQuickExportRef.current;
+    if (!req || view !== "create" || studioStep !== "review" || applicationId !== req.id || switchingApplication) return;
+    pendingQuickExportRef.current = null;
+    const timer = window.setTimeout(() => {
+      if (req.format === "pdf") {
+        void printDocuments(req.doc);
+      } else {
+        const wordBtn = document.querySelector<HTMLButtonElement>(".word-download button:not(:disabled)");
+        wordBtn?.click();
+      }
+    }, 180);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, studioStep, applicationId, switchingApplication]);
+
   async function requestWordExport(mode: "cv" | "letter", executeDownload: (headerOptions?: LetterHeaderOptions) => Promise<void>) {
     if (exportBusy.current) return;
     exportBusy.current = true;
@@ -2934,7 +3010,6 @@ export default function CareerWorkspace({
             >
               <UserRound size={18} strokeWidth={1.8} />
               <span>{t("My profile")}</span>
-              {prompts.length > 0 && <span className="profile-nav-dot" title={t("Profile suggestions")} aria-label={t("Profile suggestions")} />}
             </button>
             <button
               aria-current={["history", "create", "documents"].includes(view) ? "page" : undefined}
@@ -3080,6 +3155,7 @@ export default function CareerWorkspace({
                 </button>
               </div>
               <PointsBadge active={view === "points"} onOpen={() => setView("points")} />
+              <CandidateContextHelp view={view} />
               <div className="topbar-desktop-tools">
                 <SupportNotifications />
                 <div className={"save-indicator" + (syncState === "error" ? " save-error" : "")} aria-live="polite">
@@ -3668,7 +3744,6 @@ export default function CareerWorkspace({
             {navigationBlocked && <p role="status">{navigationBlocked === "dialog" ? t("Close or save the current dialog before navigating back.") : locale === "fr" ? "Vous êtes resté sur cette page. Vos modifications sont conservées." : "You stayed on this page. Your changes are kept."}</p>}
             {(view === "overview" || view === "history") && applicationList.some(app => hasJobTarget(app) && trackers[app.id]?.reminder && !trackers[app.id].reminder?.done) && <ApplicationReminders trackers={trackers} applications={applicationList.filter(hasJobTarget)} onOpen={(id) => void openTracker(id)} busy={trackingBusy} />}
             {unavailableLists.map(kind => <section className="panel workspace-recovery" role="status" key={kind}><div><strong>{t(kind === "history" ? "Saved versions are temporarily unavailable" : "Imported CV list is temporarily unavailable")}</strong><p>{t("Your profile and current work remain available. Retry loading this list without leaving the page.")}</p></div><button type="button" className="button button-outline" disabled={retryingList !== null} onClick={() => void retrySecondary(kind)}>{t(retryingList === kind ? "Loading…" : "Retry")}</button></section>)}
-            <CandidateContextHelp view={view} />
             {namingError && (view === "create" || view === "history") && <div className="inline-error" role="alert"><p>{t(namingError.message)}</p><button type="button" className="button button-outline" disabled={namingIds.includes(namingError.id)} onClick={() => void nameFromHistory(namingError.id)}>{locale === "fr" ? "Réessayer le nommage" : "Retry naming"}</button><button type="button" className="button button-quiet" onClick={() => setNamingError(null)}>{locale === "fr" ? "Fermer" : "Close"}</button></div>}
             {view === "support" && <WorkspaceSupport />}
             {view === "points" && <PointsWallet />}
@@ -3725,6 +3800,8 @@ export default function CareerWorkspace({
                   .filter((b) => b.status === "confirmed" && Date.parse(b.ends_at) > calendarFeed.loadedAt)
                   .sort((a, b) => a.starts_at.localeCompare(b.starts_at))
                   .slice(0, 3)}
+                allBookings={calendarFeed.data.bookings}
+                onOpenTracker={(id) => void openTracker(id)}
                 calendarError={calendarFeed.error}
                 activeApplicationLabel={applicationLabel(currentApplication) || ""}
                 onResumeCurrent={() => {
@@ -3743,6 +3820,11 @@ export default function CareerWorkspace({
 
             {view === "profile" && (
               <>
+                <ProfileReadinessCard
+                  workspace={workspace}
+                  onPrompt={openPrompt}
+                  onNavigateSection={(section) => setView(section === "skill" ? "skills" : section)}
+                />
                 <ProfileView
                   profile={workspace.profile}
                   onChange={(profile) => {
@@ -3928,7 +4010,7 @@ export default function CareerWorkspace({
               </RecordsView>
             )}
 
-            {view === "documents" && <DocumentLibrary query={libraryQuery} onQueryChange={setLibraryQuery} onTrack={(id) => void openTracker(id)} onDelete={removeApplicationById} onRename={renameFromHistory} applications={applicationList} onOpen={openHistoryApplication} onCreate={createGeneralCv} busy={trackingBusy || switchingApplication || generating.length > 0 || analyzingMatch} />}
+            {view === "documents" && <DocumentLibrary query={libraryQuery} onQueryChange={setLibraryQuery} onTrack={(id) => void openTracker(id)} onDelete={removeApplicationById} onRename={renameFromHistory} applications={applicationList} onOpen={openHistoryApplication} onQuickExport={(id, format, doc) => void quickExportFromLibrary(id, format, doc)} onCreate={createGeneralCv} busy={trackingBusy || switchingApplication || generating.length > 0 || analyzingMatch} />}
             {view === "create" && (switchingApplication || restoringRoute ? <section className="panel dossier-loading" role="status" aria-live="polite" aria-busy="true"><LoaderCircle className="spin" size={22} /><p>{t("Opening the dossier…")}</p></section> :
               <>
                 <StudioHeader
@@ -4047,11 +4129,16 @@ export default function CareerWorkspace({
             )}
 
             {view === "history" && (
-              <HistoryView
+              <ApplicationsBoard
+                accountKey={account.email || "account"}
                 initialAnalyzedOnly={historyAnalyzedOnly}
                 trackers={trackers}
                 onInterview={(id) => void openInterview(id)}
                 onTrack={(id) => void openTracker(id)}
+                onChangeStatus={(id, status) => quickUpdateApplicationStatus([id], status)}
+                onBulkStatusChange={quickUpdateApplicationStatus}
+                onBulkDelete={bulkRemoveApplicationsById}
+                onSetArchived={syncArchivedApplications}
                 trackingBusy={trackingBusy}
                 entries={history.filter(e => applicationList.some(a => a.id === e.applicationId && hasJobTarget(a)))}
                 applications={applicationList.filter(hasJobTarget)}
@@ -4063,6 +4150,9 @@ export default function CareerWorkspace({
                 onDeleteApplication={removeApplicationById}
                 onDelete={removeHistoryEntry}
                 onCreate={() => openNewInStudio("offer")}
+                renderMatchReport={(report) => (
+                  <JobMatchReport report={report} analyzing={false} error="" outdated={false} canAnalyze={false} hasOffer onAnalyze={() => {}} readOnly />
+                )}
               />
             )}
 
@@ -4783,6 +4873,8 @@ function OverviewView({
   trackers,
   history,
   upcomingBookings,
+  allBookings = [],
+  onOpenTracker,
   calendarError,
   activeApplicationLabel,
   onResumeCurrent,
@@ -4810,6 +4902,8 @@ function OverviewView({
   trackers: Record<string, Tracker>;
   history: HistorySummary[];
   upcomingBookings: Array<{ id: string; starts_at: string; company: string }>;
+  allBookings?: Array<{ id: string; status: string; starts_at: string; ends_at: string; company: string; job_title?: string }>;
+  onOpenTracker?: (id: string) => void;
   calendarError: string;
   activeApplicationLabel: string;
   onResumeCurrent: () => void;
@@ -4854,6 +4948,37 @@ function OverviewView({
       latestScoreByApp.set(entry.applicationId, entry.score);
     }
   }
+  const priorityCard = resolveHomePriorityCard({
+    workspace,
+    hasSavedWork,
+    applications,
+    trackers,
+    bookings: allBookings,
+  });
+
+  function runPriorityAction() {
+    switch (priorityCard.kind) {
+      case "new_user":
+        if (!importDisabled) onImport();
+        else onNavigate("profile");
+        break;
+      case "interview_ended":
+      case "interview_upcoming":
+        onNavigate("calendar");
+        break;
+      case "followup_due":
+        if (priorityCard.targetId && onOpenTracker) onOpenTracker(priorityCard.targetId);
+        else onNavigate("history");
+        break;
+      case "profile_incomplete":
+        if (prompts[0]) onPrompt(prompts[0]);
+        else onNavigate("profile");
+        break;
+      case "active_ready":
+        onOpenStudio();
+        break;
+    }
+  }
 
   return (
     <div className="view-stack">
@@ -4879,6 +5004,26 @@ function OverviewView({
           </div>
         )}
       </div>
+
+      {/* HOME-01: Dynamic "What should I do today?" priority card */}
+      {established && (
+        <section className={"panel home-priority-card is-" + priorityCard.kind} aria-label={fr ? "Priorité du jour" : "Today’s priority"}>
+          <div className="home-priority-body">
+            <span className="home-priority-eyebrow">{fr ? priorityCard.eyebrowFr : priorityCard.eyebrowEn}</span>
+            <h2 className="home-priority-title">{fr ? priorityCard.titleFr : priorityCard.titleEn}</h2>
+            <p className="home-priority-detail">{fr ? priorityCard.detailFr : priorityCard.detailEn}</p>
+          </div>
+          <button
+            type="button"
+            className="button button-primary"
+            disabled={studioBusy}
+            onClick={runPriorityAction}
+          >
+            {fr ? priorityCard.ctaFr : priorityCard.ctaEn}
+            <ArrowRight size={15} aria-hidden="true" />
+          </button>
+        </section>
+      )}
 
       {!established ? (
         <section className="panel dash-first-run" aria-label={fr ? "Bien démarrer" : "Quick start"}>
@@ -5081,7 +5226,7 @@ function OverviewView({
             <div className="dash-card-head">
               <h2>{fr ? "À surveiller" : "Up next & profile"}</h2>
               <button type="button" className="text-button" onClick={() => onNavigate("calendar")}>
-                {t("Calendar")} <ArrowRight size={13} aria-hidden="true" />
+                {fr ? "Mes entretiens" : "My interviews"} <ArrowRight size={13} aria-hidden="true" />
               </button>
             </div>
             <div className="dash-subsection">
@@ -5404,30 +5549,6 @@ function RecordsView({
         <span>{t("in your career profile")}</span>
       </div>
       {children}
-    </div>
-  );
-}
-
-function EmptyState({
-  icon,
-  title,
-  detail,
-  action,
-  onAction,
-}: {
-  icon: ReactNode;
-  title: string;
-  detail: string;
-  action: string;
-  onAction: () => void;
-}) {
-
-  return (
-    <div className="empty-state">
-      <div className="empty-state-icon">{icon}</div>
-      <h2>{title}</h2>
-      <p>{detail}</p>
-      <button className="button button-outline" onClick={onAction} type="button"><Plus size={15} /> {action}</button>
     </div>
   );
 }

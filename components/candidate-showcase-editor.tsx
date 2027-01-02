@@ -925,6 +925,7 @@ export function CandidateShowcaseEditor({ data }: { data?: CareerData }) {
               body={visibleBody}
               kind="profile"
               editableExport={false}
+              compact={previewDevice === "mobile"}
               onConfigureContact={row ? () => setContactOpen(true) : undefined}
             />
           </div>

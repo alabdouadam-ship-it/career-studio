@@ -296,6 +296,7 @@ export const french: Record<string, string> = {
   "Double-click to add availability": "Double-cliquez sur une case pour ajouter une disponibilité (Entrée au clavier).",
   "Keep this private link to view, cancel or move your appointments. No email or notification is sent.": "Conservez ce lien privé pour consulter, annuler ou déplacer vos rendez-vous. Aucun e-mail ni notification n’est envoyé.",
   "Calendar": "Calendrier",
+  "My interviews": "Mes entretiens",
   "Invitations": "Invitations",
   "Interview availability": "Disponibilité pour entretien",
   "Learning": "Apprentissage",

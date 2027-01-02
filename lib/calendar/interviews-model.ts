@@ -2,6 +2,26 @@ import { invitationState, type CalendarBooking, type CalendarInvitation } from "
 
 export type InterviewTiming = "upcoming" | "soon" | "in_progress" | "finished";
 
+/** Proximity threshold before start time where joining/connection details become primary. */
+export const INTERVIEW_SOON_WINDOW_MINUTES = 30;
+
+export type InterviewPrimaryAction =
+  | { kind: "reschedule" }
+  | { kind: "none" }
+  | { kind: "confirm_decline"; expired: boolean }
+  | { kind: "confirm_attendance" }
+  | { kind: "followup"; followupDate: string | null }
+  | { kind: "record_outcome" }
+  | { kind: "view_summary" }
+  | { kind: "summarize_interview" }
+  | { kind: "add_next_round" }
+  | { kind: "edit_outcome" }
+  | { kind: "join_video"; url: string }
+  | { kind: "call_phone"; phone: string }
+  | { kind: "copy_address"; address: string }
+  | { kind: "open_details" }
+  | { kind: "prepare_ai"; hasSavedPrep: boolean };
+
 export const INTERVIEW_TYPE_LABELS: Record<
   "hr" | "technical" | "manager" | "other",
   { fr: string; en: string }
@@ -65,8 +85,131 @@ export function classifyInterviewTiming(
   const endMs = Date.parse(booking.ends_at);
   if (booking.status === "completed" || endMs <= now) return "finished";
   if (startMs <= now && endMs > now) return "in_progress";
-  if (startMs - now <= 30 * 60_000) return "soon";
+  if (startMs - now <= INTERVIEW_SOON_WINDOW_MINUTES * 60_000) return "soon";
   return "upcoming";
+}
+
+/**
+ * Single source of truth for the primary contextual action across Hero card, List rows, and Detail modal (R04).
+ * Separates appointment lifecycle status from hiring outcome and follows strict top-to-bottom priority:
+ * 1. Declined -> none (never auto-converts to a new interview)
+ * 2. Cancelled -> reschedule (new interview)
+ * 3. Pending -> confirm / decline (with expiry check)
+ * 4. Confirmed & past end time -> confirm_attendance (demotes AI prep & connection info)
+ * 5. Completed -> waiting: followup; empty outcome: record_outcome; saved summary: view_summary;
+ *    sufficient notes & enabled summary: summarize_interview; next_step: add_next_round; else edit_outcome
+ * 6. Confirmed & soon (<= 30 min) or in progress -> join_video / call_phone / copy_address / open_details
+ * 7. Confirmed & upcoming -> prepare_ai (open saved prep or generate with AI)
+ */
+export function resolveInterviewPrimaryAction(
+  booking: Pick<CalendarBooking, "status" | "starts_at" | "ends_at" | "private">,
+  options: {
+    now?: number;
+    hasSavedPrep?: boolean;
+    hasSavedSummary?: boolean;
+    canRunPaidSummary?: boolean;
+  } = {},
+): InterviewPrimaryAction {
+  const now = options.now ?? Date.now();
+  const hasSavedPrep = Boolean(options.hasSavedPrep);
+  const hasSavedSummary = Boolean(options.hasSavedSummary);
+  const canRunPaidSummary = options.canRunPaidSummary ?? true;
+
+  if (booking.status === "declined") return { kind: "none" };
+  if (booking.status === "cancelled") return { kind: "reschedule" };
+  if (booking.status === "pending") {
+    return { kind: "confirm_decline", expired: Date.parse(booking.starts_at) <= now };
+  }
+
+  const endMs = Date.parse(booking.ends_at);
+  if (booking.status === "confirmed" && endMs <= now) {
+    return { kind: "confirm_attendance" };
+  }
+
+  if (booking.status === "completed") {
+    const outcome = booking.private?.outcome ?? "";
+    if (outcome === "waiting") {
+      return { kind: "followup", followupDate: booking.private?.followup_date ?? null };
+    }
+    if (!outcome) {
+      return { kind: "record_outcome" };
+    }
+    if (hasSavedSummary) {
+      return { kind: "view_summary" };
+    }
+    const notesLen = (booking.private?.outcome_notes ?? "").trim().length;
+    if (notesLen >= 20 && canRunPaidSummary) {
+      return { kind: "summarize_interview" };
+    }
+    if (outcome === "next_step") {
+      return { kind: "add_next_round" };
+    }
+    return { kind: "edit_outcome" };
+  }
+
+  const timing = classifyInterviewTiming(booking, now);
+  if (timing === "soon" || timing === "in_progress") {
+    const fmt = booking.private?.interview_format ?? "tbd";
+    const safeUrl = safeHttpsMeetingUrl(booking.private?.meeting_url);
+    if (fmt === "video" && safeUrl) return { kind: "join_video", url: safeUrl };
+    if (fmt === "phone" && booking.private?.meeting_phone?.trim()) {
+      return { kind: "call_phone", phone: booking.private.meeting_phone.trim() };
+    }
+    if (fmt === "onsite" && booking.private?.meeting_address?.trim()) {
+      return { kind: "copy_address", address: booking.private.meeting_address.trim() };
+    }
+    return { kind: "open_details" };
+  }
+
+  return { kind: "prepare_ai", hasSavedPrep };
+}
+
+/**
+ * Interview-scoped status labels with proper French masculine singular agreement ("Terminé", never "Terminées") (R06).
+ */
+export function formatInterviewStatusLabel(status: CalendarBooking["status"], locale: "fr" | "en"): string {
+  if (locale === "fr") {
+    switch (status) {
+      case "pending":
+        return "En attente de validation";
+      case "confirmed":
+        return "Confirmé";
+      case "completed":
+        return "Terminé";
+      case "cancelled":
+        return "Annulé";
+      case "declined":
+        return "Refusé";
+    }
+  }
+  switch (status) {
+    case "pending":
+      return "Awaiting approval";
+    case "confirmed":
+      return "Confirmed";
+    case "completed":
+      return "Completed";
+    case "cancelled":
+      return "Cancelled";
+    case "declined":
+      return "Declined";
+  }
+}
+
+/** Singular/plural formatter for completed interview counts in FR and EN (R06). */
+export function formatCompletedInterviewsCount(count: number, locale: "fr" | "en"): string {
+  if (locale === "fr") {
+    return count <= 1 ? `${count} entretien terminé` : `${count} entretiens terminés`;
+  }
+  return count === 1 ? "1 completed interview" : `${count} completed interviews`;
+}
+
+/** Singular/plural formatter for active/total invitations summary in FR and EN (R06). */
+export function formatInvitationsCountSummary(active: number, total: number, locale: "fr" | "en"): string {
+  if (locale === "fr") {
+    return active <= 1 ? `${active} invitation active sur ${total}` : `${active} invitations actives sur ${total}`;
+  }
+  return active === 1 ? `1 active invitation of ${total}` : `${active} active invitations of ${total}`;
 }
 
 /**
